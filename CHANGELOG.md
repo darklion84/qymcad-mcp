@@ -20,6 +20,23 @@ All notable changes to this project are documented here. The format follows
 - The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
 - `export` lists shown bodies a STEP file leaves out (`left_out`) and marks bodies a mesh file takes from their
   display mesh (`written_from_display_mesh`).
+- **Incompatible:** a sketch edit that takes away a contour an operation is built from (for example making an island
+  construction) is no longer refused (0.1.1 F-168). QymCAD 0.2 builds the operation from the contours left, as the app
+  does, and its warning ("N of the M contours of this operation lost their curves …") is in the tool result's
+  `rebuild.warnings` and in `doc_info.warnings`.
+- **Incompatible:** changing the copy count of a sketch pattern (`param_set` on the count formula, `sketch_pattern`
+  update) lays the copies again under new contour ids; an extrusion made earlier keeps only the source contour, as in
+  the QymCAD 0.2 app, with the same warning. 0.1.1 re-bound the extrusion to the new copies.
+- **Incompatible:** `feature_delete` refuses while a surviving parameter or formula reads a named dimension of a
+  feature it would delete ("named dimension `x` is used by parameter `y`; change those first"): QymCAD 0.2 takes the
+  names off with the feature. 0.1.1 deleted and kept the stale name.
+- `sketch_edit` offset refuses a `toward` point equally near both sides again ("offset side is ambiguous"), where
+  QymCAD 0.2 alone would take the left side.
+- `sketch_import` lays a drawing on a planar face (`plane: {body, face}`), as the QymCAD 0.2 import does.
+- `sketch_project` takes an edge of a body built after the sketch, as the QymCAD 0.2 app does; a projection whose
+  source edge is gone stays associated (`projection_state: "unknown"`, `driven: true`), 0.1.1 detached it.
+- An offset circle's distance is the app's edge distance between the centres (`edge_distance` in `sketch_info`);
+  0.1.1 rewrote it to `curve_distance`.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

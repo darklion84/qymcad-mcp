@@ -193,6 +193,30 @@ impl Session {
                 dependents.join(", ")
             )));
         }
+        // QymCAD takes the names of the deleted values off with them (`qymcad-ops` remove.rs `remove_all`); a formula
+        // that survives and reads such a name would fail. Refuse before deleting and say who reads it.
+        let goes = |key: &qymcad_doc::ValueKey| {
+            qymcad_doc::value_record(key).and_then(|record| holders.node_of(record)).is_some_and(|node| gone.contains(&node))
+        };
+        let mut readers = Vec::new();
+        for named in doc.names().given().iter().filter(|named| goes(&named.key)) {
+            let users: std::collections::BTreeSet<_> = qymcad_doc::value_keys(&doc)
+                .filter(|entry| !goes(&entry.key))
+                .filter(|entry| matches!(entry.value.input(), qymcad_doc::ValueInput::Formula(f) if f.mentions(&named.name)))
+                .map(|entry| self.formula_user(&entry.key))
+                .collect();
+            if !users.is_empty() {
+                let users = users.into_iter().collect::<Vec<_>>().join(", ");
+                readers.push(format!("named dimension `{}` is used by {users}", named.name.as_str()));
+            }
+        }
+        if !readers.is_empty() {
+            return Err(Error::Invalid(format!(
+                "feature {} owns names other formulas read: {}; change those first",
+                self.node_name(feature),
+                readers.join("; ")
+            )));
+        }
         let op = qymcad_ops::TimelineOp::Delete(qymcad_ops::DeleteNode {
             node: node.id,
             dependents: if cascade { qymcad_ops::Cascade::WithDependents } else { qymcad_ops::Cascade::Alone },

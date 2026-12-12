@@ -293,7 +293,8 @@ fn import_refusals_are_atomic() {
     refused(&mut s, "format", |s| import(s, &unknown, Some("unknown"), n(1.0)));
     refused(&mut s, "cannot read", |s| import(s, std::path::Path::new("missing.dxf"), None, n(1.0)));
     refused(&mut s, "interpreted as an id", |s| import(s, &path, Some("12"), n(1.0)));
-    refused(&mut s, "base and datum planes only", |s| {
+    // QymCAD 0.2 lays a drawing on a face (0.1.1 refused every face); a face of no body is refused.
+    refused(&mut s, "body 1 (slot 0)", |s| {
         s.sketch_import(&path, None, &PlaneRef::Face { body: 1.into(), face: TopoId(1) }, None, &n(1.0))
     });
 
@@ -311,6 +312,33 @@ fn import_refusals_are_atomic() {
     let imported = import(&mut s, &near, None, n(1.0)).unwrap();
     assert_eq!(imported.entities.get("line"), Some(&1));
     std::fs::remove_file(near).unwrap();
+}
+
+/// QymCAD 0.2 lays a drawing on a planar face, as the app's import does (0.1.1 refused: "base and datum planes
+/// only"): the sketch stands on the top of a 40 x 30 x 5 block, and a 10 mm square extruded 2 from it adds 200 mm³
+/// above z = 5. One undo takes the import back.
+#[test]
+fn a_drawing_lands_on_a_face_and_stands_on_it() {
+    let mut s = Session::new_part().unwrap();
+    let base = rect(&mut s, n(40.0), 30.0);
+    let body = extrude(&mut s, json!({"sketch": base, "height": 5}));
+    let face = top_face(&mut s, body);
+    let before = state(&s);
+    let path = square_dxf("on-face.dxf", 10.0);
+    let r = s.sketch_import(&path, None, &PlaneRef::Face { body: body.into(), face }, Some("on top"), &n(1.0)).unwrap();
+    assert_eq!(r.entities["line"], 4);
+    let frame = s.sketch_detail(r.sketch).unwrap().summary.world_frame.expect("the face resolves");
+    close(frame.origin[2], 5.0, "the sketch stands at the top face");
+    close(frame.normal[2], 1.0, "facing +z");
+    extrude(&mut s, json!({"sketch": r.sketch, "height": 2}));
+    let bodies = s.result_bodies();
+    assert_eq!(bodies.len(), 1, "the boss joins the block");
+    let b = &bodies[0];
+    close(b.volume.unwrap(), 40.0 * 30.0 * 5.0 + 200.0, "block and boss");
+    close(b.bbox[5], 7.0, "boss top");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(state(&s), before, "undo takes the import back");
 }
 
 /// golden_sketch_import::svg_rect_circle_text_exact: 30 x 10 mm, CAD-up, no circle.

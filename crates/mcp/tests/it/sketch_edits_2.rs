@@ -77,7 +77,10 @@ fn every_sketch_edit_op_runs_through_the_tool_and_reports_its_dimensions() {
     let dims = off["edit"]["dimensions"].as_array().unwrap();
     assert_eq!(dims.len(), 1, "{off}");
     let row = &off["sketch"]["constraints"][dims[0].as_u64().unwrap() as usize];
-    assert_eq!((row["kind"].as_str(), row["expr"].as_str()), (Some("curve_distance"), Some("g")), "{row}");
+    // QymCAD 0.2 writes a round offset as a near/far edge distance between the centres (`qymcad-ops` sketch/offset.rs,
+    // `ConstraintKind::EdgeDistance`); 0.1.1 rewrote it to curve_distance (F-076).
+    assert_eq!((row["kind"].as_str(), row["expr"].as_str()), (Some("edge_distance"), Some("g")), "{row}");
+    assert_eq!(row["value"], 2.0, "{row}");
 
     call(&mut r, "sketch_create", json!({"plane": "XY", "name": "t"}));
     let tri = call(
@@ -102,4 +105,40 @@ fn every_sketch_edit_op_runs_through_the_tool_and_reports_its_dimensions() {
     let err =
         r.call("sketch_edit", json!({"sketch": "t", "op": "offset", "curves": ids, "distance": 0, "toward": [1, 1]})).unwrap().unwrap_err();
     assert!(err.contains("distance"), "{err}");
+}
+
+/// QymCAD 0.2 takes the left side when `toward` is equally near both copies; the tool refuses, as 0.1.1 did, and
+/// changes nothing.
+#[test]
+fn offset_with_a_hint_equally_near_both_sides_is_refused() {
+    let mut r = Registry::new();
+    call(&mut r, "doc_new", json!({}));
+    call(&mut r, "sketch_create", json!({"plane": "XY", "name": "s"}));
+    let line = call(&mut r, "sketch_add", json!({"sketch": "s", "entities": [{"type": "line", "x1": 0, "y1": 0, "x2": 10, "y2": 0}]}));
+    let line = line["created"][0]["entities"][0].clone();
+    let circle = call(&mut r, "sketch_add", json!({"sketch": "s", "entities": [{"type": "circle", "cx": 40, "cy": 0, "d": 10}]}));
+    let circle = circle["created"][0]["circle"].clone();
+    let before = call(&mut r, "sketch_info", json!({"sketch": "s"}));
+    // On the line itself, and on the circle itself: both copies pass at the distance.
+    for (curves, toward) in [(json!([line]), json!([5, 0])), (circle.clone(), json!([45, 0]))] {
+        let error = r
+            .call("sketch_edit", json!({"sketch": "s", "op": "offset", "curves": curves, "distance": 1, "toward": toward}))
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("offset side is ambiguous; move `toward` towards the desired copy"), "{error}");
+        assert_eq!(call(&mut r, "sketch_info", json!({"sketch": "s"})), before);
+    }
+    // A hint off the tie picks its side: below the line, outside the circle.
+    let below = call(&mut r, "sketch_edit", json!({"sketch": "s", "op": "offset", "curves": [line], "distance": 1, "toward": [5, -3]}));
+    let made = below["edit"]["created_entities"][0].clone();
+    let entity = below["sketch"]["entities"].as_array().unwrap().iter().find(|e| e["id"] == made).unwrap().clone();
+    let points = below["sketch"]["points"].as_array().unwrap();
+    for p in entity["points"].as_array().unwrap() {
+        let y = points.iter().find(|q| q["id"] == *p).unwrap()["y"].as_f64().unwrap();
+        assert!((y + 1.0).abs() < 1e-6, "the copy lies below the line: {entity}");
+    }
+    let outside = call(&mut r, "sketch_edit", json!({"sketch": "s", "op": "offset", "curves": circle, "distance": 1, "toward": [47, 0]}));
+    let made = outside["edit"]["created_entities"][0].clone();
+    let copy = outside["sketch"]["entities"].as_array().unwrap().iter().find(|e| e["id"] == made).unwrap().clone();
+    assert!((copy["r"].as_f64().unwrap() - 6.0).abs() < 1e-6, "{copy}");
 }

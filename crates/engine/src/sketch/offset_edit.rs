@@ -8,6 +8,7 @@ use crate::sketch::SketchCurveSel;
 use crate::value::Num;
 use crate::Id;
 use qymcad_doc::{CurveSide, DimensionValue, ValueKey};
+use qymcad_math::Point2;
 use qymcad_ops::{GiveName, OffsetItems, OffsetTie, OpRequest, SketchOp, ValueOp};
 use qymcad_value::Ident;
 use schemars::JsonSchema;
@@ -45,8 +46,19 @@ impl Session {
         op.side = {
             let read = self.native.read();
             let rec = read.doc().sketch(id).expect("resolved sketch");
-            qymcad_ops::offset_side(read.doc(), rec, &op, toward)
-                .ok_or_else(|| Error::Invalid("native offset has no surviving curves at this distance".into()))?
+            let side = qymcad_ops::offset_side(read.doc(), rec, &op, toward)
+                .ok_or_else(|| Error::Invalid("native offset has no surviving curves at this distance".into()))?;
+            // QymCAD 0.2 takes Left on a tie; 0.1.1 refused a hint equally near both copies. Same comparison as
+            // 0.1.1: the app's preview lines, a lone circle by its exact radius.
+            if let (Some(left), Some(right)) = (
+                side_gap(read.doc(), rec, &op, distance, toward, CurveSide::Left),
+                side_gap(read.doc(), rec, &op, distance, toward, CurveSide::Right),
+            ) {
+                if (left - right).abs() <= 1e-7 * (1.0 + distance.abs()) {
+                    return Err(Error::Invalid("offset side is ambiguous; move `toward` towards the desired copy".into()));
+                }
+            }
+            side
         };
         self.report_sketch_edit(sketch, |s, sketch| {
             let before = s.sketch_record(sketch);
@@ -82,4 +94,36 @@ impl Session {
         }
         Ok(ident)
     }
+}
+
+/// How near `toward` the copies of `op` laid to `side` pass, by the app's preview lines (`qymcad_ops::offset_lines`); a
+/// lone circle by its exact copy radius, whichever side lays it. `None` where that side lays no copy.
+fn side_gap(
+    view: qymcad_doc::DocView<'_>,
+    rec: &qymcad_doc::SketchRec,
+    op: &OffsetItems,
+    distance: f64,
+    toward: Point2,
+    side: CurveSide,
+) -> Option<f64> {
+    if let [entity] = op.entities[..] {
+        if let Some(qymcad_doc::EntityKind::Circle { centre, radius }) = rec.entities.get(entity).map(|e| &e.kind) {
+            let centre = rec.point_at(*centre)?;
+            let copy = radius.mm + if side == CurveSide::Left { distance.abs() } else { -distance.abs() };
+            return (copy > 0.05).then(|| ((toward - centre).length() - copy).abs());
+        }
+    }
+    let asked = OffsetItems { side, distance: qymcad_doc::ValueInput::Literal(distance.abs()), ..op.clone() };
+    qymcad_ops::offset_lines(view, rec, &asked)
+        .iter()
+        .flat_map(|line| line.points.windows(2))
+        .map(|pair| segment_distance(toward, pair[0], pair[1]))
+        .reduce(f64::min)
+}
+
+fn segment_distance(p: Point2, a: Point2, b: Point2) -> f64 {
+    let (x, y) = (b.x - a.x, b.y - a.y);
+    let den = x * x + y * y;
+    let t = if den > 0.0 { ((p.x - a.x) * x + (p.y - a.y) * y) / den } else { 0.0 }.clamp(0.0, 1.0);
+    (p.x - a.x - t * x).hypot(p.y - a.y - t * y)
 }

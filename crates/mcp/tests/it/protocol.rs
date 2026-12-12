@@ -1168,6 +1168,36 @@ fn remove_face_is_registered_descriptive_batchable_and_undoable_over_stdio() {
     assert!(info["timeline"].as_array().unwrap().iter().all(|node| node["kind"] != "removeface"));
 }
 
+/// QymCAD 0.2 lays a drawing on a planar face, as its import does (0.1.1 refused faces): the sketch stands on the
+/// top of the block and an extrusion from it grows the block upward.
+#[test]
+fn sketch_import_onto_a_face_stands_on_that_face_over_stdio() {
+    let path = crate::scratch::path("qymcad-mcp-sketch-import-face.dxf");
+    std::fs::write(&path, "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n0\n20\n10\n0\nENDSEC\n0\nEOF\n").unwrap();
+    let mut c = Client::start();
+    c.init();
+    c.ok("doc_new", json!({}));
+    c.ok("sketch_create", json!({"plane":"XY","name":"base"}));
+    c.ok("sketch_add", json!({"sketch":"base","entities":[{"type":"rect","w":40,"h":30}]}));
+    c.ok("extrude", json!({"sketch":"base","height":5,"name":"block"}));
+    let face = c.ok("select", json!({"body":"block","faces":{"facing":"+z"}}))["faces"][0]["id"].clone();
+    let before = c.ok("doc_info", json!({}));
+    let imported = c.ok("sketch_import", json!({"path":path,"plane":{"body":"block","face":face},"name":"on_top"}));
+    assert_eq!(imported["entities"]["line"], 4, "{imported}");
+    let info = c.ok("sketch_info", json!({"sketch":"on_top"}));
+    assert_eq!(info["world_frame"]["origin"][2], 5.0, "{info}");
+    assert_eq!(info["world_frame"]["normal"], json!([0.0, 0.0, 1.0]), "{info}");
+    let boss = c.ok("extrude", json!({"sketch":"on_top","height":2}));
+    let bodies = boss["rebuild"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{boss}");
+    assert!((bodies[0]["volume_mm3"].as_f64().unwrap() - 6200.0).abs() < 1e-6, "{boss}");
+    assert_eq!(bodies[0]["bbox"][5], 7.0, "{boss}");
+    c.ok("undo", json!({}));
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "sketch_import");
+    assert_eq!(c.ok("doc_info", json!({})), before);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn sketch_import_batch_extrude_and_undo_over_stdio() {
     let path = crate::scratch::path("qymcad-mcp-sketch-import.dxf");
@@ -1193,7 +1223,10 @@ fn sketch_import_batch_extrude_and_undo_over_stdio() {
 }
 
 #[test]
-fn sketch_info_reports_actual_hole_edge_detachment_over_stdio() {
+/// QymCAD 0.2 does not release a projection whose source edge is gone: the record stays associative and the curve
+/// keeps its stored points, absent from the rebuild's laid curves (`SketchDerived::projected`). sketch_info reports that
+/// as "unknown" (0.1.1 detached it: "detached", driven false).
+fn sketch_info_reports_a_lost_hole_edge_as_unknown_over_stdio() {
     let mut c = Client::start();
     c.init();
     c.ok("doc_new", json!({}));
@@ -1205,12 +1238,16 @@ fn sketch_info_reports_actual_hole_edge_detachment_over_stdio() {
     let edge = topo["edges"].as_array().unwrap().iter().find(|e| e["kind"] == "circle").unwrap()["id"].clone();
     let projected = c.ok("sketch_project", json!({"sketch":"projection","body":"body","edges":edge}));
     assert_eq!(projected["entities"][0]["r"], 5.0);
+    let attached = c.ok("sketch_info", json!({"sketch":"projection"}));
+    assert_eq!(attached["entities"][0]["projection_state"], "attached");
+    assert_eq!(attached["entities"][0]["driven"], true);
     c.ok("sketch_remove", json!({"sketch":"profile","entity":added["created"][1]["circle"]}));
     let info = c.ok("sketch_info", json!({"sketch":"projection"}));
     let entities = info["entities"].as_array().unwrap();
     assert_eq!(entities.len(), 1);
-    assert_eq!(entities[0]["projection_state"], "detached");
-    assert_eq!(entities[0]["driven"], false);
+    assert_eq!(entities[0]["projection_state"], "unknown");
+    assert_eq!(entities[0]["driven"], true);
+    assert_eq!(entities[0]["r"], 5.0, "the curve keeps its stored size");
     assert_eq!(entities[0]["projection"], projected["projections"][0]["id"]);
     assert_eq!(entities[0]["geometry"], projected["entities"][0]["geometry"]);
     c.ok("undo", json!({}));

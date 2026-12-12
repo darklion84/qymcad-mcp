@@ -1,4 +1,5 @@
 //! All integration tests of this crate in one binary: one link instead of one per file (review item B1).
+mod archive;
 mod backlog_j2;
 mod backlog_j3;
 mod backlog_output_history;

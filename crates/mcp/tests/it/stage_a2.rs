@@ -3,7 +3,7 @@ use qymcad_mcp::tools::Registry;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -44,16 +44,7 @@ fn chain_bbox(r: &mut Registry, degrees: f64) {
 }
 fn archive(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
     call(r, "doc_save", json!({"path":path}));
-    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..z.len())
-        .map(|i| {
-            let mut e = z.by_index(i).unwrap();
-            let n = e.name().to_owned();
-            let mut b = Vec::new();
-            e.read_to_end(&mut b).unwrap();
-            (n, b)
-        })
-        .collect()
+    crate::archive::entries(path)
 }
 fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
     assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
@@ -219,7 +210,7 @@ fn tilted_plane_evaluated_bounds_restore_exact_archive() {
     assert!(after["errors"].as_array().unwrap().is_empty(), "{after}");
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "param_set");
     assert_eq!(call(&mut r, "doc_info", json!({})), info);
-    crate::stage_a1::same_archive_but_revision(&archive(&mut r, &path), &before);
+    crate::archive::same_but_revision(&archive(&mut r, &path), &before);
     std::fs::remove_file(path).unwrap();
 }
 

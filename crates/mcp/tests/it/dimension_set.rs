@@ -42,3 +42,56 @@ fn dimension_set_is_strict_batchable_and_undoable() {
     assert!(failed.is_err());
     assert_eq!(call(&mut r, "doc_info", json!({}))["named_dimensions"], named, "failed batch restores dimensions");
 }
+
+/// 0.1.1 refused an edit that its sketch's driving constraints would not follow. QymCAD 0.2 does not get there: a
+/// sketch row it cannot reach is refused by the app with nothing changed, and a tie that turns a side of a polygon
+/// takes the polygon's turn (`qymcad-ops` sketch/prep.rs `polygon_gives_turn`), so the two never argue.
+#[test]
+fn edits_the_sketch_cannot_follow_are_refused_by_the_app_and_a_tied_polygon_gives_up_its_turn() {
+    let mut r = Registry::new();
+    call(&mut r, "doc_new", json!({}));
+    call(&mut r, "sketch_create", json!({"name":"t","plane":"XY"}));
+    let tri = call(
+        &mut r,
+        "sketch_add",
+        json!({"sketch":"t","entities":[{"type":"polyline","closed":true,"points":[[0,0],[4,0],[0,3]],"dimensioned":false}]}),
+    );
+    let ids = tri["created"][0]["entities"].clone();
+    for (i, v) in [(0, 4), (1, 5), (2, 3)] {
+        call(&mut r, "sketch_constrain", json!({"sketch":"t","kind":"distance","refs":[ids[i]],"value":v}));
+    }
+    let before = call(&mut r, "sketch_info", json!({"sketch":"t"}));
+    let rows: Vec<_> =
+        before["constraints"].as_array().unwrap().iter().filter(|c| c["value"].is_number()).map(|c| c["index"].clone()).collect();
+    assert_eq!(rows.len(), 3, "{before}");
+    let doc = call(&mut r, "doc_info", json!({}));
+    // A side longer than the other two together: no triangle has it.
+    let error = r.call("dimension_set", json!({"target":{"sketch":"t","constraint":rows[2]},"value":20})).unwrap().unwrap_err();
+    assert!(error.contains("The sketch cannot reach this value"), "{error}");
+    assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"t"})), before);
+    assert_eq!(call(&mut r, "doc_info", json!({})), doc);
+    // A reachable value is taken.
+    call(&mut r, "dimension_set", json!({"target":{"sketch":"t","constraint":rows[2]},"value":3.5}));
+    let row = call(&mut r, "sketch_info", json!({"sketch":"t"}))["constraints"][rows[2].as_u64().unwrap() as usize].clone();
+    assert_eq!(row["value"], 3.5, "{row}");
+
+    call(&mut r, "sketch_create", json!({"name":"s","plane":"XY"}));
+    let added = call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"polygon","cx":0,"cy":0,"r":2,"sides":6}]}));
+    let centre = added["created"][0]["points"][0].clone();
+    let side = added["created"][0]["entities"][1].clone();
+    let turned = call(&mut r, "dimension_set", json!({"target":{"feature":centre,"key":"turn"},"value":5}));
+    assert_eq!(turned["dimension"]["value"], 5.0, "{turned}");
+    let figure = turned["dimension"]["target"]["feature"].clone();
+    call(&mut r, "sketch_constrain", json!({"sketch":"s","kind":"horizontal","refs":[side]}));
+    let held = call(&mut r, "sketch_info", json!({"sketch":"s"}));
+    assert_eq!(held["dof"], json!([0, 0]), "{held}");
+    let error = r.call("dimension_set", json!({"target":{"feature":figure,"key":"turn"},"value":15})).unwrap().unwrap_err();
+    assert!(error.contains("no numeric dimension `turn`"), "{error}");
+    assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"})), held);
+    // The side count stays the polygon's to edit.
+    call(&mut r, "dimension_set", json!({"target":{"feature":figure,"key":"sides"},"value":8}));
+    let eight = call(&mut r, "sketch_info", json!({"sketch":"s"}));
+    assert_eq!(eight["entities"].as_array().unwrap().len(), 9, "eight sides and the circle: {eight}");
+    assert_eq!(eight["dof"], json!([0, 0]), "{eight}");
+    assert!(call(&mut r, "doc_info", json!({}))["errors"].as_array().unwrap().is_empty());
+}

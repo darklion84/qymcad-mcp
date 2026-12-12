@@ -3,7 +3,7 @@ use qymcad_mcp::tools::Registry;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -26,16 +26,7 @@ fn rect(r: &mut Registry) {
 }
 fn state(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
     call(r, "doc_save", json!({"path":path}));
-    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..z.len())
-        .map(|i| {
-            let mut e = z.by_index(i).unwrap();
-            let n = e.name().to_owned();
-            let mut b = Vec::new();
-            e.read_to_end(&mut b).unwrap();
-            (n, b)
-        })
-        .collect()
+    crate::archive::entries(path)
 }
 fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
     assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
@@ -43,34 +34,7 @@ fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, 
         assert!(actual[name] == *bytes, "archive entry {name} differs ({} vs {} bytes)", actual[name].len(), bytes.len());
     }
 }
-/// QymCAD 0.2 stamps the document revision into `cache/derived.bin` (`rev:N`); undo and rollback advance the
-/// revision while restoring the document, so only that stamp may differ.
-pub(crate) fn same_archive_but_revision(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
-    fn unstamped(bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i..].starts_with(b"rev:") {
-                out.extend_from_slice(b"rev:");
-                i += 4;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-        out
-    }
-    let unstamp = |archive: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
-        archive
-            .iter()
-            .map(|(name, bytes)| (name.clone(), if name == "cache/derived.bin" { unstamped(bytes) } else { bytes.clone() }))
-            .collect()
-    };
-    same_archive(&unstamp(actual), &unstamp(expected));
-}
+use crate::archive::same_but_revision as same_archive_but_revision;
 fn body(r: &mut Registry, volume: f64, bbox: Value) {
     let b = call(r, "doc_info", json!({}))["bodies"][0].clone();
     assert!((b["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6, "{b}");
@@ -217,7 +181,8 @@ fn point_remove_batch_undo_and_refusals_preserve_archive() {
         .unwrap()
         .unwrap_err();
     assert!(refused.contains("step 2"), "{refused}");
-    same_archive(&state(&mut r, &path), &before);
+    // The rollback of a batch whose first step ran restores the document; only the cache revision stamp moves.
+    same_archive_but_revision(&state(&mut r, &path), &before);
     let failed = r
         .call(
             "batch",
@@ -246,7 +211,7 @@ fn point_remove_batch_undo_and_refusals_preserve_archive() {
     assert!(new_id > old_id, "a failed allocating batch preserves the monotonic allocator");
     let mut normalized = after_allocating_failure.clone();
     normalized.insert("document.ron".into(), new.replacen(&new_line, &old_line, 1).into_bytes());
-    same_archive(&normalized, &before);
+    same_archive_but_revision(&normalized, &before);
     let before = after_allocating_failure;
     let original_sketch = call(&mut r, "sketch_info", json!({"sketch":"profile"}));
     let original_bodies = call(&mut r, "doc_info", json!({}))["bodies"].clone();
@@ -260,18 +225,17 @@ fn point_remove_batch_undo_and_refusals_preserve_archive() {
     assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"profile"})), original_sketch);
     assert_eq!(call(&mut r, "doc_info", json!({}))["bodies"], original_bodies);
     let after_batch = state(&mut r, &path);
-    for (name, bytes) in &before {
-        if name != "document.ron" {
-            assert!(after_batch[name] == *bytes, "undo changed {name}");
-        }
-    }
+    let without_recipe = |archive: &BTreeMap<String, Vec<u8>>| {
+        archive.iter().filter(|(name, _)| *name != "document.ron").map(|(n, b)| (n.clone(), b.clone())).collect::<BTreeMap<_, _>>()
+    };
+    same_archive_but_revision(&without_recipe(&after_batch), &without_recipe(&before));
     call(&mut r, "sketch_remove", json!({"sketch":"profile","point":id}));
     let remaining = call(&mut r, "sketch_info", json!({"sketch":"profile"}));
     // Native rectangle anchor points may also be isolated. Remove only the requested marker.
     let expected: Vec<_> = original_sketch["isolated_points"].as_array().unwrap().iter().filter(|p| p["id"] != id).cloned().collect();
     assert_eq!(remaining["isolated_points"].as_array().cloned().unwrap_or_default(), expected);
     call(&mut r, "undo", json!({}));
-    same_archive(&state(&mut r, &path), &after_batch);
+    same_archive_but_revision(&state(&mut r, &path), &after_batch);
     std::fs::remove_file(path).unwrap();
 }
 #[test]

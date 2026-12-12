@@ -2907,7 +2907,7 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
     },
     "plane": {
       "$ref": "#/$defs/PlaneArg",
-      "description": "Sketch plane: XY, XZ, YZ, or a datum plane reference."
+      "description": "Sketch plane: XY, XZ, YZ, a datum plane reference, or a body and planar face."
     },
     "scale": {
       "$ref": "#/$defs/Num",

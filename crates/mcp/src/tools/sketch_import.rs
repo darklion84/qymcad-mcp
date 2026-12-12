@@ -13,7 +13,7 @@ pub struct SketchImportArgs {
     /// Import format: dxf, svg, or auto. Auto uses the file extension.
     #[serde(default)]
     pub format: ImportFormatArg,
-    /// Sketch plane: XY, XZ, YZ, or a datum plane reference.
+    /// Sketch plane: XY, XZ, YZ, a datum plane reference, or a body and planar face.
     pub plane: PlaneArg,
     /// Optional sketch name.
     #[serde(default)]

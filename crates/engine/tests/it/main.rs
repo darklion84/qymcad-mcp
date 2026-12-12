@@ -9,3 +9,8 @@ mod golden_stage2;
 mod golden_stage3_edits;
 mod golden_stage3_params;
 mod golden_stage3_project;
+mod golden_stage3_rest_curves;
+mod golden_stage3_rest_dimensions;
+mod golden_stage3_rest_patterns;
+mod golden_stage3_rest_projected;
+mod golden_stage3_rest_transform;

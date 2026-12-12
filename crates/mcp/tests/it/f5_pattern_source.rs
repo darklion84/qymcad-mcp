@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct Server {
@@ -97,16 +97,17 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 
 fn archive(server: &mut Server, path: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     server.call("doc_save", json!({"path":path}));
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..zip.len())
-        .map(|index| {
-            let mut entry = zip.by_index(index).unwrap();
-            let name = entry.name().to_owned();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            (name, bytes)
-        })
-        .collect()
+    crate::archive::entries(path)
+}
+
+/// The QymCAD 0.2 warning that two of the three contours of the extrusion `hexes` were left out, in a batch's
+/// {name, node, message} list or doc_info's "name (node): message" lines.
+fn lost_warning(warnings: &Value) -> bool {
+    let text = "2 of the 3 contours of this operation lost their curves in the sketch and were left out";
+    warnings.as_array().unwrap().iter().any(|w| match w.as_str() {
+        Some(line) => line.starts_with("hexes (") && line.contains(text),
+        None => w["name"] == "hexes" && w["message"].as_str().unwrap().contains(text),
+    })
 }
 
 fn entity_geometry(sketch: &Value) -> Vec<Value> {
@@ -123,7 +124,8 @@ fn entity_geometry(sketch: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn assert_hex_geometry(sketch: &Value, doc: &Value, cx: f64, cy: f64, width: f64, count: usize) {
+/// `count` copies in the sketch; the body is built from the first `built` of them.
+fn assert_hex_geometry(sketch: &Value, doc: &Value, cx: f64, cy: f64, width: f64, count: usize, built: usize) {
     let entities = entity_geometry(sketch);
     assert_eq!(entities.len(), count * 7, "one construction circle and six polygon edges per copy");
     let pitch = width + 4.0;
@@ -153,7 +155,7 @@ fn assert_hex_geometry(sketch: &Value, doc: &Value, cx: f64, cy: f64, width: f64
     }
     // Extruded regular hexagons: x extrema cx +/- R, y extrema cy +/- R*sin(pi/3), z 0..2.
     let half_height = radius * (std::f64::consts::PI / 3.0).sin();
-    let expected = [cx - radius, cy - half_height, 0.0, cx + radius, cy + (count - 1) as f64 * pitch + half_height, 2.0];
+    let expected = [cx - radius, cy - half_height, 0.0, cx + radius, cy + (built - 1) as f64 * pitch + half_height, 2.0];
     let bbox = doc["bodies"][0]["bbox"].as_array().unwrap();
     for (actual, expected) in bbox.iter().zip(expected) {
         close(actual.as_f64().unwrap(), expected, 0.000051);
@@ -165,11 +167,11 @@ fn stdio_source_only_param_set_refreshes_instances_and_one_undo_restores_geometr
     let mut server = Server::minimal();
     let before = server.geometry();
     // Initially centre=(5+6/2,40/2)=(8,20), pitch=6+4=10, three copies.
-    assert_hex_geometry(&before.0, &before.1, 8.0, 20.0, 6.0, 3);
+    assert_hex_geometry(&before.0, &before.1, 8.0, 20.0, 6.0, 3, 3);
     server.call("param_set", json!({"name":"leg_margin","value":10}));
     let after = server.geometry();
     // Only margin changes: centre=(10+6/2,40/2)=(13,20), copies at y=30,40.
-    assert_hex_geometry(&after.0, &after.1, 13.0, 20.0, 6.0, 3);
+    assert_hex_geometry(&after.0, &after.1, 13.0, 20.0, 6.0, 3, 3);
     assert_eq!(server.call("undo", json!({}))["undone"]["tool"], "param_set");
     let restored = server.geometry();
     assert_eq!(restored, before, "one undo restores original ids, source and instance coordinates, contours and B-rep metrics");
@@ -184,13 +186,18 @@ fn stdio_four_edit_batch_matches_singles_with_final_source_and_brep() {
     let batched = batch.geometry();
     // margin=span/5=10; centre=(10+8/2,50/2)=(14,25); pitch=8+4=12.
     // Four centres: (14,25),(14,37),(14,49),(14,61).
-    assert_hex_geometry(&batched.0, &batched.1, 14.0, 25.0, 8.0, 4);
+    // QymCAD 0.2 lays the four copies again under new contour ids: the extrusion keeps the source contour alone, as
+    // in the app, and the app's warning names it and the two copies it lost.
+    assert_hex_geometry(&batched.0, &batched.1, 14.0, 25.0, 8.0, 4, 1);
+    assert!(lost_warning(&result["warnings"]), "{result}");
+    assert!(lost_warning(&batched.1["warnings"]), "{}", batched.1);
     let mut single = Server::minimal();
     for step in edits() {
         single.call(step["tool"].as_str().unwrap(), step["args"].clone());
     }
     let singles = single.geometry();
-    assert_hex_geometry(&singles.0, &singles.1, 14.0, 25.0, 8.0, 4);
+    assert_hex_geometry(&singles.0, &singles.1, 14.0, 25.0, 8.0, 4, 1);
+    assert!(lost_warning(&singles.1["warnings"]), "{}", singles.1);
     assert_eq!(entity_geometry(&batched.0), entity_geometry(&singles.0));
     assert_eq!(batched.1["bodies"], singles.1["bodies"]);
     assert_eq!(batch.call("undo", json!({}))["undone"]["tool"], "batch");
@@ -227,8 +234,9 @@ fn stdio_later_batch_failure_restores_source_instances_and_brep() {
     assert!(new_id >= old_id, "the allocator never moves backwards");
     let doc = std::str::from_utf8(&after_archive["document.ron"]).unwrap().replacen(&new_line, &old_line, 1);
     after_archive.insert("document.ron".into(), doc.into_bytes());
-    assert_eq!(after_archive, before_archive, "all recipe and B-rep archive entry bytes except next_id");
+    // All recipe, B-rep and cache bytes except next_id and the cache revision stamp of the rollback.
+    crate::archive::same_but_revision(&after_archive, &before_archive);
     std::fs::remove_file(path).unwrap();
-    assert_hex_geometry(&after.0, &after.1, 8.0, 20.0, 6.0, 3);
+    assert_hex_geometry(&after.0, &after.1, 8.0, 20.0, 6.0, 3, 3);
     assert_eq!(server.call("undo", json!({}))["undone"]["tool"], "extrude", "failed batch adds no undo entry");
 }

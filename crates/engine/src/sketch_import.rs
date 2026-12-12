@@ -96,9 +96,6 @@ impl Session {
         if read.curves.is_empty() {
             return Err(Error::Invalid("sketch import contains no curves".into()));
         }
-        if matches!(plane, PlaneRef::Face { .. }) {
-            return Err(Error::Invalid("sketch import supports base and datum planes only".into()));
-        }
         let (part, seat) = self.sketch_seat(plane)?;
         let default_name = match format {
             SketchImportFormat::Dxf => "DXF sketch",

@@ -22,6 +22,25 @@ impl Session {
         self.native.read().doc().params().iter().find(|param| param.name.as_str() == name).map(|param| param.id)
     }
 
+    /// The holder of the stored value `key`, as refusals name a formula that reads a name.
+    pub(crate) fn formula_user(&self, key: &ValueKey) -> String {
+        let read = self.native.read();
+        let doc = read.doc();
+        match (key, qymcad_doc::value_record(key)) {
+            // A sketch pattern addresses its numbers by its own id (`sketch_pattern`, `dimension_set`), as before.
+            (ValueKey::SketchItem(qymcad_doc::SketchItemValue { item: qymcad_doc::SketchItem::Pattern(number), .. }), Some(sketch)) => {
+                format!("feature {} `{}`", number.pattern.raw(), words().name(&qymcad_doc::display_name(&doc, sketch)))
+            }
+            (ValueKey::Param(id), _) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(*id)))),
+            (_, record) => match record {
+                Some(AnyId::Param(id)) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(id)))),
+                Some(AnyId::Node(id)) => format!("feature {} `{}`", id.raw(), self.native_node_name(id)),
+                Some(id) => format!("`{}`", words().name(&qymcad_doc::display_name(&doc, id))),
+                None => "another expression".into(),
+            },
+        }
+    }
+
     /// Delete a parameter, refusing while a stored expression reads it.
     pub fn param_delete(&mut self, name: &str) -> Result<()> {
         let name = name.trim();
@@ -42,18 +61,7 @@ impl Session {
                 entry.key != ValueKey::Param(id)
                     && matches!(entry.value.input(), ValueInput::Formula(formula) if formula.mentions(&param.name))
             })
-            .map(|entry| match (&entry.key, qymcad_doc::value_record(&entry.key)) {
-                // A sketch pattern addresses its numbers by its own id (`sketch_pattern`, `dimension_set`), as before.
-                (ValueKey::SketchItem(qymcad_doc::SketchItemValue { item: qymcad_doc::SketchItem::Pattern(number), .. }), Some(sketch)) => {
-                    format!("feature {} `{}`", number.pattern.raw(), words().name(&qymcad_doc::display_name(&doc, sketch)))
-                }
-                (_, record) => match record {
-                    Some(AnyId::Param(id)) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(id)))),
-                    Some(AnyId::Node(id)) => format!("feature {} `{}`", id.raw(), self.native_node_name(id)),
-                    Some(id) => format!("`{}`", words().name(&qymcad_doc::display_name(&doc, id))),
-                    None => "another expression".into(),
-                },
-            })
+            .map(|entry| self.formula_user(&entry.key))
             .collect();
         if !users.is_empty() {
             return Err(Error::Invalid(format!(
