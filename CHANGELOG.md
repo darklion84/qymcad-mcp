@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
 - `export` lists shown bodies a STEP file leaves out (`left_out`) and marks bodies a mesh file takes from their
   display mesh (`written_from_display_mesh`).
+- **Incompatible:** QymCAD 0.2 has no zero and no signed distance dimension. A sketch coordinate given as a formula
+  that is 0 is refused (pass the number 0 instead), and a later `param_set` or `dimension_set` that takes a formula
+  coordinate to zero or across it is refused and rolled back. QymCAD 0.1.1 accepted both.
 - **Incompatible:** a sketch edit that takes away a contour an operation is built from (for example making an island
   construction) is no longer refused (0.1.1 F-168). QymCAD 0.2 builds the operation from the contours left, as the app
   does, and its warning ("N of the M contours of this operation lost their curves …") is in the tool result's

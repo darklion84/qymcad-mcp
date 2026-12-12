@@ -16,7 +16,7 @@ pub fn instructions(app_note: &str) -> String {
          Objects and arrays may also be sent as JSON strings where the argument schema expects structured values; keep strings inside opaque selection/axis objects literal.\n\
          Workflow: doc_new -> param_set for every dimension the user may change (names are case-sensitive) -> \
          sketch_create on \"XY\"/\"XZ\"/\"YZ\", a datum plane or a face -> sketch_add rect/circle/circle_tangent/line/polyline/spline/arc/ellipse/ellipse_arc/\
-         polygon/slot using expressions like \"w\" or \"-hx\" (fully dimensioned; sketch_constrain adds constraints \
+         polygon/slot using expressions like \"w\" or \"-hx\" (a formula position may not be 0 or change sign on later edits; fully dimensioned; sketch_constrain adds constraints \
          and dimensions between ids from sketch_info) -> extrude (op add/cut/intersect; direction relative to the sketch normal: XY +Z, \
          XZ -Y, YZ +X; optional down is an independent second-side length, >1e-9 when created: normal [-down,height], reverse [-height,down]; excludes symmetric/through; QymCAD 0.2 keeps both lengths signed on later edits, as the app does: a negative height goes to the other side, a negative down lifts the body off the sketch plane) -> doc_info to check bodies (volume, bbox), errors, warnings -> doc_save to a .qcad path.\n\
          Use batch for 1-200 predictable modelling steps with one undo entry and whole-batch rollback; use single calls when topology ids, sketch_info, selections or a render must be inspected between steps.\n\

@@ -175,7 +175,15 @@ impl Session {
         mode: DimMode,
         if_held: HeldSize,
     ) -> Result<Vec<AnyId>> {
-        self.sketch_op(
+        // QymCAD 0.2 has no zero dimension; its own refusal does not say which formula is at fault.
+        let zero_formula = match &value {
+            ValueInput::Formula(formula) => {
+                let zero = value.number(self.native.read().head().evaluation.as_ref()).is_ok_and(|at| at == 0.0);
+                zero.then(|| formula.text().to_owned())
+            }
+            _ => None,
+        };
+        let done = self.sketch_op(
             SketchOp::Dimension(AddDimension {
                 sketch,
                 kind,
@@ -186,7 +194,13 @@ impl Session {
                 if_held,
             }),
             "sketch_constrain",
-        )
+        );
+        match (done, zero_formula) {
+            (Err(error), Some(formula)) => Err(Error::Invalid(format!(
+                "formula `{formula}` is 0 here and QymCAD 0.2 has no zero dimension ({error}): pass the number 0, or a formula that is not zero and keeps its sign when parameters change"
+            ))),
+            (done, _) => done,
+        }
     }
 
     pub(super) fn locate(&mut self, sketch: SketchId, point: PointId, x: &Num, y: &Num) -> Result<()> {

@@ -199,3 +199,39 @@ fn face_sketch_axes_follow_the_face_seen_from_outside() {
         assert_eq!((frame["x_axis"].clone(), frame["y_axis"].clone()), (json!(x), json!(y)), "normal {normal:?}: {frame}");
     }
 }
+
+/// QymCAD 0.2 has no zero and no signed distance dimension. A formula coordinate that is 0 is refused with the
+/// formula named and nothing changed; a later parameter edit that takes a formula coordinate to zero or across it
+/// is rolled back as a whole.
+#[test]
+fn a_formula_coordinate_cannot_be_zero_or_cross_zero() {
+    let mut r = Registry::new();
+    call(&mut r, "doc_new", json!({}));
+    call(&mut r, "param_set", json!({"name":"r","value":5}));
+    call(&mut r, "param_set", json!({"name":"z","value":0}));
+    call(&mut r, "sketch_create", json!({"plane":"XY","name":"s"}));
+    let before = call(&mut r, "sketch_info", json!({"sketch":"s"}));
+    for entity in
+        [json!({"type":"circle","cx":"z","cy":"r","d":4}), json!({"type":"arc","cx":0,"cy":0,"r":"r","start_angle":0,"end_angle":90})]
+    {
+        let error = refused(&mut r, "sketch_add", json!({"sketch":"s","entities":[entity]}));
+        assert!(error.contains("is 0 here and QymCAD 0.2 has no zero dimension"), "{error}");
+        assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"})), before, "a refused sketch_add left something behind");
+    }
+    assert!(refused(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":"z","cy":"r","d":4}]})).contains("`z`"));
+
+    // The number 0 and a negative formula are accepted; the point lands where it was asked.
+    call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":0,"cy":"r-2","d":4}]}));
+    call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":"-r","cy":"r","d":4}]}));
+    let placed = call(&mut r, "sketch_info", json!({"sketch":"s"}));
+    let at = |x: f64, y: f64| placed["points"].as_array().unwrap().iter().any(|p| p["role"].is_null() && p["x"] == x && p["y"] == y);
+    assert!(at(0.0, 3.0) && at(-5.0, 5.0), "{}", placed["points"]);
+
+    // r = 2 takes `r-2` to zero, r = 1 takes it across zero: both are refused and the parameter stays 5.
+    for value in [2, 1] {
+        let error = refused(&mut r, "param_set", json!({"name":"r","value":value}));
+        assert!(error.contains("rolled back"), "{error}");
+        assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"})), placed, "r = {value} was refused but the sketch changed");
+    }
+    assert_eq!(call(&mut r, "doc_info", json!({}))["params"][0], json!({"name":"r", "expr":"5", "value":5.0}));
+}
