@@ -19,6 +19,7 @@ mod corner_edit;
 mod detail;
 mod draw_figures;
 mod draw_native;
+mod edit_report;
 mod edits;
 mod entities;
 mod figures;
@@ -26,6 +27,7 @@ mod mirror_point;
 mod native;
 mod offset_edit;
 pub(crate) mod patterns;
+mod project;
 mod selectors;
 mod splines;
 mod text;
@@ -167,10 +169,10 @@ impl Session {
         self.edit_sketch(sketch, edit)
     }
 
-    // PORT-STUB
-    /// Project body geometry into a sketch and rebuild its consumers as one atomic edit.
+    /// Project body geometry into a sketch and rebuild its consumers as one atomic edit: the app's associative
+    /// projection, its curves ordinary geometry. A source the sketch already projects is reported, not projected again.
     pub fn sketch_project(&mut self, sketch: Id, body: Id, sources: &[ProjSource]) -> Result<(ProjectionResult, Option<Rebuild>)> {
-        Err(Error::NotPorted("sketch_project"))
+        self.project_into_sketch(sketch, body, sources)
     }
 
     /// Add a circle centred at (`cx`, `cy`) with diameter `d`. Returns the circle entity id.
@@ -183,10 +185,34 @@ impl Session {
         self.draw_point(sketch, x, y, dimensioned)
     }
 
-    // PORT-STUB
     /// Delete only an isolated non-system point, preserving any entity incident to a refused point.
     pub fn sketch_remove_point(&mut self, sketch: Id, point: Id) -> Result<()> {
-        Err(Error::NotPorted("sketch_remove_point"))
+        let id = self.sketch_id(sketch)?;
+        let rec = self.sketch_record(id);
+        let found = rec
+            .points
+            .ids()
+            .find(|p| p.raw() == point)
+            .ok_or_else(|| Error::NotFound(format!("point {point} in sketch {sketch} (see sketch_info)")))?;
+        if rec.frame.holds(found) {
+            return Err(Error::Invalid(format!("point {point} anchors the sketch's origin/axes and cannot be removed")));
+        }
+        if let Some(entity) = rec.entities.iter().find(|e| e.kind.points().contains(&found)) {
+            return Err(Error::Invalid(format!(
+                "point {point} belongs to entity {}; remove that entity with sketch_remove instead",
+                entity.id.raw()
+            )));
+        }
+        let drilled = self.native.read().doc().timeline().nodes().iter().any(|node| {
+            matches!(&node.kind, qymcad_doc::FeatureKind::Hole(hole)
+                if matches!(hole.place, qymcad_doc::HolePlace::SketchPoints { sketch, .. } if sketch == id))
+        });
+        if drilled {
+            return Err(Error::Invalid(format!("point {point} is used by a sketch hole; delete the hole first")));
+        }
+        let items = qymcad_ops::SketchItems { points: vec![found], ..Default::default() };
+        self.sketch_op(qymcad_ops::SketchOp::DeleteItems(qymcad_ops::DeleteItems { sketch: id, items }), "sketch_remove")?;
+        Ok(())
     }
 }
 
@@ -211,9 +237,8 @@ impl Session {
         self.native_sketch_owner(self.sketch_id(sketch).ok()?).ok().map(qymcad_doc::Id::raw)
     }
 
-    // PORT-STUB
     /// The projections of `sketch` whose ids are in `ids`. Was `project().sketches[..].projections` filtered by id.
     pub fn sketch_projections(&self, sketch: Id, ids: &[Id]) -> Vec<SketchProjection> {
-        Vec::new()
+        self.projections_of(sketch, ids)
     }
 }

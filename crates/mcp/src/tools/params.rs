@@ -32,7 +32,7 @@ pub enum DimensionTargetArg {
     Sketch {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// Current constraint index; the edit applies to exactly this row. A row whose native references another row shares cannot be named.
+        /// Current constraint index; the edit applies to exactly this row.
         constraint: usize,
     },
     /// A numeric field of a timeline feature or a sketch item.
@@ -53,14 +53,13 @@ pub struct DimensionSetArgs {
     /// New value or formula. A literal replaces a previous formula. Text height edits are refused;
     /// remove and recreate text to change its fixed geometry.
     pub value: Option<Num>,
-    /// Case-sensitive sketch/feature driver name; empty clears the name. New sketch-item names are refused
-    /// because native app edits do not dirty their sketch. At least value or name is required.
+    /// Case-sensitive sketch/feature driver name; empty clears the name. At least value or name is required.
     pub name: Option<String>,
 }
 
 pub fn tools() -> Vec<Tool> {
     vec![
-        tool("dimension_set", "Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Chamfer dist/d2 metadata reports mode and unit; d2 is degrees in dist_angle, mm in two_dist, and refused in symmetric. Move accepts only dx/dy/dz, the total affine translation including rotation pivot correction; rotation angle/pivot have no drivers. A sketch constraint index edits exactly that row; such a row cannot be named when the x and y pins of one point share native references. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. New sketch-item names are refused. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.", |st, a: DimensionSetArgs| {
+        tool("dimension_set", "Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Chamfer dist/d2 metadata reports mode and unit; d2 is degrees in dist_angle, mm in two_dist, and refused in symmetric. Move accepts only dx/dy/dz, the total affine translation including rotation pivot correction; rotation angle/pivot have no drivers. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.", |st, a: DimensionSetArgs| {
             let s = st.doc()?;
             let target = match a.target {
                 DimensionTargetArg::Sketch { sketch, constraint } => qymcad_engine::DimensionTarget::Sketch { sketch: sketch.resolve(s)?, constraint },

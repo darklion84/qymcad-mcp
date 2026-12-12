@@ -1,4 +1,4 @@
-//! The app's point mirror, with the copy tied to its source through the mirror centre.
+//! The app's point mirror, with the copy tied to its source through the mirror centre by the app itself.
 
 use crate::error::Error;
 use crate::error::Result;
@@ -7,6 +7,8 @@ use crate::sketch::EditedSketch;
 use crate::sketch::PointSel;
 use crate::sketch::SketchCurveSel;
 use crate::Id;
+use qymcad_doc::AnyId;
+use qymcad_ops::{MirrorAbout, MirrorItems, SketchOp};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -21,15 +23,20 @@ pub struct MirrorPointSpec {
     pub about: PointSel,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// Mirror curves about a point through the app's own copy (`mirror_about_point`), which keeps the copy's
-    /// own size dimensions but leaves where it stands free. Each copied point is then tied to its source point
-    /// with the centre as their midpoint (and each copied circle to its source's radius), so the copy follows
-    /// the source's position, the centre and any shared formula when parameters change; a size dimension the copy
-    /// carried stays its own. Only independent ties are added.
+    /// Mirror curves about a point through the app's own mirror (`MirrorAbout::Point`): the copy keeps the size
+    /// dimensions it carries, and the app ties each copied point to its source with the centre as their midpoint (and
+    /// each copied circle to its source's radius), so the copy follows the source's position and the centre.
     pub fn sketch_mirror_point(&mut self, sketch: Id, spec: &MirrorPointSpec) -> Result<EditedSketch> {
-        Err(Error::NotPorted("sketch_mirror_point"))
+        let id = self.sketch_id(sketch)?;
+        let entities = self.some_curves(id, &spec.curves)?;
+        let centre = self.one_point(id, &spec.about)?;
+        self.report_sketch_edit(sketch, |s, sketch| {
+            let mirror = MirrorItems { sketch, entities, points: Vec::new(), about: MirrorAbout::Point(centre), mirror: None };
+            if !s.sketch_op(SketchOp::Mirror(mirror), "sketch_edit")?.iter().any(|made| matches!(made, AnyId::Entity(_))) {
+                return Err(Error::Invalid("the mirror made no copy of the selected curves".into()));
+            }
+            Ok(Vec::new())
+        })
     }
 }

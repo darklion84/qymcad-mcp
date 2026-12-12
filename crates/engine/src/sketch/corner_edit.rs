@@ -8,6 +8,7 @@ use crate::sketch::EntityRef;
 use crate::sketch::PointSel;
 use crate::value::Num;
 use crate::Id;
+use qymcad_ops::{CornerCut, CornerSet, CornerTool, SketchOp};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -64,11 +65,56 @@ pub struct CornerSpec {
     pub size: CornerSize,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// Round or bevel a shared endpoint through the same native corner path as the app.
+    /// Round or bevel a shared endpoint through the same native corner path as the app: the corner of the two curves
+    /// nearest the shared point. Returns the new driving size dimensions in the order of the request.
     pub fn sketch_corner(&mut self, sketch: Id, spec: &CornerSpec) -> Result<EditedSketch> {
-        Err(Error::NotPorted("sketch_corner"))
+        let id = self.sketch_id(sketch)?;
+        let first = self.one_curve(id, &spec.curves[0])?;
+        let second = self.one_curve(id, &spec.curves[1])?;
+        let point = self.one_point(id, &spec.point)?;
+        let near = {
+            let read = self.native.read();
+            let rec = read.doc().sketch(id).expect("resolved sketch");
+            let ending = qymcad_ops::curves_ending_at(rec, point);
+            if first == second || !ending.contains(&first) || !ending.contains(&second) {
+                return Err(Error::Invalid("corner requires two different curves ending at the selected shared point".into()));
+            }
+            rec.points.get(point).expect("resolved point").at
+        };
+        let sizes: Vec<&Num> = match &spec.size {
+            CornerSize::Radius { value }
+            | CornerSize::Chord { value }
+            | CornerSize::ArcLength { value }
+            | CornerSize::Symmetric { value } => {
+                vec![value]
+            }
+            CornerSize::TwoDist { first, second } | CornerSize::DistAngle { first, second } => vec![first, second],
+        };
+        for size in &sizes {
+            if self.eval_num(size)? <= 1e-9 {
+                return Err(Error::Invalid("corner sizes must be greater than 1e-9 (lengths in mm, angles in degrees)".into()));
+            }
+        }
+        let tool = match &spec.size {
+            CornerSize::Radius { value } => CornerTool::Fillet { radius: value.input()? },
+            CornerSize::Chord { value } => CornerTool::FilletChord { chord: value.input()? },
+            CornerSize::ArcLength { value } => CornerTool::FilletArc { length: value.input()? },
+            CornerSize::Symmetric { value } => CornerTool::ChamferEqual { cut: value.input()? },
+            CornerSize::TwoDist { first, second } => CornerTool::Chamfer { first: first.input()?, second: second.input()? },
+            CornerSize::DistAngle { first, second } => CornerTool::ChamferAngle { leg: first.input()?, angle: second.input()? },
+        };
+        self.report_sketch_edit(sketch, |s, sketch| {
+            let before = s.sketch_record(sketch);
+            let corners = CornerSet::Pair { first, second, near };
+            s.sketch_op(SketchOp::Corner(CornerCut { sketch, corners, tool }), "sketch_edit")?;
+            // The app lays the sizes in the order of its tool: the radius, chord, arc or cut; the first leg, then the
+            // second leg or the angle.
+            let dimensions = Self::new_driving_dimensions(&before, &s.sketch_record(sketch));
+            if dimensions.len() != sizes.len() {
+                return Err(Error::Invalid("native corner driving dimension is missing or ambiguous".into()));
+            }
+            Ok(dimensions)
+        })
     }
 }

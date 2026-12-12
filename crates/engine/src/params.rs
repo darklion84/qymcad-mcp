@@ -42,11 +42,17 @@ impl Session {
                 entry.key != ValueKey::Param(id)
                     && matches!(entry.value.input(), ValueInput::Formula(formula) if formula.mentions(&param.name))
             })
-            .map(|entry| match qymcad_doc::value_record(&entry.key) {
-                Some(AnyId::Param(id)) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(id)))),
-                Some(AnyId::Node(id)) => format!("feature {} `{}`", id.raw(), self.native_node_name(id)),
-                Some(id) => format!("`{}`", words().name(&qymcad_doc::display_name(&doc, id))),
-                None => "another expression".into(),
+            .map(|entry| match (&entry.key, qymcad_doc::value_record(&entry.key)) {
+                // A sketch pattern addresses its numbers by its own id (`sketch_pattern`, `dimension_set`), as before.
+                (ValueKey::SketchItem(qymcad_doc::SketchItemValue { item: qymcad_doc::SketchItem::Pattern(number), .. }), Some(sketch)) => {
+                    format!("feature {} `{}`", number.pattern.raw(), words().name(&qymcad_doc::display_name(&doc, sketch)))
+                }
+                (_, record) => match record {
+                    Some(AnyId::Param(id)) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(id)))),
+                    Some(AnyId::Node(id)) => format!("feature {} `{}`", id.raw(), self.native_node_name(id)),
+                    Some(id) => format!("`{}`", words().name(&qymcad_doc::display_name(&doc, id))),
+                    None => "another expression".into(),
+                },
             })
             .collect();
         if !users.is_empty() {

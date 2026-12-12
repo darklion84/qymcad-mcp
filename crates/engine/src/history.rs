@@ -167,7 +167,11 @@ impl Session {
                     gone.contains(&body.node)
                 })
             })
-            .map(|sketch| format!("{} ({})", self.node_name(sketch.id.raw()), sketch.id.raw()))
+            .map(|sketch| {
+                // A sketch's external id is its timeline node.
+                let node = self.sketch_node(sketch.id).map_or(sketch.id.raw(), |node| node.raw());
+                format!("{} ({node})", self.node_name(node))
+            })
             .collect();
         if !projecting.is_empty() {
             return Err(Error::Invalid(format!(

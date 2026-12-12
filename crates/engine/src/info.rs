@@ -126,9 +126,9 @@ impl Session {
             path: self.path().map(|path| path.display().to_string()),
             components,
             active_component: read.context().active().map(qymcad_doc::Id::raw),
-            // PORT-STUB: detailed mechanisms, named dimensions and datums.
+            // PORT-STUB: detailed mechanisms and datums.
             assembly: Value::Null,
-            named_dimensions: Vec::new(),
+            named_dimensions: self.named_dimensions(),
             sketches: doc
                 .timeline()
                 .in_order()
@@ -204,7 +204,10 @@ impl Session {
         let doc = read.doc();
         let reference = reference.trim();
         if let Ok(id) = reference.parse::<Id>() {
-            if doc.timeline().nodes().ids().any(|node| node.raw() == id) || doc.params().ids().any(|param| param.raw() == id) {
+            if doc.timeline().nodes().ids().any(|node| node.raw() == id)
+                || doc.params().ids().any(|param| param.raw() == id)
+                || self.find_pattern(id).is_some()
+            {
                 return Ok(id);
             }
             return Err(Error::NotFound(format!("no object with id {id}")));
@@ -237,7 +240,7 @@ impl Session {
     }
 }
 
-fn timeline_kind(kind: &FeatureKind) -> String {
+pub(crate) fn timeline_kind(kind: &FeatureKind) -> String {
     match kind {
         FeatureKind::Prism(prism) => match prism.combine {
             Combine::NewBody => "extrude",

@@ -105,7 +105,7 @@ impl Ref<'_> {
     }
 }
 
-fn role_point(entity: &EntityRec, sel: &PointRoleSel) -> Option<PointId> {
+pub(super) fn role_point(entity: &EntityRec, sel: &PointRoleSel) -> Option<PointId> {
     if (sel.role == PointRole::Node) != sel.node_index.is_some() {
         return None;
     }

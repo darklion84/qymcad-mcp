@@ -132,7 +132,6 @@ pub struct Constrained {
     pub dof: (i32, i32),
 }
 
-#[allow(unused_variables)]
 impl Session {
     /// Add a geometric constraint or a driving dimension between existing points/entities of a sketch. Refused
     /// (and nothing changes) when it over-constrains the sketch or cannot be satisfied.
@@ -152,10 +151,19 @@ impl Session {
         Ok(())
     }
 
-    // PORT-STUB
-    /// Delete a text object, or an entity together with the points only it used and the constraints on them; a helper point left
-    /// with only its own dimensions (e.g. a rectangle's centre) goes too.
+    /// Delete a text object, or an entity with what the app's delete takes along: the points only it used, the
+    /// constraints on them and the own constraints of a figure it broke.
     pub fn sketch_remove_entity(&mut self, sketch: Id, entity: Id) -> Result<()> {
-        Err(Error::NotPorted("sketch_remove_entity"))
+        let id = self.sketch_id(sketch)?;
+        let rec = self.sketch_record(id);
+        let items = if let Some(text) = rec.texts.ids().find(|t| t.raw() == entity) {
+            qymcad_ops::SketchItems { texts: vec![text], ..Default::default() }
+        } else if let Some(curve) = rec.entities.ids().find(|e| e.raw() == entity) {
+            qymcad_ops::SketchItems { entities: vec![curve], ..Default::default() }
+        } else {
+            return Err(Error::NotFound(format!("entity {entity} in sketch {sketch} (see sketch_info)")));
+        };
+        self.sketch_op(qymcad_ops::SketchOp::DeleteItems(qymcad_ops::DeleteItems { sketch: id, items }), "sketch_remove")?;
+        Ok(())
     }
 }

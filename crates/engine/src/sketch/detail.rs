@@ -111,6 +111,28 @@ use qymcad_doc::{
 use qymcad_math::Placement;
 use qymcad_ops::{sketch_freedom, FreedomAnswer};
 
+/// The curve of a projection in the 0.1.1 wire form: its points' coordinates as the last solve left them.
+fn projected_geometry(rec: &qymcad_doc::SketchRec, kind: &EntityKind) -> serde_json::Value {
+    let xy = |id| rec.point_at(id).map(|p| (p.x, p.y));
+    match kind {
+        EntityKind::Line(line) => serde_json::json!({"start": xy(line.start), "end": xy(line.end)}),
+        EntityKind::Arc(arc) => serde_json::json!({
+            "center": xy(arc.centre), "start": xy(arc.start), "end": xy(arc.end),
+            "ccw": arc.turning == Turning::CounterClockwise
+        }),
+        EntityKind::Circle { centre, radius } => serde_json::json!({"center": xy(*centre), "radius": radius.mm}),
+        EntityKind::Ellipse { frame, span, .. } => serde_json::json!({
+            "center": xy(frame.centre), "major": xy(frame.major), "minor": xy(frame.minor),
+            "span": span.map(|span| serde_json::json!({
+                "from": xy(span.from), "to": xy(span.to), "ccw": span.turning == Turning::CounterClockwise
+            }))
+        }),
+        EntityKind::Spline { nodes, ends } => serde_json::json!({
+            "nodes": nodes.iter().map(|node| xy(node.point)).collect::<Vec<_>>(), "closed": *ends == SplineEnds::Closed
+        }),
+    }
+}
+
 fn tie_name(kind: &Tie) -> &'static str {
     match kind {
         Tie::Fixed { .. } => "fix",
@@ -238,11 +260,17 @@ impl Session {
                     construction: entity.usage == EntityUse::Construction,
                     driven,
                     projection: projection.map(|p| p.id.raw()),
-                    projection_state: projection.map(|_| if driven { "attached" } else { "detached" }),
+                    // Associated curves the last rebuild laid again from their edge are attached; a source that does
+                    // not resolve now leaves its curves where they were (0.1.1 called that state unknown).
+                    projection_state: projection.map(|_| match driven {
+                        true if derived.is_some_and(|d| d.projected.contains_key(&entity.id)) => "attached",
+                        true => "unknown",
+                        false => "detached",
+                    }),
                     projection_body,
                     cross_part: cross_part && driven,
                     projection_source,
-                    geometry: None, // PORT-STUB: old projection geometry wire encoding.
+                    geometry: projection.map(|_| projected_geometry(rec, &entity.kind)),
                 }
             })
             .collect();

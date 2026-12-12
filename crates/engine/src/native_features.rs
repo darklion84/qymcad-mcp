@@ -56,6 +56,10 @@ impl Session {
         turn: &Num,
         name: Option<&str>,
     ) -> Result<(Id, Rebuild)> {
+        // Creation keeps the old server's range; QymCAD 0.2 itself takes any value on later edits, as the app does.
+        for (key, value) in ["dist", "tilt_x", "tilt_y", "turn"].into_iter().zip([dist, tilt_x, tilt_y, turn]) {
+            check_datum_value(key, self.eval_num(value)?)?;
+        }
         let read = self.native.read();
         let part = read.context().active().ok_or_else(|| Error::Invalid("there is no active part".into()))?;
         let (from, body) = match *base {
@@ -290,6 +294,18 @@ impl Session {
             _ => Err(Error::Invalid(format!("feature {feature} is not a fillet"))),
         }
     }
+}
+
+/// The old server's range of a datum plane's numbers (`plane_offset` creation and `dimension_set`).
+pub(crate) fn check_datum_value(key: &str, value: f64) -> Result<()> {
+    let limit = if key == "dist" { 100000.0 } else { 360.0 };
+    if !value.is_finite() || value.abs() > limit {
+        return Err(Error::Invalid(format!(
+            "datum {key} must be finite within ±{limit} {}, got {value}",
+            if key == "dist" { "mm" } else { "degrees" }
+        )));
+    }
+    Ok(())
 }
 
 fn seam_note(report: &mut Rebuild, dropped: usize) {

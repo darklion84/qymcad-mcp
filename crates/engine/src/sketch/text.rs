@@ -19,6 +19,14 @@ pub struct TextFont {
     pub index: u32,
 }
 
+impl TextFont {
+    /// The built-in default face (Arial face 0); the MCP layer exempts it from its path checks.
+    pub const DEFAULT_PATH: &'static str = "/System/Library/Fonts/Supplemental/Arial.ttf";
+}
+
+/// The largest font file read (brief decision 5: a regular file of at most 64 MiB).
+const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Fixed text geometry. Recreate the text to change height; upstream contour identities are unstable.
 #[derive(Clone, Debug)]
 pub struct TextSpec {
@@ -75,7 +83,7 @@ impl Session {
         use qymcad_phrase::Said;
 
         let id = self.sketch_id(sketch)?;
-        let default = TextFont { path: "/System/Library/Fonts/Supplemental/Arial.ttf".into(), index: 0 };
+        let default = TextFont { path: TextFont::DEFAULT_PATH.into(), index: 0 };
         let font = spec.font.as_ref().unwrap_or(&default);
         let path = std::path::Path::new(&font.path);
         let allowed = path
@@ -100,7 +108,13 @@ impl Session {
         {
             return Err(Error::Invalid("text needs finite coordinates and angle and a positive height".into()));
         }
-        let bytes = std::fs::read(font_path).map_err(|error| Error::Io(format!("font {}: {error}", font.path)))?;
+        let bytes = read_font(&font_path).map_err(|error| match error {
+            FontRead::Io(error) => Error::Io(format!("font {}: {error}", font.path)),
+            FontRead::NotAFile => Error::Invalid(format!("font {} is not a regular file", font.path)),
+            FontRead::TooLarge => {
+                Error::Invalid(format!("font {} is larger than {MAX_FONT_BYTES} bytes (64 MiB), the most a font file may be", font.path))
+            }
+        })?;
         let family = family_name(&bytes, font.index)
             .ok_or_else(|| Error::Invalid(format!("unreadable font face {} in {}", font.index, font.path)))?;
         let traced = label(&qymcad_curve2::text::TextSpec {
@@ -142,4 +156,29 @@ impl Session {
             })
             .ok_or_else(|| Error::Internal("QymCAD did not create a text record".into()))
     }
+}
+
+enum FontRead {
+    Io(std::io::Error),
+    NotAFile,
+    TooLarge,
+}
+
+/// The bytes of a regular font file of at most [`MAX_FONT_BYTES`], checked on the file opened (no second lookup).
+fn read_font(path: &std::path::Path) -> std::result::Result<Vec<u8>, FontRead> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(FontRead::Io)?;
+    let meta = file.metadata().map_err(FontRead::Io)?;
+    if !meta.is_file() {
+        return Err(FontRead::NotAFile);
+    }
+    if meta.len() > MAX_FONT_BYTES {
+        return Err(FontRead::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes).map_err(FontRead::Io)?;
+    if bytes.len() as u64 > MAX_FONT_BYTES {
+        return Err(FontRead::TooLarge);
+    }
+    Ok(bytes)
 }

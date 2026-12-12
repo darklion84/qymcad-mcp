@@ -5,3 +5,7 @@ mod box_fixture;
 mod golden_stage1b;
 
 mod golden_stage2;
+
+mod golden_stage3_edits;
+mod golden_stage3_params;
+mod golden_stage3_project;

@@ -1,11 +1,20 @@
 //! Edit and discover native sketch, feature and sketch-item driving dimensions.
+//!
+//! Every number is a native [`ValueKey`]; the server's selectors (a sketch constraint index, a feature or item id with
+//! a key) are a table onto those keys. Values go through `ValueOp::SetValue`, names through `NameValue`/`UnnameValue`.
 
 use crate::error::Error;
 use crate::error::Result;
-use crate::session::Rebuild;
-use crate::session::Session;
+use crate::session::{Rebuild, Session};
+use crate::sketch::patterns::{input_text, layout_patterns, pattern_keys};
 use crate::value::Num;
 use crate::Id;
+use qymcad_doc::{
+    ConstraintKind, DatumNumber, DatumRec, DimMode, DimensionValue, EntityKind, FeatureField, FeatureKind, FeatureValue, FigureShape,
+    RoundSize, SketchItem, SketchItemValue, SketchRec, ValueInput, ValueKey,
+};
+use qymcad_ops::{GiveName, OpRequest, SetValue, ValueOp};
+use qymcad_value::Ident;
 use serde::Serialize;
 
 /// A dimension selected by its current sketch constraint index or native feature/item key.
@@ -60,18 +69,306 @@ pub struct DimensionEdit {
     pub rebuild: Rebuild,
 }
 
-#[allow(unused_variables)]
+/// The keys `dimension_set` takes on one feature or sketch item, each with its native value.
+type Keys = Vec<(String, ValueKey)>;
+
 impl Session {
-    // PORT-STUB
     /// Resolve a feature or sketch-item reference for `dimension_set`; sketch items have ids but no names.
     pub fn dimension_feature_resolve(&self, reference: &str) -> Result<Id> {
-        Err(Error::NotPorted("dimension_feature_resolve"))
+        if let Ok(id) = reference.trim().parse::<Id>() {
+            let doc = self.native.read().doc();
+            let item = doc.sketches().iter().any(|s| {
+                s.points.ids().any(|p| p.raw() == id)
+                    || s.patterns.ids().any(|p| p.raw() == id)
+                    || s.texts.ids().any(|t| t.raw() == id)
+                    || s.figures.ids().any(|f| f.raw() == id)
+                    || s.entities.ids().any(|e| e.raw() == id)
+            });
+            if item {
+                return Ok(id);
+            }
+        }
+        self.resolve(reference)
     }
 
-    // PORT-STUB
-    /// Set or name a dimension using the app's SetDriver write, target solve and parameter-edit path.
-    /// Errors restore the project and original live geometry; an empty name explicitly removes its name.
-    pub fn dimension_set(&mut self, target: &DimensionTarget, value: Option<&Num>, name: Option<&str>) -> Result<DimensionEdit> {
-        Err(Error::NotPorted("dimension_set"))
+    /// Every named dimension of the document, in the order the names were given.
+    pub fn named_dimensions(&self) -> Vec<DimensionInfo> {
+        let keys: Vec<ValueKey> = self.native.read().doc().names().given().iter().map(|given| given.key.clone()).collect();
+        keys.iter().map(|key| self.dimension_info(key)).collect()
     }
+
+    /// Set or name a dimension through the app's value doors. Errors restore the document; an empty name removes its
+    /// name.
+    pub fn dimension_set(&mut self, target: &DimensionTarget, value: Option<&Num>, name: Option<&str>) -> Result<DimensionEdit> {
+        if value.is_none() && name.is_none() {
+            return Err(Error::Invalid("dimension_set needs value or name (an empty name clears the name)".into()));
+        }
+        let (key, label) = self.native_dimension_target(target)?;
+        let input = match value {
+            Some(value) => Some(self.checked_dimension_input(&key, &label, value)?),
+            None => None,
+        };
+        let name_op = match name.map(str::trim) {
+            Some("") => self.native.read().doc().names().name_of(&key).cloned().map(ValueOp::UnnameValue),
+            Some(name) => self.free_name_for(&key, name)?.map(|name| ValueOp::NameValue(GiveName { key: key.clone(), name })),
+            None => None,
+        };
+        let args = serde_json::json!({"target": target, "value": value, "name": name});
+        self.edit_group("dimension_set", args, |s| {
+            if let Some(op) = name_op {
+                s.edit(&OpRequest::Value(op), "dimension_set", serde_json::Value::Null)?;
+            }
+            if let Some(input) = input {
+                let op = ValueOp::SetValue(SetValue { key: key.clone(), input });
+                s.edit(&OpRequest::Value(op), "dimension_set", serde_json::Value::Null)?;
+            }
+            s.refresh_volumes();
+            Ok(())
+        })?;
+        Ok(DimensionEdit { dimension: self.dimension_info(&key), rebuild: self.current_rebuild() })
+    }
+
+    /// The native key of a selector, and the old server's name of the number (for its checks and texts).
+    fn native_dimension_target(&self, target: &DimensionTarget) -> Result<(ValueKey, String)> {
+        match target {
+            DimensionTarget::Sketch { sketch, constraint } => {
+                let id = self.sketch_id(*sketch)?;
+                let doc = self.native.read().doc();
+                let rec = doc.sketch(id).expect("resolved sketch");
+                let c = rec
+                    .constraints
+                    .iter()
+                    .nth(*constraint)
+                    .ok_or_else(|| Error::NotFound(format!("constraint {constraint} in sketch {sketch}")))?;
+                let dimension =
+                    c.dimension().ok_or_else(|| Error::Invalid(format!("constraint {constraint} is not a dimensional constraint")))?;
+                if dimension.mode != DimMode::Driving {
+                    return Err(Error::Invalid("a reference measurement is not a driving dimension".into()));
+                }
+                let label = match c.kind {
+                    ConstraintKind::Diameter { size: RoundSize::Diameter, .. } => "diameter",
+                    ConstraintKind::Diameter { size: RoundSize::Radius, .. } => "radius",
+                    ConstraintKind::ArcLength { .. } => "arc length",
+                    _ => "",
+                };
+                Ok((ValueKey::Dimension(DimensionValue { sketch: id, constraint: c.id }), label.into()))
+            }
+            DimensionTarget::Feature { feature, key } => {
+                if key.starts_with("datum_dist_")
+                    || key.starts_with("datum_tilt_y_")
+                    || key.starts_with("datum_turn_")
+                    || key.starts_with("__")
+                {
+                    return Err(Error::Invalid(format!(
+                        "`{key}` is a label of the old server, not a dimension; QymCAD 0.2 keeps a datum's dependency in the datum's own formula"
+                    )));
+                }
+                let keys = self.dimension_keys(*feature)?;
+                let found = keys.iter().find(|(name, _)| name == key);
+                found
+                    .map(|(_, native)| (native.clone(), key.clone()))
+                    .ok_or_else(|| Error::NotFound(format!("no numeric dimension `{key}` on feature or sketch item {feature}")))
+            }
+        }
+    }
+
+    /// The keys of a timeline node or a sketch item (a pattern, a text, a polygon, an ellipse, or the centre point of a
+    /// polygon or an ellipse), each with a stored value.
+    fn dimension_keys(&self, raw: Id) -> Result<Keys> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let keys = if let Some(node) = doc.timeline().nodes().iter().find(|node| node.id.raw() == raw) {
+            let field = |field| ValueKey::Feature(FeatureValue { node: node.id, field });
+            match &node.kind {
+                FeatureKind::Prism(_) => {
+                    vec![("height".into(), field(FeatureField::Distance)), ("down".into(), field(FeatureField::SecondDistance))]
+                }
+                FeatureKind::Fillet(_) => vec![("radius".into(), field(FeatureField::Radius)), ("r".into(), field(FeatureField::Radius))],
+                kind => match DatumRec::held_by(kind) {
+                    Some(datum @ DatumRec::Plane(_)) => [
+                        ("dist", DatumNumber::Offset),
+                        ("tilt_x", DatumNumber::TiltX),
+                        ("tilt_y", DatumNumber::TiltY),
+                        ("turn", DatumNumber::Turn),
+                    ]
+                    .into_iter()
+                    .map(|(name, number)| (name.to_string(), datum.key(number)))
+                    .collect(),
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "dimension_set does not reach the numbers of {} features in the QymCAD 0.2 port yet (feature {raw})",
+                            crate::info::timeline_kind(kind)
+                        )))
+                    }
+                },
+            }
+        } else {
+            doc.sketches().iter().flat_map(|rec| item_keys(rec, raw)).collect()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, _) in &keys {
+            if !seen.insert(name) && !doc.timeline().nodes().ids().any(|n| n.raw() == raw) {
+                let items = keys.iter().filter(|(n, _)| n == name).count();
+                return Err(Error::Invalid(format!(
+                    "sketch item {raw} is the centre of {items} curves with a `{name}`; give the curve id (sketch_info) instead"
+                )));
+            }
+        }
+        Ok(keys.into_iter().filter(|(_, key)| qymcad_doc::stored_value(&doc, key).is_some()).collect())
+    }
+
+    /// The input a value stands for, checked by the old server's rules that do not depend on QymCAD.
+    fn checked_dimension_input(&self, key: &ValueKey, label: &str, value: &Num) -> Result<ValueInput> {
+        let input = value.input()?;
+        let evaluated = self.eval_num(value)?;
+        match key {
+            ValueKey::SketchItem(SketchItemValue { item: SketchItem::TextHeight(_), .. }) => {
+                return Err(Error::Invalid(
+                    "text geometry is fixed: text height edits can exchange glyph/counter contour ids; remove and recreate the text instead"
+                        .into(),
+                ));
+            }
+            ValueKey::SketchItem(SketchItemValue { item: SketchItem::PolygonSides(_), .. })
+                if evaluated.fract() != 0.0 || !(3.0..=64.0).contains(&evaluated) =>
+            {
+                return Err(Error::Invalid(format!("a polygon needs an integral side count in 3..=64, got {evaluated}")));
+            }
+            ValueKey::Datum(_) => crate::native_features::check_datum_value(label, evaluated)?,
+            ValueKey::Feature(FeatureValue { field: FeatureField::SecondDistance, .. }) if !evaluated.is_finite() || evaluated <= 1e-9 => {
+                return Err(Error::Invalid(format!(
+                    "down must be finite and greater than 1e-9, got {evaluated}; recreate the feature to return to one side"
+                )));
+            }
+            _ => {}
+        }
+        if ["diameter", "radius", "arc length"].contains(&label) && evaluated <= 0.0 {
+            return Err(Error::Invalid(format!("{label} must be positive, got {evaluated}")));
+        }
+        // A reversed prism stores its height negated (`native_extrude`); the server's `height` stays a length.
+        match input {
+            ValueInput::Literal(n) if self.negated(key) => Ok(ValueInput::Literal(-n)),
+            _ if self.negated(key) => value.negated().input(),
+            input => Ok(input),
+        }
+    }
+
+    /// A name for `key`: `None` when it already has it. Refuses an invalid name and one another value or a parameter
+    /// holds, letter case ignored.
+    fn free_name_for(&self, key: &ValueKey, name: &str) -> Result<Option<Ident>> {
+        let ident = Ident::new(name).map_err(|e| Error::Invalid(format!("invalid dimension name `{name}`: {e:?}")))?;
+        let doc = self.native.read().doc();
+        if doc.names().name_of(key) == Some(&ident) {
+            return Ok(None);
+        }
+        let lower = name.to_lowercase();
+        let params = doc.params().iter().map(|p| ("parameter", p.name.as_str().to_string()));
+        let named = doc.names().given().iter().filter(|g| g.key != *key).map(|g| ("named dimension", g.name.as_str().to_string()));
+        if let Some((kind, existing)) = params.chain(named).find(|(_, existing)| existing.to_lowercase() == lower) {
+            return Err(Error::Invalid(format!(
+                "dimension name `{name}` collides with existing {kind} `{existing}` (names differing only by letter case are refused)"
+            )));
+        }
+        Ok(Some(ident))
+    }
+
+    /// Whether the server reads the key negated: the height of a prism built against the sketch normal.
+    fn negated(&self, key: &ValueKey) -> bool {
+        matches!(key, ValueKey::Feature(FeatureValue { field: FeatureField::Distance, node })
+            if matches!(self.native.read().doc().timeline().nodes().get(*node).map(|n| &n.kind), Some(FeatureKind::Prism(_))))
+            && self.native.read().head().evaluation.number(key).is_ok_and(|v| v < 0.0)
+    }
+
+    /// The selector, value, formula, name and sketch freedom of a native value.
+    fn dimension_info(&self, key: &ValueKey) -> DimensionInfo {
+        let (target, references, sketch) = self.dimension_selector(key);
+        let negated = self.negated(key);
+        let read = self.native.read();
+        let doc = read.doc();
+        let expression = qymcad_doc::stored_value(&doc, key).and_then(|value| match value.input() {
+            ValueInput::Formula(formula) if negated => {
+                let text = formula.text();
+                Some(text.strip_prefix("-(").and_then(|t| t.strip_suffix(')')).map_or_else(|| format!("-({text})"), str::to_string))
+            }
+            ValueInput::Formula(_) => Some(input_text(value.input())),
+            ValueInput::Literal(_) => None,
+        });
+        let value = read.head().evaluation.number(key).ok().map(|v| if negated { -v } else { v });
+        DimensionInfo {
+            target,
+            references,
+            name: doc.names().name_of(key).map(|n| n.as_str().to_string()).unwrap_or_default(),
+            value,
+            expression,
+            dof: sketch.and_then(|node| self.sketch_detail(node).ok()).map(|detail| detail.summary.dof),
+            mode: None,
+            unit: None,
+        }
+    }
+
+    /// The server's selector of a native value, its references and the node of the sketch that holds it.
+    fn dimension_selector(&self, key: &ValueKey) -> (Option<DimensionTarget>, Vec<Id>, Option<Id>) {
+        let doc = self.native.read().doc();
+        let sketch_node = |sketch| self.sketch_node(sketch).ok().map(qymcad_doc::Id::raw);
+        let owner = match key {
+            ValueKey::Dimension(DimensionValue { sketch, constraint }) => {
+                let node = sketch_node(*sketch);
+                let index = doc.sketch(*sketch).and_then(|rec| rec.constraints.ids().position(|c| c == *constraint));
+                let target = node.zip(index).map(|(sketch, constraint)| DimensionTarget::Sketch { sketch, constraint });
+                return (target, vec![constraint.raw()], node);
+            }
+            ValueKey::Feature(value) => Some(value.node.raw()),
+            ValueKey::Datum(value) => {
+                doc.timeline().nodes().iter().find(|node| DatumRec::held_by(&node.kind) == Some(value.record())).map(|node| node.id.raw())
+            }
+            ValueKey::SketchItem(SketchItemValue { item, .. }) => Some(match item {
+                SketchItem::Pattern(number) => number.pattern.raw(),
+                SketchItem::TextHeight(text) => text.raw(),
+                SketchItem::PolygonSides(figure) | SketchItem::PolygonTurn(figure) => figure.raw(),
+                SketchItem::EllipseWidth(entity) | SketchItem::EllipseHeight(entity) | SketchItem::EllipseTurn(entity) => entity.raw(),
+            }),
+            _ => None,
+        };
+        let sketch = match key {
+            ValueKey::SketchItem(value) => sketch_node(value.sketch),
+            _ => None,
+        };
+        let target = owner.and_then(|feature| {
+            let keys = self.dimension_keys(feature).ok()?;
+            keys.into_iter().find(|(_, k)| k == key).map(|(key, _)| DimensionTarget::Feature { feature, key })
+        });
+        (target, Vec::new(), sketch)
+    }
+}
+
+/// The keys of the sketch item `raw` of one sketch: a pattern, a text, a polygon (its figure), an ellipse (its curve),
+/// or a point that is the centre of polygons and ellipses.
+fn item_keys(rec: &SketchRec, raw: Id) -> Keys {
+    let item = |item| ValueKey::SketchItem(SketchItemValue { sketch: rec.id, item });
+    let mut keys = Keys::new();
+    if let Some(pattern) = layout_patterns(rec).find(|p| p.id.raw() == raw) {
+        keys.extend(pattern_keys(rec.id, pattern));
+    }
+    if let Some(text) = rec.texts.ids().find(|t| t.raw() == raw) {
+        keys.push(("height".into(), item(SketchItem::TextHeight(text))));
+    }
+    let point = rec.points.ids().find(|p| p.raw() == raw);
+    let centre = |entity: qymcad_doc::Id<qymcad_doc::EntityRec>| {
+        rec.entities.get(entity).and_then(|e| e.kind.points().first().copied()).filter(|c| Some(*c) == point)
+    };
+    for figure in rec.figures.iter() {
+        if let FigureShape::Polygon(frame) = &figure.shape {
+            if figure.id.raw() == raw || centre(frame.circle).is_some() {
+                keys.push(("sides".into(), item(SketchItem::PolygonSides(figure.id))));
+                keys.push(("turn".into(), item(SketchItem::PolygonTurn(figure.id))));
+            }
+        }
+    }
+    for entity in rec.entities.iter().filter(|e| matches!(e.kind, EntityKind::Ellipse { .. })) {
+        if entity.id.raw() == raw || centre(entity.id).is_some() {
+            keys.push(("w".into(), item(SketchItem::EllipseWidth(entity.id))));
+            keys.push(("h".into(), item(SketchItem::EllipseHeight(entity.id))));
+            keys.push(("turn".into(), item(SketchItem::EllipseTurn(entity.id))));
+        }
+    }
+    keys
 }

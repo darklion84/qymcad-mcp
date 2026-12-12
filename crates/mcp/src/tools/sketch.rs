@@ -1,6 +1,6 @@
 //! Sketch tools.
 
-use super::common::{err, rebuild_json, ObjRef, PlaneArg};
+use super::common::{checked_path, err, rebuild_json, ObjRef, PlaneArg};
 use super::topology::SelArg;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -241,6 +241,20 @@ pub(super) fn sketch_result(s: &qymcad_engine::Session, sketch: Id, rebuild: Opt
     Ok(o)
 }
 
+/// A text's font path checked as every other path the server reads (extension, QYMCAD_MCP_ROOT, no symbolic link);
+/// the built-in default path is exempt.
+fn text_font(font: Option<&TextFont>) -> Result<Option<TextFont>, String> {
+    match font {
+        None => Ok(None),
+        Some(font) if font.path == TextFont::DEFAULT_PATH => Ok(Some(font.clone())),
+        Some(font) => {
+            let path = checked_path(&font.path, &["ttf", "ttc", "otf", "otc"])?;
+            let path = path.to_str().ok_or_else(|| format!("font path `{}` is not UTF-8", font.path))?.to_owned();
+            Ok(Some(TextFont { path, index: font.index }))
+        }
+    }
+}
+
 /// The body `sketch_project` reads when none is named: the last result body that is not a sheet (the app's default body
 /// skips sheets), or the last body when the document holds nothing but sheets.
 fn default_projection_body(s: &qymcad_engine::Session) -> Option<Id> {
@@ -278,10 +292,14 @@ pub fn tools() -> Vec<Tool> {
                 if a.entities.is_empty() {
                     return Err("`entities` is empty: give at least one entity to add".into());
                 }
+                let fonts = a.entities.iter().map(|e| match e {
+                    Entity::Text(t) => text_font(t.font.as_ref()),
+                    _ => Ok(None),
+                }).collect::<Result<Vec<_>, String>>()?;
                 let (created, r) = s
                     .sketch_edit(sketch, |s| {
                         let mut out = Vec::new();
-                        for e in &a.entities {
+                        for (e, font) in a.entities.iter().zip(&fonts) {
                             let added = |kind: &str, x: qymcad_engine::Added| json!({ "type": kind, "entities": x.entities, "points": x.points });
                             out.push(match e {
                                 Entity::Point { x, y, dimensioned } => {
@@ -290,7 +308,7 @@ pub fn tools() -> Vec<Tool> {
                                 }
                                 Entity::Text(t) => json!({ "type": "text", "text": s.sketch_text(sketch, &TextSpec {
                                     text: t.text.clone(), at: t.at, height: t.height, angle: t.angle,
-                                    font: t.font.clone(), construction: t.construction,
+                                    font: font.clone(), construction: t.construction,
                                 })? }),
                                 Entity::Rect(spec) => {
                                     json!({ "rect_lines": s.sketch_rectangle(sketch, spec)? })
@@ -363,7 +381,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "sketch_project",
-            "Project edges or a hosted face outline into a sketch. Give exactly one of edges or face; face mode requires the sketch to be hosted on that face. The source body must belong to the sketch's own part and must be built above the sketch in the timeline, because native regeneration resolves projections in timeline order. Existing cross-part projections loaded by doc_open remain in the source part's local coordinates, ignoring placement as in QymCAD; doc_open warns and sketch_info marks them cross_part. Selections accept topology ids or descriptions (see select tool syntax). Returns projection id(s), source, body, projected entity ids/geometry and point ids. Projected entities are driven; constrain them with sketch_constrain. Duplicate sources are idempotent.",
+            "Project edges or a hosted face outline into a sketch. Give exactly one of edges or face; face mode requires the sketch to be hosted on that face. As in the QymCAD 0.2 app, the body may be built after the sketch, and a body of another Part is carried through the Parts' placements (sketch_info marks its entities cross_part). Selections accept topology ids or descriptions (see select tool syntax). Returns projection id(s), source, body, projected entity ids/geometry and point ids. Projected entities are driven; constrain them with sketch_constrain. Duplicate sources are idempotent.",
             |st, a: ProjectArgs| {
                 let s = st.doc()?;
                 let sketch = a.sketch.resolve(s)?;
@@ -399,7 +417,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "sketch_info",
-            "A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, font path/index and family (null when not recorded), fixed height (null when unreadable)/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state when projected; cross_part:true on associated projections from another part (source-local coordinates, placement ignored as in QymCAD)); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis). Origin/frame/axis points exist from sketch creation; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are exact for lines, arcs, circles and ellipses; splines use a fine polyline. The 0.1.1 tessellation-based areas (up to ~2% low on small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound) no longer apply.",
+            "A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, font path/index and family (null when not recorded), fixed height (null when unreadable)/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state when projected; cross_part:true on associated projections from another part); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis). Origin/frame/axis points exist from sketch creation; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are exact for lines, arcs, circles and ellipses; splines use a fine polyline. The 0.1.1 tessellation-based areas (up to ~2% low on small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound) no longer apply.",
             |st, a: InfoArgs| {
                 let s = st.doc()?;
                 let id: Id = a.sketch.resolve(s)?;

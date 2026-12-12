@@ -90,7 +90,7 @@ Start a new document with one empty part (replaces the open document; save it fi
 
 ## doc_open
 
-Open a .qcad file written by QymCAD of the same release (or by this server). Rebuilds what has no stored geometry. Both doc.bodies and rebuild.bodies report the geometry after opening and rebuilding. doc.assembly and rebuild.assembly report mechanism health separately from feature errors: joint faults, solve errors, violations, conflict, clamped (drives a limit held while opening) and limit_faults (limits the app accepts and the server will not build on; edits that do not touch the joint still go on). Existing unsupported records are preserved and reported. Stored forward-timeline projections are refused. Stored cross-part projections are accepted with a rebuild warning per projection: projected in the source part's local coordinates, placement ignored as in the QymCAD app; sketch_info marks their entities cross_part:true.
+Open a .qcad file written by QymCAD of the same release (or by this server). Rebuilds what has no stored geometry. Both doc.bodies and rebuild.bodies report the geometry after opening and rebuilding. doc.assembly and rebuild.assembly report mechanism health separately from feature errors: joint faults, solve errors, violations, conflict, clamped (drives a limit held while opening) and limit_faults (limits the app accepts and the server will not build on; edits that do not touch the joint still go on). Existing unsupported records are preserved and reported. Stored projections open as in the QymCAD 0.2 app; sketch_info marks entities projected from another Part cross_part:true.
 
 ```json
 {
@@ -151,7 +151,7 @@ The whole document: components, active_component, assembly health, parameters, s
 
 ## dimension_set
 
-Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Chamfer dist/d2 metadata reports mode and unit; d2 is degrees in dist_angle, mm in two_dist, and refused in symmetric. Move accepts only dx/dy/dz, the total affine translation including rotation pivot correction; rotation angle/pivot have no drivers. A sketch constraint index edits exactly that row; such a row cannot be named when the x and y pins of one point share native references. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. New sketch-item names are refused. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
+Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Chamfer dist/d2 metadata reports mode and unit; d2 is degrees in dist_angle, mm in two_dist, and refused in symmetric. Move accepts only dx/dy/dz, the total affine translation including rotation pivot correction; rotation angle/pivot have no drivers. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
 
 ```json
 {
@@ -163,7 +163,7 @@ Set a native sketch, feature or sketch-item driving dimension's value/formula an
           "description": "A zero-based dimensional constraint index from `sketch_detail`.",
           "properties": {
             "constraint": {
-              "description": "Current constraint index; the edit applies to exactly this row. A row whose native references another row shares cannot be named.",
+              "description": "Current constraint index; the edit applies to exactly this row.",
               "minimum": 0,
               "type": "integer"
             },
@@ -219,7 +219,7 @@ Set a native sketch, feature or sketch-item driving dimension's value/formula an
   "description": "Atomic dimension value/formula and name edit.",
   "properties": {
     "name": {
-      "description": "Case-sensitive sketch/feature driver name; empty clears the name. New sketch-item names are refused\nbecause native app edits do not dirty their sketch. At least value or name is required.",
+      "description": "Case-sensitive sketch/feature driver name; empty clears the name. At least value or name is required.",
       "type": [
         "string",
         "null"
@@ -1740,7 +1740,7 @@ Delete one entity (with the points only it used and the constraints on them), on
 
 ## sketch_project
 
-Project edges or a hosted face outline into a sketch. Give exactly one of edges or face; face mode requires the sketch to be hosted on that face. The source body must belong to the sketch's own part and must be built above the sketch in the timeline, because native regeneration resolves projections in timeline order. Existing cross-part projections loaded by doc_open remain in the source part's local coordinates, ignoring placement as in QymCAD; doc_open warns and sketch_info marks them cross_part. Selections accept topology ids or descriptions (see select tool syntax). Returns projection id(s), source, body, projected entity ids/geometry and point ids. Projected entities are driven; constrain them with sketch_constrain. Duplicate sources are idempotent.
+Project edges or a hosted face outline into a sketch. Give exactly one of edges or face; face mode requires the sketch to be hosted on that face. As in the QymCAD 0.2 app, the body may be built after the sketch, and a body of another Part is carried through the Parts' placements (sketch_info marks its entities cross_part). Selections accept topology ids or descriptions (see select tool syntax). Returns projection id(s), source, body, projected entity ids/geometry and point ids. Projected entities are driven; constrain them with sketch_constrain. Duplicate sources are idempotent.
 
 ```json
 {
@@ -1846,7 +1846,7 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
 
 ## sketch_info
 
-A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, font path/index and family (null when not recorded), fixed height (null when unreadable)/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state when projected; cross_part:true on associated projections from another part (source-local coordinates, placement ignored as in QymCAD)); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis). Origin/frame/axis points exist from sketch creation; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are exact for lines, arcs, circles and ellipses; splines use a fine polyline. The 0.1.1 tessellation-based areas (up to ~2% low on small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound) no longer apply.
+A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, font path/index and family (null when not recorded), fixed height (null when unreadable)/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state when projected; cross_part:true on associated projections from another part); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis). Origin/frame/axis points exist from sketch creation; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are exact for lines, arcs, circles and ellipses; splines use a fine polyline. The 0.1.1 tessellation-based areas (up to ~2% low on small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound) no longer apply.
 
 ```json
 {
@@ -3054,7 +3054,7 @@ Translate or rotate a body using native Move. Give at least one of dx/dy/dz (par
 
 ## plane_offset
 
-Create a datum plane offset from a base or datum plane, with optional native Tilt X, Tilt Y and Turn angles (degrees, default 0). Distance must remain within ±100000 mm and angles within ±360°, including evaluated edits; values outside are refused. Formulas and named dimensions remain editable. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Order as in the app: offset first, then tilt about the offset origin. A base plane offsets toward +Z (XY), +Y (XZ, whose sketch normal is -Y) or +X (YZ); a datum base offsets along its current normal; this plane's own tilt never rotates its offset. Tilt X then Tilt Y use the reference plane's axes before its own Turn: a datum parent's Turn rotates only that parent's sketch axes and is not inherited; Turn is about the final normal. To offset along a tilted normal, make a tilted datum with dist 0 and offset a child from it. A sketch's world_frame.origin is the projection of world zero onto the plane, not the tilt pivot. Returns plane/rebuild; sketch on it with {"plane": id}.
+Create a datum plane offset from a base or datum plane, with optional native Tilt X, Tilt Y and Turn angles (degrees, default 0). Distance must be within ±100000 mm and angles within ±360° when created and when set by dimension_set; values outside are refused (QymCAD 0.2 takes other values from parameter edits, as the app does). Formulas and named dimensions remain editable. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Order as in the app: offset first, then tilt about the offset origin. A base plane offsets toward +Z (XY), +Y (XZ, whose sketch normal is -Y) or +X (YZ); a datum base offsets along its current normal; this plane's own tilt never rotates its offset. Tilt X then Tilt Y use the reference plane's axes before its own Turn: a datum parent's Turn rotates only that parent's sketch axes and is not inherited; Turn is about the final normal. To offset along a tilted normal, make a tilted datum with dist 0 and offset a child from it. A sketch's world_frame.origin is the projection of world zero onto the plane, not the tilt pivot. Returns plane/rebuild; sketch on it with {"plane": id}.
 
 ```json
 {

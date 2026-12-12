@@ -23,6 +23,7 @@ mod e8_fixes;
 mod edge_corners;
 mod f3_delete_metadata;
 mod f5_pattern_source;
+mod font_path;
 mod g12_draft_thicken;
 mod g34_instances;
 mod h1_part_delete;

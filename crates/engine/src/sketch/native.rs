@@ -76,10 +76,11 @@ impl Session {
             .ok_or_else(|| Error::NotFound(format!("owner of sketch {}", sketch.raw())))
     }
 
-    pub(super) fn create_sketch(&mut self, plane: &PlaneRef, name: Option<&str>) -> Result<Id> {
+    /// The part and the native seat of a sketch on `plane`: the active part, or the owner of a face's body.
+    pub(crate) fn sketch_seat(&self, plane: &PlaneRef) -> Result<(NativeId<ComponentRec>, SketchSeat)> {
         let read = self.native.read();
         let active = read.context().active().ok_or_else(|| Error::Invalid("there is no active part".into()))?;
-        let (part, seat) = match *plane {
+        Ok(match *plane {
             PlaneRef::Base(base) => (
                 active,
                 SketchSeat::World(match base {
@@ -97,7 +98,11 @@ impl Session {
                 let derived = read.derived().body(key).expect("resolved body");
                 (derived.owner, SketchSeat::Face(FaceRef { body: key.into(), face: crate::topology::one_pick(face) }))
             }
-        };
+        })
+    }
+
+    pub(super) fn create_sketch(&mut self, plane: &PlaneRef, name: Option<&str>) -> Result<Id> {
+        let (part, seat) = self.sketch_seat(plane)?;
         self.edit_group("sketch_create", serde_json::json!({"plane": plane, "name": name}), |s| {
             let made = s.sketch_op(SketchOp::Create(NewSketch { seat, part, origin: Point2::ORIGIN }), "sketch_create")?;
             let id = made
@@ -106,18 +111,23 @@ impl Session {
                 .ok_or_else(|| Error::Internal("QymCAD did not create a sketch".into()))?;
             let node = s.sketch_node(id)?;
             if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
-                // The app's rename of a sketch row: the node and its record take the name in one step.
-                let request = {
-                    let read = s.native.read();
-                    qymcad_ops::rename_request(read.doc(), AnyId::Node(node), Name::Given(name.into()), &|shown| {
-                        crate::session::words().name(shown)
-                    })
-                    .ok_or_else(|| Error::Internal("QymCAD offers no rename of the new sketch".into()))?
-                };
-                s.edit(&request, "sketch_create", serde_json::Value::Null)?;
+                s.rename_sketch(node, name)?;
             }
             Ok(node.raw())
         })
+    }
+
+    /// The app's rename of a sketch row: the node and its record take the name in one step.
+    pub(crate) fn rename_sketch(&mut self, node: NativeId<qymcad_doc::Node>, name: &str) -> Result<()> {
+        let request = {
+            let read = self.native.read();
+            qymcad_ops::rename_request(read.doc(), AnyId::Node(node), Name::Given(name.into()), &|shown| {
+                crate::session::words().name(shown)
+            })
+            .ok_or_else(|| Error::Internal("QymCAD offers no rename of the new sketch".into()))?
+        };
+        self.edit(&request, "sketch_create", serde_json::Value::Null)?;
+        Ok(())
     }
 
     pub(super) fn edit_sketch<T>(&mut self, sketch: Id, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, Option<Rebuild>)> {
