@@ -137,12 +137,65 @@ impl Snapshot {
 
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Delete a timeline node; cascade explicitly deletes its transitive dependents first.
     /// The native operation cleanup restores the consumed source body as the current result.
     /// Projection sources refuse in either mode; explicitly delete the projecting sketches first.
     pub fn feature_delete(&mut self, feature: Id, cascade: bool) -> Result<Rebuild> {
-        Err(Error::NotPorted("feature_delete"))
+        let read = self.native.read();
+        let doc = read.doc();
+        let node = doc
+            .timeline()
+            .nodes()
+            .iter()
+            .find(|node| node.id.raw() == feature)
+            .ok_or_else(|| Error::NotFound(format!("no feature {feature}")))?;
+        let holders = qymcad_doc::RecordNodes::of(doc);
+        let reads = qymcad_doc::NodeReads::of(doc, &holders);
+        let mut gone = std::collections::BTreeSet::from([node.id]);
+        let mut visit = vec![node.id];
+        while let Some(node) = visit.pop() {
+            visit.extend(reads.readers_of(node).filter(|reader| gone.insert(*reader)));
+        }
+        let projecting: Vec<_> = doc
+            .sketches()
+            .iter()
+            .filter(|sketch| {
+                sketch.projections.iter().any(|projection| {
+                    let body = match projection.source {
+                        qymcad_doc::ProjectionSource::Edge { body, .. } | qymcad_doc::ProjectionSource::Face { body, .. } => body,
+                    };
+                    gone.contains(&body.node)
+                })
+            })
+            .map(|sketch| format!("{} ({})", self.node_name(sketch.id.raw()), sketch.id.raw()))
+            .collect();
+        if !projecting.is_empty() {
+            return Err(Error::Invalid(format!(
+                "feature {} is a source of sketch projections in {}; delete those sketches first (also with cascade=true)",
+                self.node_name(feature),
+                projecting.join(", ")
+            )));
+        }
+        if !cascade && gone.len() > 1 {
+            let dependents: Vec<_> = doc
+                .timeline()
+                .in_order()
+                .filter(|n| n.id != node.id && gone.contains(&n.id))
+                .map(|n| format!("{} ({})", self.native_node_name(n.id), n.id.raw()))
+                .collect();
+            return Err(Error::Invalid(format!(
+                "feature {} has dependents: {}; use cascade=true to delete them too",
+                self.node_name(feature),
+                dependents.join(", ")
+            )));
+        }
+        let op = qymcad_ops::TimelineOp::Delete(qymcad_ops::DeleteNode {
+            node: node.id,
+            dependents: if cascade { qymcad_ops::Cascade::WithDependents } else { qymcad_ops::Cascade::Alone },
+        });
+        self.edit(&OpRequest::Timeline(op), "feature_delete", serde_json::json!({"feature":feature,"cascade":cascade}))?;
+        self.refresh_volumes();
+        Ok(self.current_rebuild())
     }
 
     // PORT-STUB
@@ -223,7 +276,7 @@ impl Session {
         if let (Some(call), Some(node)) = (&mut call, snapshot.created_node) {
             let name = self.node_name(node);
             let blank_name = call.arguments["name"].as_str().is_some_and(|name| name.trim().is_empty());
-            if !blank_name && !name.trim().is_empty() {
+            if !blank_name && !name.trim().is_empty() && self.has_given_name(node) {
                 call.label = name;
             }
         }
@@ -253,6 +306,13 @@ impl Session {
             self.native.settings_changed(general);
         }
         Ok(())
+    }
+
+    fn has_given_name(&self, raw: Id) -> bool {
+        let read = self.native.read();
+        let doc = read.doc();
+        doc.sketches().iter().any(|sketch| sketch.id.raw() == raw && matches!(sketch.name, qymcad_doc::Name::Given(_)))
+            || doc.timeline().nodes().iter().any(|node| node.id.raw() == raw && matches!(node.name, qymcad_doc::Name::Given(_)))
     }
 
     fn rollback_tool(&mut self, before: Boundary) -> Result<()> {
@@ -294,6 +354,20 @@ impl Session {
 
     /// A mutation with checked native diagnostics, also atomic when used without the MCP registry.
     pub(crate) fn edit(&mut self, request: &OpRequest, tool: &str, arguments: serde_json::Value) -> Result<Vec<AnyId>> {
+        self.edit_group(tool, arguments, |s| {
+            let health = s.health();
+            let made = s.run(request)?;
+            s.check_health(&health)?;
+            Ok(made)
+        })
+    }
+
+    pub(crate) fn edit_group<T>(
+        &mut self,
+        tool: &str,
+        arguments: serde_json::Value,
+        action: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let snapshot = if self.history.editing {
             None
         } else {
@@ -301,11 +375,7 @@ impl Session {
             snapshot.record_call(tool, arguments);
             Some(snapshot)
         };
-        let health = self.health();
-        let result = self.run(request).and_then(|made| {
-            self.check_health(&health)?;
-            Ok(made)
-        });
+        let result = action(self);
         if let Some(snapshot) = snapshot {
             if let Err(rollback) = self.finish_tool_edit(snapshot, result.is_ok()) {
                 return Err(match result {

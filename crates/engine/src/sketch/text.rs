@@ -44,11 +44,11 @@ pub struct TextInfo {
     /// Original label.
     pub text: String,
     /// Recorded file and face, needed when retyping in the app.
-    pub font: TextFont,
+    pub font: Option<TextFont>,
     /// Resolved font family recorded at creation.
-    pub family: String,
+    pub family: Option<String>,
     /// Em height in mm, rather than visible capital height.
-    pub height: f64,
+    pub height: Option<f64>,
     /// Baseline anchor in sketch coordinates, mm.
     pub at: [f64; 2],
     /// Rotation about the baseline anchor, degrees.
@@ -59,11 +59,87 @@ pub struct TextInfo {
     pub contours: usize,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Bake and add a native text object. Geometry is fixed because native height edits can swap profiles.
     pub fn sketch_text(&mut self, sketch: Id, a: &TextSpec) -> Result<Id> {
-        Err(Error::NotPorted("sketch_text"))
+        self.draw_text(sketch, a)
+    }
+}
+
+impl Session {
+    fn draw_text(&mut self, sketch: Id, spec: &TextSpec) -> Result<Id> {
+        use qymcad_curve2::text::{family_name, label};
+        use qymcad_doc::{AnyId, FontRef, GlyphLoop, ValueInput};
+        use qymcad_math::{Angle, Length, Point2};
+        use qymcad_ops::{Shape, TextBy};
+        use qymcad_phrase::Said;
+
+        let id = self.sketch_id(sketch)?;
+        let default = TextFont { path: "/System/Library/Fonts/Supplemental/Arial.ttf".into(), index: 0 };
+        let font = spec.font.as_ref().unwrap_or(&default);
+        let path = std::path::Path::new(&font.path);
+        let allowed = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf" | "otc"));
+        if !allowed {
+            return Err(Error::Invalid("font file must end in .ttf, .ttc, .otf or .otc".into()));
+        }
+        let font_path = path.canonicalize().map_err(|error| Error::Io(format!("font {}: {error}", font.path)))?;
+        if font_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_none_or(|ext| !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf" | "otc"))
+        {
+            return Err(Error::Invalid("font target must end in .ttf, .ttc, .otf or .otc".into()));
+        }
+        if !spec.height.is_finite()
+            || spec.height <= 0.0
+            || !spec.angle.is_finite()
+            || !spec.at.iter().all(|coordinate| coordinate.is_finite())
+        {
+            return Err(Error::Invalid("text needs finite coordinates and angle and a positive height".into()));
+        }
+        let bytes = std::fs::read(font_path).map_err(|error| Error::Io(format!("font {}: {error}", font.path)))?;
+        let family = family_name(&bytes, font.index)
+            .ok_or_else(|| Error::Invalid(format!("unreadable font face {} in {}", font.index, font.path)))?;
+        let traced = label(&qymcad_curve2::text::TextSpec {
+            font: &bytes,
+            face: font.index,
+            text: &spec.text,
+            height: Length::mm(1.0),
+            origin: Point2::ORIGIN,
+        })
+        .map_err(|error| Error::Invalid(crate::session::words().say(&error.phrase())))?;
+        let missing: String = spec
+            .text
+            .chars()
+            .enumerate()
+            .filter(|(index, ch)| !ch.is_whitespace() && !traced.iter().any(|row| row.character == *index && !row.curves.is_empty()))
+            .map(|(_, ch)| ch)
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::Invalid(format!("font has no outline contours for {missing:?}")));
+        }
+        let outlines = traced
+            .into_iter()
+            .filter(|row| !row.curves.is_empty())
+            .map(|row| GlyphLoop { character: row.character as u32, curves: row.curves })
+            .collect();
+        let shape = Shape::Text(TextBy {
+            at: Point2 { x: spec.at[0], y: spec.at[1] },
+            content: spec.text.clone(),
+            height: ValueInput::Literal(spec.height),
+            turn: Angle::degrees(spec.angle),
+            outlines,
+            font: Some(FontRef { family, path: font.path.clone(), face: font.index }),
+        });
+        self.draw(id, shape, spec.construction)?
+            .into_iter()
+            .find_map(|made| match made {
+                AnyId::Text(id) => Some(id.raw()),
+                _ => None,
+            })
+            .ok_or_else(|| Error::Internal("QymCAD did not create a text record".into()))
     }
 }

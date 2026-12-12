@@ -1,6 +1,6 @@
 //! Argument types and result formatting shared by the tool groups.
 
-use qymcad_engine::{BaseName, Id, PlaneRef, Rebuild, Session};
+use qymcad_engine::{BaseName, BodyId, Id, PlaneRef, Rebuild, Session, TopoId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -24,9 +24,26 @@ impl ObjRef {
     }
 }
 
+/// A current body addressed by feature id, output slot, or name.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BodyArg {
+    Id(BodyId),
+    Name(String),
+}
+
+impl BodyArg {
+    pub fn resolve(&self, session: &Session) -> Result<BodyId, String> {
+        match self {
+            Self::Id(id) => Ok(*id),
+            Self::Name(name) => session.resolve_body(name).map_err(err),
+        }
+    }
+}
+
 /// A plane: `"XY"` (normal +Z), `"XZ"` (−Y), `"YZ"` (+X); `{"plane": <datum>}`; or `{"body": <body>, "face": <face id>}`
 /// for a planar face (ids from `topology`).
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, JsonSchema)]
 #[serde(untagged)]
 pub enum PlaneArg {
     Base(BaseName),
@@ -36,10 +53,30 @@ pub enum PlaneArg {
     },
     Face {
         /// Body id or name.
-        body: ObjRef,
+        body: BodyArg,
         /// Planar face id from the body's current topology.
-        face: u32,
+        face: TopoId,
     },
+}
+
+impl<'de> Deserialize<'de> for PlaneArg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let bad = || serde::de::Error::custom("expected XY, XZ, YZ, a datum plane, or a body and planar face");
+        match &value {
+            Value::String(_) => BaseName::deserialize(&value).map(Self::Base).map_err(serde::de::Error::custom),
+            Value::Object(object) if object.len() == 1 && object.contains_key("plane") => {
+                let plane = ObjRef::deserialize(&object["plane"]).map_err(serde::de::Error::custom)?;
+                Ok(Self::Datum { plane })
+            }
+            Value::Object(object) if object.len() == 2 && object.contains_key("body") && object.contains_key("face") => {
+                let body = BodyArg::deserialize(&object["body"]).map_err(serde::de::Error::custom)?;
+                let face = TopoId::deserialize(&object["face"]).map_err(serde::de::Error::custom)?;
+                Ok(Self::Face { body, face })
+            }
+            _ => Err(bad()),
+        }
+    }
 }
 
 impl PlaneArg {

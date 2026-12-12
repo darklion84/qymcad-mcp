@@ -7,7 +7,6 @@
 //! constraints, is not dimensioned twice. The result lists the new entity and point ids; the sketch's remaining
 //! degrees of freedom come from `sketch_info` / `sketch_dof`.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
 use crate::value::Num;
@@ -174,36 +173,30 @@ pub struct Added {
     pub points: Vec<Id>,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Add a circular arc.
     pub fn sketch_arc(&mut self, sketch: Id, a: &ArcSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_arc"))
+        self.draw_arc(sketch, a)
     }
 
-    // PORT-STUB
     /// Add a straight segment.
     pub fn sketch_line(&mut self, sketch: Id, l: &LineSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_line"))
+        self.draw_line(sketch, l)
     }
 
-    // PORT-STUB
     /// Add a regular polygon whose side count follows a native item-value formula.
     /// The evaluated count must be an integer in 3..=64; existing point and first-side ids survive count edits.
     pub fn sketch_polygon_sides(&mut self, sketch: Id, g: &PolygonSpec, sides: &Num) -> Result<Added> {
-        Err(Error::NotPorted("sketch_polygon_sides"))
+        self.draw_polygon(sketch, g, sides)
     }
 
-    // PORT-STUB
     /// Add connected segments through the given points.
     pub fn sketch_polyline(&mut self, sketch: Id, pl: &PolylineSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_polyline"))
+        self.draw_polyline(sketch, pl)
     }
 
-    // PORT-STUB
     /// Add a slot.
     pub fn sketch_slot(&mut self, sketch: Id, sl: &SlotSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_slot"))
+        self.draw_slot(sketch, sl)
     }
 }

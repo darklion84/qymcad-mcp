@@ -23,7 +23,7 @@ pub enum PointSpec {
     /// Coordinates x, y, z in the part's frame, mm (numbers or expressions kept as formulas).
     At([Num; 3]),
     /// A vertex of a body of the active part: an end of a persistent edge (ids from `topology`). The point follows the vertex.
-    Vertex { edge: u32, end: VertexEnd, body: Option<Id> },
+    Vertex { edge: crate::TopoId, end: VertexEnd, body: Option<Id> },
 }
 
 /// A datum point as it stands after the rebuild.
@@ -46,7 +46,7 @@ pub struct DatumPointInfo {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VertexInfo {
     pub body: Id,
-    pub edge: u32,
+    pub edge: crate::TopoId,
     pub end: &'static str,
 }
 

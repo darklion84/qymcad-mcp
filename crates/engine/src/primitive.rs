@@ -34,7 +34,7 @@ pub enum Placement {
     /// At a datum point of the active Part.
     Point(Id),
     /// At an end of a persistent edge of a current body of the active Part.
-    Vertex { edge: u32, end: VertexEnd, body: Option<Id> },
+    Vertex { edge: crate::TopoId, end: VertexEnd, body: Option<Id> },
 }
 
 /// What the union with the Part's body did.

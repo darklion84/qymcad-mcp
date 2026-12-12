@@ -14,10 +14,10 @@ fn datum_point_is_strict_batchable_undoable_and_named() {
     call(&mut r, "param_set", json!({"name":"w","value":40}));
     for bad in [
         json!({}),
-        json!({"at":[1,2,3],"vertex":{"edge":1,"end":"start"}}),
+        json!({"at":[1,2,3],"vertex":{"edge":"1","end":"start"}}),
         json!({"at":[1,2]}),
         json!({"at":[1,2,3],"typo":1}),
-        json!({"vertex":{"edge":1,"end":"middle"}}),
+        json!({"vertex":{"edge":"1","end":"middle"}}),
         json!({"at":[1,2,"w*100000000"]}),
     ] {
         assert!(r.call("datum_point", bad).unwrap().is_err());
@@ -40,7 +40,7 @@ fn datum_point_is_strict_batchable_undoable_and_named() {
 }
 
 /// A 10 x 6 x 4 block named "blk"; its first vertical edge id.
-fn block(r: &mut Registry) -> (Value, u64) {
+fn block(r: &mut Registry) -> (Value, Value) {
     call(r, "sketch_create", json!({"plane":"XY", "name":"base"}));
     call(r, "sketch_add", json!({"sketch":"base", "entities":[{"type":"rect", "w":10, "h":6}]}));
     let body = call(r, "extrude", json!({"sketch":"base", "height":4, "op":"new_body"}))["body"].clone();
@@ -51,7 +51,7 @@ fn block(r: &mut Registry) -> (Value, u64) {
         .iter()
         .find(|e| e["kind"] == "line" && (e["a"][2].as_f64().unwrap() - e["b"][2].as_f64().unwrap()).abs() > 1.0)
         .unwrap();
-    (body, edge["id"].as_u64().unwrap())
+    (body, edge["id"].clone())
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn a_vertex_point_over_the_registry_follows_dimensions_refuses_dimension_set_and
     let refused = r.call("feature_delete", json!({"feature":body})).unwrap().unwrap_err();
     assert!(refused.contains("has dependents"), "{refused}");
     // Both ends or neither: a body argument of another kind is refused with the offending id in the text.
-    let refused = r.call("datum_point", json!({"vertex":{"edge":999999, "end":"start"}})).unwrap().unwrap_err();
+    let refused = r.call("datum_point", json!({"vertex":{"edge":"999999", "end":"start"}})).unwrap().unwrap_err();
     assert!(refused.contains("edge 999999"), "{refused}");
 }
 

@@ -26,7 +26,7 @@ pub struct DatumPointArgs {
 #[serde(deny_unknown_fields)]
 pub struct VertexArgs {
     /// Persistent edge id from `topology` of the body's current version.
-    pub edge: u32,
+    pub edge: qymcad_engine::TopoId,
     /// Which end of the edge: "start" (EdgeInfo.a) or "end" (EdgeInfo.b).
     pub end: VertexEndArg,
     /// Body id or name; default: the current body of the active Part. Must be a current body of the active Part.
@@ -68,7 +68,7 @@ pub struct DatumAxisArgs {
 #[serde(deny_unknown_fields)]
 pub struct EdgeArgs {
     /// Persistent edge id from `topology` of the body's current version.
-    pub edge: u32,
+    pub edge: qymcad_engine::TopoId,
     /// Body id or name; default: the current body of the active Part.
     #[serde(default)]
     pub body: Option<ObjRef>,
@@ -78,7 +78,7 @@ pub struct EdgeArgs {
 #[serde(deny_unknown_fields)]
 pub struct FaceArgs {
     /// Persistent face id from `topology` of the body's current version.
-    pub face: u32,
+    pub face: qymcad_engine::TopoId,
     /// Body id or name; default: the current body of the active Part.
     #[serde(default)]
     pub body: Option<ObjRef>,

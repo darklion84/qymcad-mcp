@@ -23,6 +23,7 @@ impl std::fmt::Display for NodeIssue {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyInfo {
     pub id: Id,
+    pub slot: u32,
     pub name: String,
     /// Native Part owning this body's producing feature, when present.
     pub owner_part: Option<Id>,
@@ -56,7 +57,7 @@ pub struct BodyInfo {
 
 #[derive(Serialize)]
 struct BodyWire<'a> {
-    id: Id,
+    id: crate::BodyId,
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_part: Option<Option<Id>>,
@@ -83,11 +84,21 @@ fn serialize_opt_coordinates<S: serde::Serializer>(values: &Option<&[f64; 6]>, s
     values.map(|v| v.map(round_coordinate)).serialize(serializer)
 }
 
+impl BodyInfo {
+    pub fn body_id(&self) -> crate::BodyId {
+        if self.slot == 0 {
+            self.id.into()
+        } else {
+            crate::BodyId::Piece { node: self.id, slot: self.slot }
+        }
+    }
+}
+
 impl Serialize for BodyInfo {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         let extra = self.placement_fields;
         BodyWire {
-            id: self.id,
+            id: self.body_id(),
             name: &self.name,
             owner_part: extra.then_some(self.owner_part),
             world_transform: extra.then_some(&self.world_transform),
@@ -148,7 +159,7 @@ pub struct Rebuild {
 use crate::error::{Error, Result};
 use crate::session::{words, Session};
 use qymcad_doc::{AnyId, BodyRef, Node, Visibility};
-use qymcad_kernel_port::{Answer, Question};
+use qymcad_kernel_port::{Answer, BoxReading, Question};
 use qymcad_math::{Box3, Placement};
 use qymcad_notice::{FaultRow, FaultSource};
 use qymcad_phrase::{Said, Tone};
@@ -260,47 +271,67 @@ impl Session {
         errors.extend(rebuild_problem(&health.ended).map(|message| NodeIssue { node: 0, name: "Document".into(), message }));
         let read = self.native.read();
         for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
-            let message = if key.slot.index != 0 {
-                Some(format!("Body slot {} has no numeric wire id at this port stage", key.slot.index))
-            } else if body.sheet == Sheetness::Solid && (self.volume_revision != Some(read.head().rev) || !self.volumes.contains_key(key)) {
-                Some("Exact body volume is unavailable".into())
-            } else {
-                None
-            };
+            let message =
+                if body.sheet == Sheetness::Solid && (self.volume_revision != Some(read.head().rev) || !self.volumes.contains_key(key)) {
+                    Some("Exact body volume is unavailable".into())
+                } else {
+                    None
+                };
             warnings.extend(message.map(|message| NodeIssue { node: key.node.raw(), name: self.native_node_name(key.node), message }));
+            // Each disconnected solid contributes one outer shell; only excess shells indicate cavities. A sheet has
+            // no cavity to seal: the check is for solids.
+            let counts = self.shells.get(key).filter(|_| self.volume_revision == Some(read.head().rev));
+            if let Some(&(shells, solids)) = counts.filter(|(shells, solids)| *solids > 0 && shells > solids) {
+                warnings.push(NodeIssue {
+                    node: key.node.raw(),
+                    name: self.native_node_name(key.node),
+                    message: format!("result body has {shells} shells and {solids} solids; may contain a sealed internal void"),
+                });
+            }
         }
         result
     }
 
-    // Hydrate native B-reps (including cache-only bodies on open), then ask for exact volumes.
+    // Hydrate native B-reps (including cache-only bodies on open), then ask for exact volumes and local bounds.
     // The revision stamp prevents a failed call from reusing measurements from its abandoned head.
     pub(crate) fn refresh_volumes(&mut self) {
         let read = self.native.read();
         if self.volume_revision == Some(read.head().rev) {
             return;
         }
-        let keys: Vec<_> = read
-            .derived()
-            .bodies()
-            .iter()
-            .filter(|(key, body)| key.slot.index == 0 && body.consumed_by.is_none() && body.sheet == Sheetness::Solid)
-            .map(|(key, _)| *key)
-            .collect();
-        let asks: Vec<_> = keys
-            .into_iter()
-            .filter_map(|key| {
-                let body = key.kernel().ok()?;
-                Some((key, BodyAsk { reads: vec![key], question: Question::Volume { body } }))
-            })
-            .collect();
-
+        let mut pending = Vec::new();
+        for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none() && body.sheet != Sheetness::Mesh) {
+            let Ok(kernel) = key.kernel() else {
+                continue;
+            };
+            let ask = |question| (*key, BodyAsk { reads: vec![*key], question });
+            pending.push(ask(Question::Bounds { body: kernel, reading: BoxReading::Exact }));
+            if body.sheet == Sheetness::Solid {
+                pending.push(ask(Question::Volume { body: kernel }));
+                pending.push(ask(Question::Topology { body: kernel }));
+                pending.push(ask(Question::SolidCount { body: kernel }));
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
-        let mut pending = asks;
         self.volumes.clear();
+        self.body_bounds.clear();
+        self.shells.clear();
         while !pending.is_empty() {
             pending.retain(|(key, ask)| match self.native.ask_kernel(ask) {
                 AskAnswer::Answer(Answer::Volume(volume)) if volume.mm3.is_finite() => {
                     self.volumes.insert(*key, volume.mm3);
+                    false
+                }
+                AskAnswer::Answer(Answer::Bounds(box3)) => {
+                    self.body_bounds.insert(*key, box3);
+                    false
+                }
+                AskAnswer::Answer(Answer::Topology(count)) => {
+                    self.shells.entry(*key).or_insert((0, 0)).0 = count.shells;
+                    false
+                }
+                AskAnswer::Answer(Answer::SolidCount(solids)) => {
+                    self.shells.entry(*key).or_insert((0, 0)).1 = solids;
                     false
                 }
                 AskAnswer::NotReady | AskAnswer::Busy => true,
@@ -325,7 +356,7 @@ impl Session {
         derived
             .bodies()
             .iter()
-            .filter(|(key, body)| key.slot.index == 0 && body.consumed_by.is_none())
+            .filter(|(_, body)| body.consumed_by.is_none())
             .map(|(key, body)| {
                 let mesh = body.built.mesh();
                 let sheet = body.sheet == Sheetness::Sheet;
@@ -335,11 +366,18 @@ impl Session {
                     self.volumes.get(key).filter(|_| self.volume_revision == Some(read.head().rev)).copied()
                 };
                 let world = qymcad_doc::component_world(&doc, body.owner, derived.assembly()).unwrap_or(Placement::IDENTITY);
-                let bbox_local = bounds(mesh.bounds());
+                let local = self
+                    .body_bounds
+                    .get(key)
+                    .filter(|_| self.volume_revision == Some(read.head().rev))
+                    .copied()
+                    .unwrap_or_else(|| mesh.bounds());
+                let bbox_local = bounds(local);
                 let bbox_world = bounds(body.world_box(world));
                 let color = doc.colours().of_part(body.owner, doc.components());
                 BodyInfo {
                     id: key.node.raw(),
+                    slot: key.slot.index,
                     name: self.native_node_name(key.node),
                     owner_part: Some(body.owner.raw()),
                     world_transform: world.rows().values,

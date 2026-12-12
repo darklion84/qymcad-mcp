@@ -1333,6 +1333,7 @@ dependencies = [
 name = "qymcad-engine"
 version = "0.2.0-dev.20261211"
 dependencies = [
+ "qymcad-curve2",
  "qymcad-doc",
  "qymcad-home",
  "qymcad-io",

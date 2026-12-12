@@ -43,6 +43,34 @@ fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, 
         assert!(actual[name] == *bytes, "archive entry {name} differs ({} vs {} bytes)", actual[name].len(), bytes.len());
     }
 }
+/// QymCAD 0.2 stamps the document revision into `cache/derived.bin` (`rev:N`); undo and rollback advance the
+/// revision while restoring the document, so only that stamp may differ.
+pub(crate) fn same_archive_but_revision(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
+    fn unstamped(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"rev:") {
+                out.extend_from_slice(b"rev:");
+                i += 4;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+    let unstamp = |archive: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
+        archive
+            .iter()
+            .map(|(name, bytes)| (name.clone(), if name == "cache/derived.bin" { unstamped(bytes) } else { bytes.clone() }))
+            .collect()
+    };
+    same_archive(&unstamp(actual), &unstamp(expected));
+}
 fn body(r: &mut Registry, volume: f64, bbox: Value) {
     let b = call(r, "doc_info", json!({}))["bodies"][0].clone();
     assert!((b["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6, "{b}");
@@ -80,7 +108,19 @@ fn two_sides_refusals_preserve_exact_archive_and_undo() {
         ("extrude", json!({"sketch":"profile","height":7,"down":3,"through":true})),
         ("extrude", json!({"sketch":"profile","height":7,"down":0})),
         ("extrude", json!({"sketch":"profile","height":7,"down":1e-9})),
-        ("param_set", json!({"name":"back","value":-1})),
+    ] {
+        assert!(r.call(tool, args.clone()).unwrap().is_err(), "accepted {tool} {args}");
+        same_archive(&state(&mut r, &path), &before);
+    }
+    // QymCAD 0.2 keeps the second length signed on later edits, as the app does: a negative down lifts the body
+    // off the sketch plane, normal spans [-down, height] = [1, 7]. One undo restores the document.
+    let info = call(&mut r, "doc_info", json!({}));
+    call(&mut r, "param_set", json!({"name":"back","value":-1}));
+    body(&mut r, 10.0 * 6.0 * 6.0, json!([-5.0, -3.0, 1.0, 5.0, 3.0, 7.0]));
+    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "param_set");
+    assert_eq!(call(&mut r, "doc_info", json!({})), info);
+    same_archive_but_revision(&state(&mut r, &path), &before);
+    for (tool, args) in [
         ("dimension_set", json!({"target":{"feature":"solid","key":"down"},"value":0})),
         (
             "batch",
@@ -88,7 +128,7 @@ fn two_sides_refusals_preserve_exact_archive_and_undo() {
         ),
     ] {
         assert!(r.call(tool, args.clone()).unwrap().is_err(), "accepted {tool} {args}");
-        same_archive(&state(&mut r, &path), &before);
+        same_archive_but_revision(&state(&mut r, &path), &before);
     }
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "extrude");
     std::fs::remove_file(path).unwrap();

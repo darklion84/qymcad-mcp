@@ -1,6 +1,5 @@
 //! Native interpolation splines with formula-carrying node dimensions.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
 use crate::sketch::Added;
@@ -31,11 +30,9 @@ pub struct SplineSpec {
     pub dimensioned: bool,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Add one native spline, retaining each node's coordinate formulas; refusal restores the sketch.
     pub fn sketch_spline(&mut self, sketch: Id, spec: &SplineSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_spline"))
+        self.draw_spline(sketch, spec)
     }
 }

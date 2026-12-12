@@ -6,6 +6,8 @@
 mod appearance;
 mod assembly;
 mod body_boolean;
+mod body_id;
+pub use body_id::BodyId;
 mod datum_axis;
 mod datum_point;
 mod dimensions;
@@ -23,6 +25,7 @@ mod mesh_import;
 mod mesh_recognise;
 mod modifiers;
 mod move_body;
+mod native_features;
 mod params;
 mod part_delete;
 mod patterns;
@@ -32,6 +35,7 @@ mod render;
 mod reorder;
 mod report;
 mod revolve;
+mod selection;
 mod session;
 mod sketch;
 mod sketch_import;
@@ -43,6 +47,7 @@ mod sweep;
 mod test_scratch;
 mod thread;
 mod topology;
+mod topology_read;
 mod value;
 
 pub use appearance::{AppearanceBody, AppearanceResult, AppearanceScope};
@@ -91,7 +96,7 @@ pub use split_face::{FaceCounts, SplitFaceOptions, SplitFaceResult};
 pub use surfaces::STITCH_TOLERANCE_DEFAULT;
 pub use sweep::{Loft, LoftSection, Sweep, SweepPath};
 pub use thread::{ThreadOptions, ThreadResult};
-pub use topology::{Axis, EdgeInfo, EdgeKind, Element, FaceInfo, FaceKind, Role, Sel, SelectionKind, Topology};
+pub use topology::{Axis, EdgeInfo, EdgeKind, Element, FaceInfo, FaceKind, Role, Sel, SelectionKind, TopoId, Topology};
 pub use value::Num;
 
 /// A persistent id of a document node (feature, body, sketch, entity, point, ...). Was `qymcad_core::model::Id`.
@@ -118,3 +123,6 @@ mod version_tests {
 
 #[cfg(test)]
 mod stage1b_tests;
+
+#[cfg(test)]
+mod stage2_tests;

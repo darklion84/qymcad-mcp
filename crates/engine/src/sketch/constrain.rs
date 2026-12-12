@@ -134,17 +134,22 @@ pub struct Constrained {
 
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Add a geometric constraint or a driving dimension between existing points/entities of a sketch. Refused
     /// (and nothing changes) when it over-constrains the sketch or cannot be satisfied.
     pub fn sketch_constrain(&mut self, sketch: Id, c: &ConstrainSpec) -> Result<Constrained> {
-        Err(Error::NotPorted("sketch_constrain"))
+        self.constrain_native(sketch, c)
     }
 
-    // PORT-STUB
     /// Delete constraint `index` (indices of later constraints shift down by one).
     pub fn sketch_remove_constraint(&mut self, sketch: Id, index: usize) -> Result<()> {
-        Err(Error::NotPorted("sketch_remove_constraint"))
+        let id = self.sketch_id(sketch)?;
+        let read = self.native.read();
+        let rec = read.doc().sketch(id).expect("resolved sketch");
+        let constraint =
+            rec.constraints.iter().nth(index).ok_or_else(|| Error::NotFound(format!("constraint {index} in sketch {sketch}")))?.id;
+        let items = qymcad_ops::SketchItems { constraints: vec![constraint], ..Default::default() };
+        self.sketch_op(qymcad_ops::SketchOp::DeleteItems(qymcad_ops::DeleteItems { sketch: id, items }), "sketch_remove")?;
+        Ok(())
     }
 
     // PORT-STUB

@@ -79,7 +79,7 @@ pub struct ThreadResult {
     /// Consumed stock body.
     pub source: Id,
     /// Exactly one saved persistent circular edge id.
-    pub edge: u32,
+    pub edge: crate::TopoId,
     /// Detected material side.
     pub kind: String,
     /// Profile family.

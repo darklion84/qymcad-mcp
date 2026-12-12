@@ -144,7 +144,7 @@ impl SplitPlaneArg {
                 if faces.len() != 1 {
                     return Err(format!("split plane must select exactly one planar face; matched {}", faces.len()));
                 }
-                PlaneRef::Face { body, face: faces[0] }
+                PlaneRef::Face { body: body.into(), face: faces[0] }
             }
         })
     }

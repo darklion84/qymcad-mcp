@@ -141,13 +141,12 @@ impl Session {
         Err(Error::NotPorted("draft"))
     }
 
-    // PORT-STUB
     /// Round edges of a body. The selection (ids or a description) is resolved now and stored as a pick list of
     /// persistent edge names: QymCAD re-binds them across upstream edits (F-010) and warns `EdgesDropped` when
     /// some vanish. A stored edge *query* is not used: after the document is reopened in QymCAD.app it
     /// re-evaluates against an empty edge pool and rounds every edge (F-024).
     pub fn fillet(&mut self, body: Option<Id>, edges: &Sel, radius: &Num, name: Option<&str>) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("fillet"))
+        self.fillet_body(body.map(crate::BodyId::from), edges, radius, name).map(|(id, report, _)| (id, report))
     }
 
     // PORT-STUB
@@ -180,9 +179,8 @@ impl Session {
         Err(Error::NotPorted("repick_draft"))
     }
 
-    // PORT-STUB
-    pub fn repick_fillet(&mut self, feature: Id, edges: &Sel) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("repick_fillet"))
+    pub fn repick_fillet(&mut self, feature: Id, edges: &Sel) -> Result<(Id, Vec<crate::TopoId>, Rebuild)> {
+        self.replace_fillet_edges(feature, edges).map(|(id, edges, report, _)| (id, edges, report))
     }
 
     // PORT-STUB

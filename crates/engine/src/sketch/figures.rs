@@ -1,6 +1,5 @@
 //! Native ellipse and rectangle figures, held by ordinary driving dimensions.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
 use crate::sketch::Added;
@@ -111,23 +110,31 @@ pub struct RectSpec {
     pub construction: bool,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Add a native ellipse and, by default, fully define its frame with formula dimensions.
     pub fn sketch_ellipse(&mut self, sketch: Id, spec: &EllipseSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_ellipse"))
+        self.draw_ellipse(sketch, spec, None)
     }
 
-    // PORT-STUB
     /// Add a native elliptical arc on the upper eccentric half-plane, with a retained directed span.
     pub fn sketch_ellipse_arc(&mut self, sketch: Id, spec: &EllipseArcSpec) -> Result<Added> {
-        Err(Error::NotPorted("sketch_ellipse_arc"))
+        self.draw_ellipse(
+            sketch,
+            &EllipseSpec {
+                cx: spec.cx.clone(),
+                cy: spec.cy.clone(),
+                rx: spec.rx.clone(),
+                ry: spec.ry.clone(),
+                turn: spec.turn.clone(),
+                construction: spec.construction,
+                dimensioned: spec.dimensioned,
+            },
+            Some(spec),
+        )
     }
 
-    // PORT-STUB
     /// Add a native rectangle using the same anchor, side dimensions and turn-transfer path as the app.
     pub fn sketch_rectangle(&mut self, sketch: Id, spec: &RectSpec) -> Result<Vec<Id>> {
-        Err(Error::NotPorted("sketch_rectangle"))
+        self.draw_rectangle(sketch, spec)
     }
 }

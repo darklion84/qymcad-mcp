@@ -24,9 +24,9 @@ fn datum_axis_feeds_an_array_is_strict_and_deletes_in_order() {
         json!({"dir":[0,0,1]}),
         json!({"origin":[0,0,0],"dir":[0,0,0]}),
         json!({"origin":["w",0,0],"dir":[0,0,1]}),
-        json!({"edge":{"edge":1},"face":{"face":2}}),
+        json!({"edge":{"edge":"1"},"face":{"face":"2"}}),
         json!({"points":["a","b"],"origin":[0,0,0],"dir":[0,0,1]}),
-        json!({"edge":{"edge":1,"typo":1}}),
+        json!({"edge":{"edge":"1","typo":1}}),
         json!({"origin":[0,0,0],"dir":[0,0,1],"typo":1}),
     ] {
         assert!(r.call("datum_axis", bad).unwrap().is_err());
@@ -82,7 +82,7 @@ fn an_axis_of_another_part_is_refused() {
     assert!(e.contains("another Part"), "{e}");
 }
 
-fn block_with_boss(r: &mut Registry) -> (Value, u64, Value, u64) {
+fn block_with_boss(r: &mut Registry) -> (Value, Value, Value, Value) {
     call(r, "sketch_create", json!({"plane":"XY", "name":"base"}));
     call(r, "sketch_add", json!({"sketch":"base", "entities":[{"type":"rect", "w":10, "h":6}]}));
     let block = call(r, "extrude", json!({"sketch":"base", "height":4, "op":"new_body"}))["body"].clone();
@@ -93,13 +93,12 @@ fn block_with_boss(r: &mut Registry) -> (Value, u64, Value, u64) {
         .iter()
         .find(|e| e["kind"] == "line" && (e["a"][2].as_f64().unwrap() - e["b"][2].as_f64().unwrap()).abs() > 1.0)
         .unwrap()["id"]
-        .as_u64()
-        .unwrap();
+        .clone();
     call(r, "sketch_create", json!({"plane":"XY", "name":"boss"}));
     call(r, "sketch_add", json!({"sketch":"boss", "entities":[{"type":"circle", "cx":30, "d":10}]}));
     let boss = call(r, "extrude", json!({"sketch":"boss", "height":10, "op":"new_body"}))["body"].clone();
     let faces = call(r, "topology", json!({"body":boss}))["faces"].clone();
-    let face = faces.as_array().unwrap().iter().find(|f| f["kind"] == "cylinder").unwrap()["id"].as_u64().unwrap();
+    let face = faces.as_array().unwrap().iter().find(|f| f["kind"] == "cylinder").unwrap()["id"].clone();
     (block, edge, boss, face)
 }
 
@@ -116,9 +115,9 @@ fn edge_and_face_axes_over_the_registry_report_unit_directions_and_guard_their_b
     assert_eq!(on_face["def"], "face");
     assert!((on_face["origin"][0].as_f64().unwrap() - 30.0).abs() < 1e-6, "{on_face}");
     // Over a seam or a plane face the tool says why.
-    let refused = r.call("datum_axis", json!({"edge":{"edge":999999, "body":block}})).unwrap().unwrap_err();
+    let refused = r.call("datum_axis", json!({"edge":{"edge":"999999", "body":block}})).unwrap().unwrap_err();
     assert!(refused.contains("edge 999999"), "{refused}");
-    let refused = r.call("datum_axis", json!({"face":{"face":999999, "body":boss}})).unwrap().unwrap_err();
+    let refused = r.call("datum_axis", json!({"face":{"face":"999999", "body":boss}})).unwrap().unwrap_err();
     assert!(refused.contains("face 999999"), "{refused}");
     // A manual axis reports a unit direction.
     let manual = call(&mut r, "datum_axis", json!({"origin":[0,0,0], "dir":[0,0,4]}));

@@ -37,7 +37,7 @@ fn arguments_are_strict_and_each_kind_takes_only_its_own_sizes() {
     }
     let e = fail(&mut r, "primitive", json!({"kind":"box","dx":1,"dy":1,"dz":1,"place":{}}));
     assert!(e.contains("`place` is empty"), "{e}");
-    let e = fail(&mut r, "primitive", json!({"kind":"box","dx":1,"dy":1,"dz":1,"place":{"point":1,"vertex":{"edge":1,"end":"start"}}}));
+    let e = fail(&mut r, "primitive", json!({"kind":"box","dx":1,"dy":1,"dz":1,"place":{"point":1,"vertex":{"edge":"1","end":"start"}}}));
     assert!(e.contains("exactly one of `point` or `vertex`"), "{e}");
     // Nothing above created anything.
     assert!(call(&mut r, "doc_info", json!({}))["timeline"].as_array().unwrap().is_empty());

@@ -2,7 +2,7 @@
 //! thicken); arrays and
 //! mirror. Every feature is atomic: if it does not build, nothing changes and QymCAD's reason is returned.
 
-use super::common::{err, rebuild_json, ObjRef, PlaneArg};
+use super::common::{err, rebuild_json, BodyArg, ObjRef, PlaneArg};
 use super::topology::{AxisArg, SelArg};
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -49,7 +49,7 @@ pub struct ExtrudeArgs {
     /// Distance, mm (number or expression). Not needed with `through`.
     #[serde(default)]
     pub height: Option<Num>,
-    /// Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through; later parameter/dimension edits must keep it positive. Omit for one side.
+    /// Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Checked only here: QymCAD 0.2 keeps it signed on later parameter/dimension edits, as the app does (a negative value lifts the body off the sketch plane). Omit for one side.
     #[serde(default)]
     pub down: Option<Num>,
     /// add (default; creates the first body), cut, intersect, new_body.
@@ -65,7 +65,7 @@ pub struct ExtrudeArgs {
     /// Body to modify (id or name); must be a current body, not one consumed by a later feature. Default: the
     /// part's current body. Not allowed with op new_body.
     #[serde(default)]
-    pub target: Option<ObjRef>,
+    pub target: Option<BodyArg>,
     /// Name for the new feature, usable as its id; numeric names are refused.
     #[serde(default)]
     pub name: Option<String>,
@@ -200,7 +200,7 @@ pub struct LoftArgs {
 pub struct FilletArgs {
     /// Body id or name. Default: the part's current body. Not accepted with `feature`.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// The edges to round: ids from `topology` (current body only) or a description, e.g.
     /// {"edges_of": {"facing": "+z"}}. Resolved now and stored by persistent edge names. Seam edges are
     /// automatically dropped with a result note; a selection containing only seams is refused. With `feature`,
@@ -746,7 +746,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "extrude",
-            concat!("Extrude sketch contours: add material (the first add creates the part's body), cut, intersect, or a new body. Atomic. Also returns the result bodies (volume, bbox). One-sided cuts extend the entry end 0.001 mm behind the sketch plane to break coplanarity. On an internal datum plane this removes an extra 0.001 mm of material; a cut entering from a stock face keeps its nominal pocket depth. For an exact pocket floor, sketch on the top face or a plane at the top and cut in reverse; the 0.001 mm entry clearance then lies outside the material. Optional down gives native Two sides with independent positive lengths: normal spans [-down, height], reverse [-height, down]. Both lengths stay parametric; down must remain finite and greater than 1e-9, including later edits, and cannot be combined with symmetric or through. Recreate the feature to return to one side. Two-sided cuts use their exact ends without one-sided entry clearance. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Cuts ending at the far stock boundary also receive clearance to become through cuts; through=true goes to the end of the stock on the chosen side; with direction symmetric it spans both sides of the sketch plane.", stale!()),
+            concat!("Extrude sketch contours: add material (the first add creates the part's body), cut, intersect, or a new body. Atomic. Also returns the result bodies (volume, bbox). One-sided cuts extend the entry end 0.001 mm behind the sketch plane to break coplanarity. On an internal datum plane this removes an extra 0.001 mm of material; a cut entering from a stock face keeps its nominal pocket depth. For an exact pocket floor, sketch on the top face or a plane at the top and cut in reverse; the 0.001 mm entry clearance then lies outside the material. Optional down gives native Two sides with independent lengths: normal spans [-down, height], reverse [-height, down]. Both lengths stay parametric; down must be finite and greater than 1e-9 when created and cannot be combined with symmetric or through. QymCAD 0.2 keeps both lengths signed on later edits, as the app does: a negative height goes to the other side, a negative down lifts the body off the sketch plane. Recreate the feature to return to one side. Two-sided cuts use their exact ends without one-sided entry clearance. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Cuts ending at the far stock boundary also receive clearance to become through cuts; through=true goes to the end of the stock on the chosen side; with direction symmetric it spans both sides of the sketch plane.", stale!()),
             |st, a: ExtrudeArgs| {
                 let s = st.doc()?;
                 let sketch = a.sketch.resolve(s)?;
@@ -769,10 +769,10 @@ pub fn tools() -> Vec<Tool> {
                     op: a.op,
                     direction: a.direction,
                     through: a.through,
-                    target,
+                    target: None,
                     name: a.name,
                 };
-                let (id, r) = s.extrude(&x).map_err(err)?;
+                let (id, r) = s.extrude_body(&x, target).map_err(err)?;
                 Ok(json!({ "body": id, "rebuild": rebuild_json(&r) }))
             },
         ),
@@ -850,7 +850,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "fillet",
-            concat!("Round edges of a body. `edges` is a selection: ids from topology, or a description such as {\"edges_of\": {\"facing\": \"+z\"}} (top outline), {\"along\": \"z\"} (vertical edges), or {\"concave\": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {\"between\": [{\"of_feature\": \"X\", \"role\": \"wall\"}, {\"of_feature\": \"Y\", \"role\": \"cap_end\"}]}. Concave/convex exclude seams and G1 tangent junctions; uncertain shallow signs or disagreement among five arc-length samples are omitted. Analytic cone rims at slopes >=3 degrees are tested; 0.9 degrees may be omitted (native smoothness threshold about 1.5 degrees). Fallback facet normals can require about 20–30 degrees. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. The edges are stored by their persistent names. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams.", stale!()),
+            concat!("Round edges of a body. `edges` is a selection: ids from topology, or a description such as {\"edges_of\": {\"facing\": \"+z\"}} (top outline), {\"along\": \"z\"} (vertical edges), or {\"concave\": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {\"between\": [{\"of_feature\": \"X\", \"role\": \"wall\"}, {\"of_feature\": \"Y\", \"role\": \"cap_end\"}]}. Concave/convex exclude seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle); edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted. The 0.1.1 thresholds (cone rims tested from 3 degrees, 0.9 degrees omitted, 20–30 degrees for fallback facet normals) no longer apply. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. A description is stored as a native query that follows the model; ids and selections containing kind, along or edge extreme/largest are stored as persistent edge names (picks); the result reports selection_storage. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams.", stale!()),
             |st, a: FilletArgs| {
                 let s = st.doc()?;
                 let edges = a.edges.resolve(s)?;
@@ -859,11 +859,13 @@ pub fn tools() -> Vec<Tool> {
                         return Err("with `feature`, `body`, `radius` and `name` are not accepted; change values with `dimension_set`".into());
                     }
                     let feature = feature.resolve(s)?;
-                    let (body, selected, rebuild) = s.repick_fillet(feature, &edges).map_err(err)?;
-                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_edges": selected, "rebuild": rebuild_json(&rebuild) }))
+                    let (body, selected, rebuild, storage) = s.replace_fillet_edges(feature, &edges).map_err(err)?;
+                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_edges": selected, "selection_storage": storage, "rebuild": rebuild_json(&rebuild) }))
                 } else {
                     let radius = a.radius.ok_or("`radius` is required unless `feature` is given")?;
-                    feature_json(s.fillet(opt_body(s, &a.body)?, &edges, &radius, a.name.as_deref()))
+                    let body = a.body.as_ref().map(|body| body.resolve(s)).transpose()?;
+                    let (id, rebuild, storage) = s.fillet_body(body, &edges, &radius, a.name.as_deref()).map_err(err)?;
+                    Ok(json!({ "body": id, "selection_storage": storage, "rebuild": rebuild_json(&rebuild) }))
                 }
             },
         ),

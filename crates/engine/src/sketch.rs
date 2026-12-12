@@ -13,13 +13,17 @@ use serde::Deserialize;
 use serde::Serialize;
 
 mod constrain;
+mod constrain_native;
 mod construction;
 mod corner_edit;
 mod detail;
+mod draw_figures;
+mod draw_native;
 mod edits;
 mod entities;
 mod figures;
 mod mirror_point;
+mod native;
 mod offset_edit;
 pub(crate) mod patterns;
 mod selectors;
@@ -76,7 +80,7 @@ pub enum PlaneRef {
     /// A datum plane by id (from `plane_offset`).
     Plane(Id),
     /// A planar face of a body (face id from `topology`).
-    Face { body: Id, face: u32 },
+    Face { body: crate::BodyId, face: crate::TopoId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -137,33 +141,30 @@ pub struct SketchInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum ProjSource {
     /// A single edge of a body.
-    Edge(u32),
+    Edge(crate::TopoId),
     /// A whole face: its entire outline is projected.
-    Face(u32),
+    Face(crate::TopoId),
 }
 
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// The contours picked by points in the sketch plane, as a click in the app picks them: for each point,
     /// the innermost closed contour that contains it (its region, minus the contours inside it, is what a
     /// feature takes). Points are evaluated once; the ids are what the feature stores. A point outside every
     /// contour, or within 1e-6 mm of a contour's edge, is refused. Repeated contours are listed once.
     pub fn contours_at(&self, sketch: Id, points: &[[Num; 2]]) -> Result<Vec<Id>> {
-        Err(Error::NotPorted("contours_at"))
+        self.click_contours(sketch, points)
     }
 
-    // PORT-STUB
     /// Create an empty sketch on `plane`. Returns the sketch id (also its timeline node id).
     pub fn sketch_create(&mut self, plane: &PlaneRef, name: Option<&str>) -> Result<Id> {
-        Err(Error::NotPorted("sketch_create"))
+        self.create_sketch(plane, name)
     }
 
-    // PORT-STUB
     /// Apply a sketch edit as one unit (restored on error). When features are built from the sketch they are
     /// rebuilt; if a feature that built before fails now, the edit is rolled back and the errors returned.
     pub fn sketch_edit<T>(&mut self, sketch: Id, edit: impl FnOnce(&mut Session) -> Result<T>) -> Result<(T, Option<Rebuild>)> {
-        Err(Error::NotPorted("sketch_edit"))
+        self.edit_sketch(sketch, edit)
     }
 
     // PORT-STUB
@@ -172,16 +173,14 @@ impl Session {
         Err(Error::NotPorted("sketch_project"))
     }
 
-    // PORT-STUB
     /// Add a circle centred at (`cx`, `cy`) with diameter `d`. Returns the circle entity id.
     pub fn sketch_circle(&mut self, sketch: Id, cx: &Num, cy: &Num, d: &Num, construction: bool) -> Result<Id> {
-        Err(Error::NotPorted("sketch_circle"))
+        self.draw_circle(sketch, cx, cy, d, construction)
     }
 
-    // PORT-STUB
     /// Add a native isolated point or reuse an existing non-system point within 1e-6 mm.
     pub fn sketch_point(&mut self, sketch: Id, x: &Num, y: &Num, dimensioned: bool) -> Result<AddedPoint> {
-        Err(Error::NotPorted("sketch_point"))
+        self.draw_point(sketch, x, y, dimensioned)
     }
 
     // PORT-STUB
@@ -207,10 +206,9 @@ pub struct SketchProjection {
 /// Narrow replacements for the places where `qymcad-mcp` reached into the QymCAD `Project` through `Session::project()`.
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// The Part owning a sketch. Was `project().sketch_owner(sketch)`.
     pub fn sketch_owner(&self, sketch: Id) -> Option<Id> {
-        None
+        self.native_sketch_owner(self.sketch_id(sketch).ok()?).ok().map(qymcad_doc::Id::raw)
     }
 
     // PORT-STUB

@@ -36,14 +36,15 @@ fn topology_and_select_rows_are_sorted_by_persistent_id() {
     let (mut r, _) = cylinder();
     for el in ["faces", "edges"] {
         let topo = call(&mut r, "topology", json!({"adjacency":true}));
-        let ids: Vec<_> = topo[el].as_array().unwrap().iter().map(|row| row["id"].as_u64().unwrap()).collect();
+        let ids: Vec<u64> = topo[el].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().parse().unwrap()).collect();
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         assert_eq!(ids, sorted, "topology {el} rows sorted by id");
         let mut reverse = sorted.clone();
         reverse.reverse();
+        let reverse: Vec<String> = reverse.iter().map(u64::to_string).collect();
         let selected = call(&mut r, "select", json!({el: reverse}));
-        let actual: Vec<_> = selected[el].as_array().unwrap().iter().map(|row| row["id"].as_u64().unwrap()).collect();
+        let actual: Vec<u64> = selected[el].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().parse().unwrap()).collect();
         assert_eq!(actual, sorted, "select {el} rows sorted by id, independent of pick order");
     }
 }

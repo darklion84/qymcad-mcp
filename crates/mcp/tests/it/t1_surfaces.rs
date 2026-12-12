@@ -52,7 +52,7 @@ fn face_copy_makes_a_sheet_and_the_block_stays() {
 #[test]
 fn face_copy_refuses_what_the_app_refuses() {
     let mut r = block();
-    let e = refused(&mut r, "face_copy", json!({"faces": {"ids": [99999]}}));
+    let e = refused(&mut r, "face_copy", json!({"faces": {"ids": ["99999"]}}));
     assert!(e.contains("99999"), "{e}");
     let e = refused(&mut r, "face_copy", json!({"faces": {"facing": "+z"}, "distance": 5}));
     assert!(e.contains("distance"), "no numbers on a copy: {e}");

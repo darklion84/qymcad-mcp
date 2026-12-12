@@ -257,7 +257,9 @@ fn decode_structured_strings(value: &mut Value, schemas: &[&Value], root: &Value
         schema_variants(schema, root, &mut variants);
     }
     let unrestricted = |schema: &Value| schema == &Value::Bool(true) || schema.as_object().is_some_and(|o| o.is_empty());
-    if variants.iter().any(|s| schema_type(s, "object") || schema_type(s, "array")) {
+    let body_address = variants.iter().any(|s| s["properties"].get("node").is_some() && s["properties"].get("slot").is_some())
+        && variants.iter().any(|s| schema_type(s, "string"));
+    if !body_address && variants.iter().any(|s| schema_type(s, "object") || schema_type(s, "array")) {
         if let Some(encoded) = value.as_str().filter(|s| s.trim_start().starts_with(['{', '['])) {
             *value = serde_json::from_str(encoded).map_err(|e| format!("invalid JSON object/array string at {path}: {e}"))?;
         }
@@ -584,6 +586,22 @@ mod panic_tests {
 
     fn timeline_len(registry: &Registry) -> usize {
         registry.state.session.as_ref().unwrap().timeline_len()
+    }
+
+    #[test]
+    fn a_panicking_tool_after_a_real_step_preserves_the_model_and_undo_group() {
+        let mut registry = Registry::new();
+        registry.call("doc_new", json!({})).unwrap().unwrap();
+        registry.call("param_set", json!({"name":"w","value":10})).unwrap().unwrap();
+        let before = registry.state.session.as_ref().unwrap().info();
+        registry.tools.retain(|t| t.name != "fillet");
+        registry.tools.push(panicking_fillet());
+        let error = registry.call("fillet", json!({})).unwrap().unwrap_err();
+        assert!(error.contains("as it was before this call"), "{error}");
+        let session = registry.state.session.as_mut().unwrap();
+        assert_eq!(session.info(), before);
+        assert_eq!(session.undo().unwrap().call.unwrap().tool, "param_set");
+        assert!(session.info().params.is_empty());
     }
 
     #[test]

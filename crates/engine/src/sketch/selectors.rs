@@ -1,6 +1,5 @@
 //! Strict selectors for native sketch curves and their owned points.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
 use crate::value::Num;
@@ -126,11 +125,9 @@ pub struct PointRoleSel {
     pub node_index: Option<usize>,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Add the native touching-circle recipe and its driving radius, refusing missing or tied solutions.
     pub fn sketch_circle_tangent(&mut self, sketch: Id, spec: &TangentCircleSpec) -> Result<super::Added> {
-        Err(Error::NotPorted("sketch_circle_tangent"))
+        self.touching_circle(sketch, spec)
     }
 }

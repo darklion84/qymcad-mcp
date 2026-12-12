@@ -1,0 +1,420 @@
+//! Lower descriptive selections to native queries, or freeze unsupported predicates to picks.
+
+use crate::error::Result;
+use crate::session::words;
+use crate::topology::{picked, Axis, EdgeKind, Element, FaceKind, Role, Sel, SelectionKind};
+use crate::{BodyId, Error, Id, Session, TopoId};
+use qymcad_doc::{Axis3, Cardinality, ExtremeEnd, Lean, RoleFilter, TopoQuery as Q, TopoRef, TopoRole};
+use qymcad_math::{Angle, Unit3, Vec3};
+use qymcad_phrase::Said;
+use qymcad_rebuild::BodyKey;
+use std::collections::BTreeSet;
+
+fn unit(dir: [f64; 3]) -> Result<Unit3> {
+    let [x, y, z] = dir;
+    Vec3 { x, y, z }.unit().ok_or_else(|| Error::Invalid("a direction needs a length".into()))
+}
+
+fn picks(ids: impl IntoIterator<Item = TopoId>) -> Q {
+    Q::Picks(ids.into_iter().map(picked).collect())
+}
+
+fn role(role: Role) -> TopoRole {
+    match role {
+        Role::CapStart => TopoRole::CapStart,
+        Role::CapEnd => TopoRole::CapEnd,
+        Role::Wall => TopoRole::Wall,
+        Role::Revolved => TopoRole::Revolved,
+        Role::Hole => TopoRole::Hole,
+        Role::Blend => TopoRole::Blend,
+        Role::ShellWall => TopoRole::ShellWall,
+    }
+}
+
+fn edge_matches(wanted: SelectionKind, actual: EdgeKind) -> bool {
+    matches!(
+        (wanted, actual),
+        (SelectionKind::Line, EdgeKind::Line)
+            | (SelectionKind::Circle, EdgeKind::Circle)
+            | (SelectionKind::Arc | SelectionKind::Curve, EdgeKind::Arc)
+            | (SelectionKind::Other | SelectionKind::Curve, EdgeKind::Other)
+    )
+}
+
+fn face_matches(wanted: SelectionKind, actual: FaceKind) -> bool {
+    matches!(
+        (wanted, actual),
+        (SelectionKind::Plane, FaceKind::Plane)
+            | (SelectionKind::Cylinder, FaceKind::Cylinder)
+            | (SelectionKind::Cone, FaceKind::Cone)
+            | (SelectionKind::Sphere, FaceKind::Sphere)
+            | (SelectionKind::Other, FaceKind::Other)
+    )
+}
+
+impl Session {
+    pub fn select_body(&mut self, body: Option<BodyId>, el: Element, sel: &Sel) -> Result<(BodyId, Vec<TopoId>, &'static str)> {
+        let key = self.body_or_current(body)?;
+        let (_, mut ids, mode) = self.selection(key, el, sel)?;
+        ids.sort_unstable();
+        Ok((key.into(), ids, mode))
+    }
+
+    pub(crate) fn selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<(TopoRef, Vec<TopoId>, &'static str)> {
+        let parts = selection_parts(sel);
+        if parts > 512 {
+            return Err(Error::Invalid(format!("selection has {parts} parts, at most 512: use ids or a broader description")));
+        }
+        self.check_ids(key, el, sel)?;
+        let (query, frozen) = self.lower_selection(key, el, sel)?;
+        let mut reference = TopoRef { query, expect: Cardinality::Any };
+        let ids = self.evaluate_selection(key, el, &reference)?;
+        if let Q::Picks(picked) = &reference.query {
+            // A pick must come back as itself: the native resolver carries a name it cannot find to another one
+            // or drops it, and either would change the selection without a word.
+            let wanted: BTreeSet<TopoId> = picked.iter().map(|pick| TopoId(pick.name.bits())).collect();
+            let got: BTreeSet<TopoId> = ids.iter().copied().collect();
+            if wanted != got {
+                let list = |set: Vec<&TopoId>| set.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                let name = if el == Element::Faces { "faces" } else { "edges" };
+                let mut message = format!(
+                    "{name} [{}] of body {} cannot be held by their persistent ids: QymCAD does not resolve these names back to the same elements",
+                    list(wanted.difference(&got).collect()),
+                    BodyId::from(key)
+                );
+                let extra: Vec<_> = got.difference(&wanted).collect();
+                if !extra.is_empty() {
+                    message.push_str(&format!(" (it would take [{}] instead)", list(extra)));
+                }
+                message.push_str(
+                    "; select them with a description QymCAD stores as a query (edges_of, between, concave/convex, tangent_chain)",
+                );
+                return Err(Error::Invalid(message));
+            }
+        }
+        if frozen {
+            reference.query = picks(ids.iter().copied());
+        }
+        let mode = if frozen || sel.is_ids() { "picks" } else { "query" };
+        Ok((reference, ids, mode))
+    }
+
+    /// Every explicit id, at any depth, must name a current element of the right kind on this body. The native
+    /// resolver would otherwise carry an absent name to another one (absorption, same recipe, the other piece) or
+    /// drop it, so a stale, foreign or invented id must be refused before it reaches the query.
+    fn check_ids(&self, key: BodyKey, el: Element, sel: &Sel) -> Result<()> {
+        match sel {
+            Sel::Ids(ids) => {
+                let read = self.native.read();
+                let body = read.derived().body(key).expect("resolved body");
+                let live: BTreeSet<TopoId> = match el {
+                    Element::Faces => body.built.faces().iter().map(|face| face.name.into()).collect(),
+                    Element::Edges => body.built.edges().iter().map(|edge| edge.name.into()).collect(),
+                };
+                let unknown: Vec<String> = ids.iter().filter(|id| !live.contains(id)).map(ToString::to_string).collect();
+                if unknown.is_empty() {
+                    return Ok(());
+                }
+                let name = if el == Element::Faces { "faces" } else { "edges" };
+                Err(Error::NotFound(format!(
+                    "{name} [{}] not on body {} (ids belong to one body and change with every feature: call topology on the current body)",
+                    unknown.join(", "),
+                    BodyId::from(key)
+                )))
+            }
+            Sel::EdgesOf(faces) => self.check_ids(key, Element::Faces, faces),
+            Sel::Between(a, b) => self.check_ids(key, Element::Faces, a).and_then(|()| self.check_ids(key, Element::Faces, b)),
+            Sel::TangentChain { seed, .. } => self.check_ids(key, Element::Edges, seed),
+            Sel::Union(members) => members.iter().try_for_each(|member| self.check_ids(key, el, member)),
+            Sel::Minus(a, b) | Sel::And(a, b) => self.check_ids(key, el, a).and_then(|()| self.check_ids(key, el, b)),
+            Sel::OfFeature { .. }
+            | Sel::Kind(_)
+            | Sel::Facing { .. }
+            | Sel::Along { .. }
+            | Sel::Concave
+            | Sel::Convex
+            | Sel::Extreme { .. }
+            | Sel::Largest => Ok(()),
+        }
+    }
+
+    fn evaluate_selection(&self, key: BodyKey, el: Element, reference: &TopoRef) -> Result<Vec<TopoId>> {
+        let read = self.native.read();
+        let derived = read.derived();
+        let body = derived.body(key).expect("resolved body");
+        let matches = derived.resolve(reference, key).map_err(|error| Error::Invalid(words().say(&error.phrase())))?;
+        let mut seen = BTreeSet::new();
+        let mut ids = Vec::new();
+        for name in matches {
+            if !seen.insert(name) {
+                continue;
+            }
+            if el == Element::Faces {
+                let count = body.built.faces().iter().filter(|face| face.name == name).count();
+                if count > 1 {
+                    return Err(Error::Invalid(format!("ambiguous face id {}", name.bits())));
+                }
+                if count == 0 {
+                    continue;
+                }
+            } else if !body.built.edges().iter().any(|edge| edge.name == name) {
+                continue;
+            }
+            ids.push(name.into());
+        }
+        Ok(ids)
+    }
+
+    fn lower_selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<(Q, bool)> {
+        let query = match sel {
+            Sel::Ids(ids) => picks(ids.iter().copied()),
+            Sel::OfFeature { feature, role: wanted } if el == Element::Faces => {
+                let read = self.native.read();
+                let doc = read.doc();
+                let node = doc
+                    .timeline()
+                    .nodes()
+                    .ids()
+                    .find(|node| node.raw() == *feature)
+                    .ok_or_else(|| Error::NotFound(format!("feature {feature}")))?;
+                Q::OfNode { node, roles: wanted.map_or(RoleFilter::Every, |r| RoleFilter::Only(role(r))) }
+            }
+            Sel::Facing { dir, tol_deg } if el == Element::Faces => {
+                Q::Oriented { direction: unit(*dir)?, within: Angle::degrees(*tol_deg) }
+            }
+            Sel::Extreme { axis, max } if el == Element::Faces => Q::Extreme {
+                axis: match axis {
+                    Axis::X => Axis3::X,
+                    Axis::Y => Axis3::Y,
+                    Axis::Z => Axis3::Z,
+                },
+                end: if *max { ExtremeEnd::Greatest } else { ExtremeEnd::Least },
+            },
+            Sel::Largest if el == Element::Faces => Q::Largest,
+            Sel::Concave | Sel::Convex if el == Element::Edges => Q::Leaning {
+                edges: Box::new(Q::Adjacent { faces: Box::new(Q::Whole) }),
+                lean: if matches!(sel, Sel::Concave) { Lean::Concave } else { Lean::Convex },
+            },
+            Sel::EdgesOf(faces) if el == Element::Edges => {
+                let (faces, frozen) = self.lower_selection(key, Element::Faces, faces)?;
+                return Ok((Q::Adjacent { faces: Box::new(faces) }, frozen));
+            }
+            Sel::TangentChain { seed, tol_deg } if el == Element::Edges => {
+                let (seed, frozen) = self.lower_selection(key, el, seed)?;
+                return Ok((Q::TangentChain { seed: Box::new(seed), within: Angle::degrees(*tol_deg) }, frozen));
+            }
+            Sel::Between(a, b) | Sel::Minus(a, b) | Sel::And(a, b) => {
+                let child = if matches!(sel, Sel::Between(..)) {
+                    if el != Element::Edges {
+                        return Err(Error::Invalid("between selects edges".into()));
+                    }
+                    Element::Faces
+                } else {
+                    el
+                };
+                let (a, fixed_a) = self.lower_selection(key, child, a)?;
+                let (b, fixed_b) = self.lower_selection(key, child, b)?;
+                let first = Box::new(a);
+                let second = Box::new(b);
+                let query = match sel {
+                    Sel::Between(..) => Q::Between { first, second },
+                    Sel::Minus(..) => Q::Minus { from: first, take: second },
+                    _ => Q::Filter { from: first, keep: second },
+                };
+                return Ok((query, fixed_a || fixed_b));
+            }
+            Sel::Union(members) => {
+                let mut frozen = false;
+                let queries = members
+                    .iter()
+                    .map(|member| {
+                        let (query, fixed) = self.lower_selection(key, el, member)?;
+                        frozen |= fixed;
+                        Ok(query)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok((balanced_union(queries), frozen));
+            }
+            Sel::Kind(_) | Sel::Along { .. } | Sel::Largest | Sel::Extreme { .. } => {
+                return Ok((picks(self.local_selection(key, el, sel)?), true));
+            }
+            Sel::Concave | Sel::Convex => {
+                let kind = if matches!(sel, Sel::Concave) { "concave" } else { "convex" };
+                return Err(Error::Invalid(format!("`{kind}` cannot select faces: it tests how two faces meet at an edge")));
+            }
+            Sel::Facing { .. } => return Err(Error::Invalid(
+                "`facing` cannot select edges: it tests face normals; use `along` for edge directions or {\"edges_of\": {\"facing\": ...}}"
+                    .into(),
+            )),
+            _ => return Err(Error::Invalid("selection does not apply to this element type".into())),
+        };
+        Ok((query, false))
+    }
+
+    fn local_selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<Vec<TopoId>> {
+        if let Sel::Kind(kind) = sel {
+            let face_kind = matches!(kind, SelectionKind::Plane | SelectionKind::Cylinder | SelectionKind::Cone | SelectionKind::Sphere);
+            if *kind != SelectionKind::Other && (el == Element::Faces) != face_kind {
+                let name = format!("{kind:?}").to_lowercase();
+                let element = if el == Element::Faces { "faces" } else { "edges" };
+                return Err(Error::Invalid(format!("kind {name} cannot select {element}")));
+            }
+        }
+        let topology = self.read_topology(key, false)?;
+        Ok(match (el, sel) {
+            (Element::Faces, Sel::Kind(kind)) => {
+                topology.faces.iter().filter(|face| face_matches(*kind, face.kind)).map(|face| face.id).collect()
+            }
+            (Element::Edges, Sel::Kind(kind)) => {
+                topology.edges.iter().filter(|edge| edge_matches(*kind, edge.kind)).map(|edge| edge.id).collect()
+            }
+            (Element::Edges, Sel::Along { dir, tol_deg }) => {
+                let dir = unit(*dir)?.get();
+                let cos = tol_deg.to_radians().cos();
+                topology
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.kind == EdgeKind::Line)
+                    .filter_map(|edge| {
+                        let v = Vec3 { x: edge.b[0] - edge.a[0], y: edge.b[1] - edge.a[1], z: edge.b[2] - edge.a[2] }.unit()?;
+                        (dir.dot(v.get()).abs() >= cos).then_some(edge.id)
+                    })
+                    .collect()
+            }
+            (Element::Edges, Sel::Largest) => {
+                let unmeasured: Vec<String> = topology.edges.iter().filter(|e| e.length.is_none()).map(|e| e.id.to_string()).collect();
+                if !unmeasured.is_empty() {
+                    return Err(Error::Invalid(format!(
+                        "\"largest\" cannot rank the edges of this body: QymCAD reports no length for edges [{}]; select by ids from topology or another description",
+                        unmeasured.join(", ")
+                    )));
+                }
+                let lengths = topology.edges.iter().filter_map(|e| Some((e.id, e.length?)));
+                extremes(lengths, true)
+            }
+            (Element::Edges, Sel::Extreme { axis, max }) => {
+                let index = match axis {
+                    Axis::X => 0,
+                    Axis::Y => 1,
+                    Axis::Z => 2,
+                };
+                extremes(topology.edges.iter().map(|e| (e.id, e.mid[index])), *max)
+            }
+            _ => return Err(Error::Invalid("selection does not apply to this element type".into())),
+        })
+    }
+
+    pub fn corner_omission_note(&self, body: Id, sel: &Sel) -> Result<Option<String>> {
+        self.corner_note(body.into(), sel)
+    }
+
+    pub fn corner_note(&self, body: BodyId, sel: &Sel) -> Result<Option<String>> {
+        let key = self.body_key(body)?;
+        let read = self.native.read();
+        let native = read.derived().body(key).expect("resolved body");
+        let count = native.lines.iter().filter(|line| matches!(line.junction, qymcad_kernel_port::Junction::Sharp { lean: None })).count();
+        Ok((count > 0 && sel.corner_filters() != (false, false) && !requires_both_signs(sel))
+            .then(|| format!("{count} edges have an uncertain corner direction")))
+    }
+
+    pub fn empty_corner_hint(&self, body: BodyId, sel: &Sel) -> Option<String> {
+        let (concave, convex) = sel.corner_filters();
+        if !concave && !convex {
+            return None;
+        }
+        let key = self.body_key(body).ok()?;
+        let read = self.native.read();
+        let lines = &read.derived().body(key)?.lines;
+        let count = |lean| lines.iter().filter(|line| line.junction == qymcad_kernel_port::Junction::Sharp { lean: Some(lean) }).count();
+        let (inward, outward) = (count(Lean::Concave), count(Lean::Convex));
+        let single = |count, side, opposite, other| {
+            let other_word = edge_word(opposite);
+            if count == 0 {
+                format!("0 {side} edges; this body has {opposite} {other} {other_word}")
+            } else {
+                format!(
+                    "this body has {count} {side} {}, but none survives the rest of the selection; it has {opposite} {other} {other_word}",
+                    edge_word(count)
+                )
+            }
+        };
+        let mut hint = match (concave, convex) {
+            (true, false) => single(inward, "concave (inward)", outward, "convex"),
+            (false, true) => single(outward, "convex (outward)", inward, "concave"),
+            _ => {
+                let contradiction = if requires_both_signs(sel) { " (no edge is both)" } else { "" };
+                format!("0 selected concave (inward) or convex (outward) edges{contradiction}; this body has {inward} concave and {outward} convex edges")
+            }
+        };
+        let doc = read.doc();
+        let mut makers = std::collections::BTreeSet::new();
+        for face in read.derived().body(key)?.built.faces() {
+            if let Some(name) = read.derived().names().face_name(face.name) {
+                makers.insert(name.node.bits());
+            }
+        }
+        let matching = doc
+            .timeline()
+            .in_order()
+            .filter(|node| {
+                matches!(node.kind, qymcad_doc::FeatureKind::Prism(_) | qymcad_doc::FeatureKind::Revolve(_))
+                    && makers.contains(&node.id.raw())
+            })
+            .take(2)
+            .count();
+        if matching > 1 {
+            hint.push_str("; for a junction between named features use {\"between\": [{\"of_feature\": \"X\", \"role\": \"wall\"}, {\"of_feature\": \"Y\", \"role\": \"cap_end\"}]}");
+        }
+        Some(hint)
+    }
+}
+
+fn extremes(rows: impl Iterator<Item = (TopoId, f64)> + Clone, max: bool) -> Vec<TopoId> {
+    let best = rows.clone().map(|(_, v)| v).reduce(if max { f64::max } else { f64::min });
+    rows.filter_map(|(id, v)| best.filter(|best| (v - best).abs() <= 1e-6).map(|_| id)).collect()
+}
+
+fn balanced_union(mut queries: Vec<Q>) -> Q {
+    match queries.len() {
+        0 => Q::Picks(Vec::new()),
+        1 => queries.pop().expect("single query"),
+        n => {
+            let second = queries.split_off(n / 2);
+            Q::Union { first: Box::new(balanced_union(queries)), second: Box::new(balanced_union(second)) }
+        }
+    }
+}
+
+fn selection_parts(sel: &Sel) -> usize {
+    match sel {
+        Sel::Union(v) if v.iter().all(Sel::is_ids) => 1,
+        Sel::Union(v) => 1 + v.iter().map(selection_parts).sum::<usize>(),
+        Sel::EdgesOf(a) | Sel::TangentChain { seed: a, .. } => 1 + selection_parts(a),
+        Sel::Between(a, b) | Sel::Minus(a, b) | Sel::And(a, b) => 1 + selection_parts(a) + selection_parts(b),
+        _ => 1,
+    }
+}
+
+fn edge_word(count: usize) -> &'static str {
+    if count == 1 {
+        "edge"
+    } else {
+        "edges"
+    }
+}
+
+fn requires_both_signs(sel: &Sel) -> bool {
+    fn required(sel: &Sel) -> (bool, bool) {
+        match sel {
+            Sel::Concave => (true, false),
+            Sel::Convex => (false, true),
+            Sel::And(first, second) => {
+                let (a, b) = required(first);
+                let (c, d) = required(second);
+                (a || c, b || d)
+            }
+            _ => (false, false),
+        }
+    }
+    required(sel) == (true, true)
+}

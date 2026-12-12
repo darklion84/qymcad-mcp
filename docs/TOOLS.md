@@ -304,7 +304,7 @@ Delete a parameter. Refused while an expression still uses it (a formula kept un
 
 ## sketch_create
 
-Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or {"body": <body>, "face": <face id>}. A face sketch's origin is the world origin projected onto the face plane (in the owning component's local coordinates, then carried by its placement). Its x/y directions are positive coordinate axes of that component in right-handed order: +Z: +X/+Y, -Z: +Y/+X, +X: +Y/+Z, -X: +Z/+Y, +Y: +Z/+X, -Y: +X/+Z. For tilted faces x = normalize(+Z cross normal), y = normal cross x. Read sketch_info.world_frame for the resolved world axes. The sketch belongs to the Part owning its datum or face (base planes: the active Part). While a Part is active, a datum of another Part is refused: part_select that Part or make a datum in the active one. Returns its id and owner_part when the document has several Parts or a placement.
+Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or {"body": <body>, "face": <face id>}. A face sketch's origin is the world origin projected onto the face plane (in the owning component's local coordinates, then carried by its placement). Its x/y directions, as the face is seen from outside and held from creation: +Z: +X/+Y, -Z: +X/-Y, +X: +Y/+Z, -X: -Y/+Z, +Y: -X/+Z, -Y: +X/+Z. For tilted faces x = normalize(+Z cross normal), y = normal cross x (within about 2.6 degrees of +-Z, x is +X projected onto the face). Read sketch_info.world_frame for the resolved world axes. The sketch belongs to the Part owning its datum or face (base planes: the active Part). While a Part is active, a datum of another Part is refused: part_select that Part or make a datum in the active one. Returns its id (the sketch's timeline node id, as feature_delete, doc_info and batch report it) and owner_part when the document has several Parts or a placement.
 
 ```json
 {
@@ -316,6 +316,45 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
         "YZ"
       ],
       "type": "string"
+    },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ObjRef": {
       "description": "An object id or the name it was given.",
@@ -344,13 +383,12 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
         {
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name."
             },
             "face": {
-              "description": "Planar face id from the body's current topology.",
-              "minimum": 0,
-              "type": "integer"
+              "$ref": "#/$defs/TopoId",
+              "description": "Planar face id from the body's current topology."
             }
           },
           "required": [
@@ -361,6 +399,10 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
         }
       ],
       "description": "A plane: `\"XY\"` (normal +Z), `\"XZ\"` (−Y), `\"YZ\"` (+X); `{\"plane\": <datum>}`; or `{\"body\": <body>, \"face\": <face id>}`\nfor a planar face (ids from `topology`)."
+    },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -386,7 +428,7 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
 
 ## sketch_add
 
-Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/polygon/slot free for sketch_constrain). Ellipse/rectangle turn formulas must stay strictly between 0 and 180 degrees (literal 0/180 allowed); ellipse-arc eccentric endpoint angles must stay strictly between 0 and 180. Polygon sides accept integral formulas in 3..=64. Points that coincide with existing ones are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.
+Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused). Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.
 
 ```json
 {
@@ -1246,7 +1288,7 @@ Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, 
 
 ## sketch_constrain
 
-Add a geometric constraint or a driving dimension between existing points/entities of a sketch (ids from sketch_info, or "origin", "x_axis", "y_axis"). Origin/frame/axis points are materialized only when geometry or constraints need them, usually after the first sketch_add; named aliases materialize their reference points. Use it to dimension geometry added with `dimensioned: false`, or to relate entities (tangent, equal, symmetric, ...). Refused, with nothing changed, when it would over-constrain the sketch (the message names the constraints it duplicates or contradicts; remove one with sketch_remove, or add a dimension as `reference: true`) or cannot be solved. A geometric constraint that already holds and is implied returns index null. Returns the constraint index, dof and the sketch; features built from the sketch are rebuilt.
+Add a geometric constraint or a driving dimension between existing points/entities of a sketch (ids from sketch_info, or "origin", "x_axis", "y_axis"). Origin/frame/axis points exist from sketch creation. Use it to dimension geometry added with `dimensioned: false`, or to relate entities (tangent, equal, symmetric, ...). Refused, with nothing changed, when it would over-constrain the sketch (the message says whether it repeats or contradicts what the sketch holds; remove one with sketch_remove, or add a dimension as `reference: true`) or cannot be solved. A geometric constraint that already holds and is implied returns index null. Returns the constraint index, dof and the sketch; features built from the sketch are rebuilt.
 
 ```json
 {
@@ -1730,14 +1772,14 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -1763,14 +1805,14 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -1804,7 +1846,7 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
 
 ## sketch_info
 
-A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, resolved font path/index and family, fixed height/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state and geometry when projected; cross_part:true on associated projections from another part (source-local coordinates, placement ignored as in QymCAD)); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis, angle_reference). Origin/frame/axis points appear only when geometry or constraints need them, usually after the first sketch_add; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are tessellation-based and can be below analytic; errors can reach up to ~2% on very small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound. Use analytic dimensions for exact areas.
+A sketch's plane (named datums show name and plane id) and world_frame (origin mm, x_axis, y_axis, normal; null for an unresolved host; coordinates/directions use 4 decimal places for presentation); dof [free, redundant] ([0, 0] = fully defined); contours (id, parent contour, area mm²); texts (id, text, font path/index and family (null when not recorded), fixed height (null when unreadable)/at/angle, construction, baked contour count); entities (id, type line/arc/circle/ellipse/ellipse_arc/spline, point ids (ordered spline nodes), spline nodes/closed, r for circles and arcs, ccw for arcs, construction, driven, projection id/body/source/state when projected; cross_part:true on associated projections from another part (source-local coordinates, placement ignored as in QymCAD)); isolated_points (id, x, y, dimensioned: whether native dimensions fix the coordinates; omitted when empty); points (id, x, y; special points have a role: origin, frame, x_axis, y_axis). Origin/frame/axis points exist from sketch creation; constraints (index, kind, point ids, value, expr, reference). Ids and indices are what sketch_constrain and sketch_remove take. Radii and constraint values retain full precision for reuse as inputs. Contour areas are exact for lines, arcs, circles and ellipses; splines use a fine polyline. The 0.1.1 tessellation-based areas (up to ~2% low on small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound) no longer apply.
 
 ```json
 {
@@ -2743,6 +2785,45 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
       ],
       "type": "string"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ImportFormatArg": {
       "enum": [
         "dxf",
@@ -2785,13 +2866,12 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
         {
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name."
             },
             "face": {
-              "description": "Planar face id from the body's current topology.",
-              "minimum": 0,
-              "type": "integer"
+              "$ref": "#/$defs/TopoId",
+              "description": "Planar face id from the body's current topology."
             }
           },
           "required": [
@@ -2802,6 +2882,10 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
         }
       ],
       "description": "A plane: `\"XY\"` (normal +Z), `\"XZ\"` (−Y), `\"YZ\"` (+X); `{\"plane\": <datum>}`; or `{\"body\": <body>, \"face\": <face id>}`\nfor a planar face (ids from `topology`)."
+    },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -2983,6 +3067,45 @@ Create a datum plane offset from a base or datum plane, with optional native Til
       ],
       "type": "string"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -3017,13 +3140,12 @@ Create a datum plane offset from a base or datum plane, with optional native Til
         {
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name."
             },
             "face": {
-              "description": "Planar face id from the body's current topology.",
-              "minimum": 0,
-              "type": "integer"
+              "$ref": "#/$defs/TopoId",
+              "description": "Planar face id from the body's current topology."
             }
           },
           "required": [
@@ -3034,6 +3156,10 @@ Create a datum plane offset from a base or datum plane, with optional native Til
         }
       ],
       "description": "A plane: `\"XY\"` (normal +Z), `\"XZ\"` (−Y), `\"YZ\"` (+X); `{\"plane\": <datum>}`; or `{\"body\": <body>, \"face\": <face id>}`\nfor a planar face (ids from `topology`)."
+    },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -3079,11 +3205,50 @@ Create a datum plane offset from a base or datum plane, with optional native Til
 
 ## extrude
 
-Extrude sketch contours: add material (the first add creates the part's body), cut, intersect, or a new body. Atomic. Also returns the result bodies (volume, bbox). One-sided cuts extend the entry end 0.001 mm behind the sketch plane to break coplanarity. On an internal datum plane this removes an extra 0.001 mm of material; a cut entering from a stock face keeps its nominal pocket depth. For an exact pocket floor, sketch on the top face or a plane at the top and cut in reverse; the 0.001 mm entry clearance then lies outside the material. Optional down gives native Two sides with independent positive lengths: normal spans [-down, height], reverse [-height, down]. Both lengths stay parametric; down must remain finite and greater than 1e-9, including later edits, and cannot be combined with symmetric or through. Recreate the feature to return to one side. Two-sided cuts use their exact ends without one-sided entry clearance. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Cuts ending at the far stock boundary also receive clearance to become through cuts; through=true goes to the end of the stock on the chosen side; with direction symmetric it spans both sides of the sketch plane. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Extrude sketch contours: add material (the first add creates the part's body), cut, intersect, or a new body. Atomic. Also returns the result bodies (volume, bbox). One-sided cuts extend the entry end 0.001 mm behind the sketch plane to break coplanarity. On an internal datum plane this removes an extra 0.001 mm of material; a cut entering from a stock face keeps its nominal pocket depth. For an exact pocket floor, sketch on the top face or a plane at the top and cut in reverse; the 0.001 mm entry clearance then lies outside the material. Optional down gives native Two sides with independent lengths: normal spans [-down, height], reverse [-height, down]. Both lengths stay parametric; down must be finite and greater than 1e-9 when created and cannot be combined with symmetric or through. QymCAD 0.2 keeps both lengths signed on later edits, as the app does: a negative height goes to the other side, a negative down lifts the body off the sketch plane. Recreate the feature to return to one side. Two-sided cuts use their exact ends without one-sided entry clearance. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Cuts ending at the far stock boundary also receive clearance to become through cuts; through=true goes to the end of the stock on the chosen side; with direction symmetric it spans both sides of the sketch plane. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Direction": {
       "description": "Which way from the sketch plane, relative to its normal (XY: +Z, XZ: −Y, YZ: +X, a face: outward).",
       "oneOf": [
@@ -3160,7 +3325,7 @@ Extrude sketch contours: add material (the first add creates the part's body), c
           "type": "null"
         }
       ],
-      "description": "Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through; later parameter/dimension edits must keep it positive. Omit for one side."
+      "description": "Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Checked only here: QymCAD 0.2 keeps it signed on later parameter/dimension edits, as the app does (a negative value lifts the body off the sketch plane). Omit for one side."
     },
     "height": {
       "anyOf": [
@@ -3218,7 +3383,7 @@ Extrude sketch contours: add material (the first add creates the part's body), c
     "target": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -3429,14 +3594,14 @@ Sweep closed profile contours of a sketch along a path: a contour of another ske
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -3730,11 +3895,50 @@ Loft a solid (or, with surface and op new_body, a sheet) through closed section 
 
 ## fillet
 
-Round edges of a body. `edges` is a selection: ids from topology, or a description such as {"edges_of": {"facing": "+z"}} (top outline), {"along": "z"} (vertical edges), or {"concave": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {"between": [{"of_feature": "X", "role": "wall"}, {"of_feature": "Y", "role": "cap_end"}]}. Concave/convex exclude seams and G1 tangent junctions; uncertain shallow signs or disagreement among five arc-length samples are omitted. Analytic cone rims at slopes >=3 degrees are tested; 0.9 degrees may be omitted (native smoothness threshold about 1.5 degrees). Fallback facet normals can require about 20–30 degrees. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. The edges are stored by their persistent names. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Round edges of a body. `edges` is a selection: ids from topology, or a description such as {"edges_of": {"facing": "+z"}} (top outline), {"along": "z"} (vertical edges), or {"concave": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {"between": [{"of_feature": "X", "role": "wall"}, {"of_feature": "Y", "role": "cap_end"}]}. Concave/convex exclude seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle); edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted. The 0.1.1 thresholds (cone rims tested from 3 degrees, 0.9 degrees omitted, 20–30 degrees for fallback facet normals) no longer apply. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. A description is stored as a native query that follows the model; ids and selections containing kind, along or edge extreme/largest are stored as persistent edge names (picks); the result reports selection_storage. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -3755,7 +3959,7 @@ Round edges of a body. `edges` is a selection: ids from topology, or a descripti
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -3767,14 +3971,14 @@ Round edges of a body. `edges` is a selection: ids from topology, or a descripti
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -3897,14 +4101,14 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -3947,14 +4151,14 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -4092,14 +4296,14 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -4262,14 +4466,14 @@ Hollow a solid with walls of `thickness`, removing `open_faces` (a sheet is refu
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4363,14 +4567,14 @@ Move one planar face along its outward normal by `dist` (negative = into the bod
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4460,14 +4664,14 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4512,14 +4716,14 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -4586,14 +4790,14 @@ Grow a plate of `thickness` on one face (planar or curved) outward along its nor
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4676,14 +4880,14 @@ Remove a non-empty set of faces and heal the body using native RemoveFace. Selec
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4755,14 +4959,14 @@ Copy faces of a body into a NEW SHEET body (an open surface, sheet:true, volume 
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4852,14 +5056,14 @@ Move faces of a body (solid or sheet) along their normals into a NEW SHEET body,
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -4933,14 +5137,14 @@ Replace faces of a solid with a sheet that closes them, as the app's Replace fac
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -5170,14 +5374,14 @@ Span a surface over boundary edges into a NEW one-face SHEET, as the app's Patch
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -5441,6 +5645,45 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
       ],
       "type": "string"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ObjRef": {
       "description": "An object id or the name it was given.",
       "type": [
@@ -5468,13 +5711,12 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
         {
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name."
             },
             "face": {
-              "description": "Planar face id from the body's current topology.",
-              "minimum": 0,
-              "type": "integer"
+              "$ref": "#/$defs/TopoId",
+              "description": "Planar face id from the body's current topology."
             }
           },
           "required": [
@@ -5485,6 +5727,10 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
         }
       ],
       "description": "A plane: `\"XY\"` (normal +Z), `\"XZ\"` (−Y), `\"YZ\"` (+X); `{\"plane\": <datum>}`; or `{\"body\": <body>, \"face\": <face id>}`\nfor a planar face (ids from `topology`)."
+    },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -5545,6 +5791,10 @@ Create a datum point, as the app's Datum point command does: by coordinates `at`
         "string"
       ]
     },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
     "VertexArgs": {
       "additionalProperties": false,
       "properties": {
@@ -5560,9 +5810,8 @@ Create a datum point, as the app's Datum point command does: by coordinates `at`
           "description": "Body id or name; default: the current body of the active Part. Must be a current body of the active Part."
         },
         "edge": {
-          "description": "Persistent edge id from `topology` of the body's current version.",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/TopoId",
+          "description": "Persistent edge id from `topology` of the body's current version."
         },
         "end": {
           "$ref": "#/$defs/VertexEndArg",
@@ -5642,9 +5891,8 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
           "description": "Body id or name; default: the current body of the active Part."
         },
         "edge": {
-          "description": "Persistent edge id from `topology` of the body's current version.",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/TopoId",
+          "description": "Persistent edge id from `topology` of the body's current version."
         }
       },
       "required": [
@@ -5667,9 +5915,8 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
           "description": "Body id or name; default: the current body of the active Part."
         },
         "face": {
-          "description": "Persistent face id from `topology` of the body's current version.",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/TopoId",
+          "description": "Persistent face id from `topology` of the body's current version."
         }
       },
       "required": [
@@ -5683,6 +5930,10 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
         "integer",
         "string"
       ]
+    },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -5807,6 +6058,10 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
       },
       "type": "object"
     },
+    "TopoId": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
     "VertexArgs": {
       "additionalProperties": false,
       "properties": {
@@ -5822,9 +6077,8 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
           "description": "Body id or name; default: the current body of the active Part. Must be a current body of the active Part."
         },
         "edge": {
-          "description": "Persistent edge id from `topology` of the body's current version.",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/TopoId",
+          "description": "Persistent edge id from `topology` of the body's current version."
         },
         "end": {
           "$ref": "#/$defs/VertexEndArg",
@@ -6185,14 +6439,14 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
       "anyOf": [
         {
           "items": {
-            "minimum": 0,
-            "type": "integer"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
           },
           "type": "array"
         },
         {
-          "minimum": 0,
-          "type": "integer"
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
         },
         {
           "enum": [
@@ -6441,14 +6695,14 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [
@@ -6578,14 +6832,14 @@ Split faces, as the app's Split faces command: cut the faces of a body along a p
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [
@@ -6858,11 +7112,50 @@ Recognise an imported mesh body as a closed B-rep solid. Exact mode uses the app
 
 ## export
 
-Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body. STEP/3MF/GLB carry native body colours (manual or palette) and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false (includes hidden current bodies); true filters omitted bodies and refuses explicitly listed hidden bodies. Returns colors, triangle count, warnings, skipped_hidden and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
+Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them in skipped_hidden. An explicit bodies list must equal the shown set. STEP leaves out bodies without an exact shape and lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ExportFormat": {
       "description": "An export file format.",
       "oneOf": [
@@ -6891,13 +7184,6 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
           "description": "Wavefront OBJ, millimetres (`.obj`).",
           "type": "string"
         }
-      ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
       ]
     },
     "Quality": {
@@ -6929,9 +7215,9 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
   "additionalProperties": false,
   "properties": {
     "bodies": {
-      "description": "Bodies to write (ids, native piece names or feature names). Default: every current result body. After split, bodies:[piece] exports only that piece, in one file.",
+      "description": "Bodies to write (ids, `{\"node\",\"slot\"}`, native piece names or feature names). Default: every shown current result body. QymCAD 0.2 writes the shown set only: a list that differs from it is refused.",
       "items": {
-        "$ref": "#/$defs/ObjRef"
+        "$ref": "#/$defs/BodyArg"
       },
       "type": [
         "array",
@@ -6953,7 +7239,7 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
     },
     "visible_only": {
       "default": false,
-      "description": "Only visible current bodies (default false, includes hidden bodies). Omitted bodies selects all visible results and reports skipped_hidden; an explicitly listed hidden body is refused.",
+      "description": "Skip hidden current bodies and list them in skipped_hidden. Default false: QymCAD 0.2 cannot write hidden bodies, so export is refused while any current body is hidden.",
       "type": "boolean"
     }
   },
@@ -7611,14 +7897,14 @@ Create a native Rigid or Slider between exactly one current planar face on each 
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [
@@ -7644,14 +7930,14 @@ Create a native Rigid or Slider between exactly one current planar face on each 
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [
@@ -8268,11 +8554,50 @@ Inspect the root tree, active component, native Parts/placements/grounding/owned
 
 ## topology
 
-List a body's native localised body_name and its part-local faces and edges with persistent ids (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (areas can be below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound; use analytic dimensions for exact areas), axis+radius for cylinders/cones) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.
+List a body's native localised body_name and its part-local faces and edges with persistent ids as decimal strings (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (with QymCAD 0.1.1 areas were observed below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, not a guaranteed bound and not re-measured on 0.2; use analytic dimensions for exact areas), axis for cylinders/cones, radius for cylinders, centre and radius for spheres) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EdgeKind": {
       "description": "The geometric kind of an edge.",
       "oneOf": [
@@ -8305,13 +8630,6 @@ List a body's native localised body_name and its part-local faces and edges with
         "other"
       ],
       "type": "string"
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
     }
   },
   "additionalProperties": false,
@@ -8348,7 +8666,7 @@ List a body's native localised body_name and its part-local faces and edges with
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -8432,16 +8750,48 @@ List a body's native localised body_name and its part-local faces and edges with
 
 ## select
 
-Preview what a part-local face or edge selection resolves to on a body right now (the same rows as `topology`; coordinate_frame: part_local). Use it to check a selection before fillet/chamfer/hole/shell/push_face. For inward corners, including a boss/plate curved junction, pass edges: {"concave": true}; combine with {"and": [{"concave": true}, {"along": "y"}]}. Selection grammar (faces or edges). Explicit ids from `topology`: [id, ...] or a single id (valid only for the body they were read from, after the latest feature). Or a description, re-evaluated by QymCAD: {"facing": "+z"} faces whose outward normal points that way ("+x" ... "-z" or [x,y,z]; optional "tol_deg", default 5); {"along": "z"} edges running along a direction (either sense); {"concave": true} / {"convex": true} inward/outward corners between two distinct faces, including curved junctions (e.g. boss/plate and hole rims); seams and G1 tangent junctions are excluded; uncertain shallow signs or disagreement among five arc-length samples are omitted. Analytic cone rims at slopes >=3 degrees are tested; 0.9 degrees may be omitted (native smoothness threshold about 1.5 degrees), and fallback facet normals can require about 20–30 degrees. Bare corner filters and positive `and` selections count only uncertain edges matching the other conditions; an `and` requiring both concave and convex matches no edge and reports no omission. Other compositions report the uncertain body total: corner filters treat those edges as neither concave nor convex, without claiming omission or result membership. {"extreme": "+z"} the topmost faces/edges ("-x" = leftmost ...); "largest" the largest face / longest edge; {"of_feature": <feature id or name>, "role": "cap_end"} faces made by a feature (roles: cap_start, cap_end = far cap of an extrude, wall, revolved, hole, blend, shell_wall); {"edges_of": <face selection>} the edges bounding faces; {"tangent_chain": <edge selection>} edges continuing them smoothly; {"between": [<faces>, <faces>]} edges where the two face sets meet; {"union": [...]}, {"minus": [a, b]}, {"and": [a, b, ...]} intersection of at least two selections. {"kind": "line"|"circle"|"arc"|"curve"|"other"} edges; curve combines arc/other and excludes full circles. {"kind": "plane"|"cylinder"|"cone"|"sphere"|"other"} faces. Kinds use topology's classification. In hole/shell/push_face/draft, any selection containing a kind freezes its whole resolved face set as persistent picks at creation; it does not rediscover faces after edits. Selections without kinds stay dynamic. Example, the top outline of a block: {"edges_of": {"facing": "+z"}}.
+Preview what a part-local face or edge selection resolves to on a body right now (the same rows as `topology`; coordinate_frame: part_local). Use it to check a selection before fillet/chamfer/hole/shell/push_face. For inward corners, including a boss/plate curved junction, pass edges: {"concave": true}; combine with {"and": [{"concave": true}, {"along": "y"}]}. Selection grammar (faces or edges). Explicit ids from `topology` (decimal strings): [id, ...] or a single id (valid only for the body they were read from, after the latest feature). Or a description, re-evaluated by QymCAD: {"facing": "+z"} faces whose outward normal points that way ("+x" ... "-z" or [x,y,z]; optional "tol_deg", default 5); {"along": "z"} edges running along a direction (either sense); {"concave": true} / {"convex": true} inward/outward corners between two distinct faces, including curved junctions (e.g. boss/plate and hole rims); seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle) are excluded; edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted; the 0.1.1 thresholds (3 degrees, 0.9 degrees, 20–30 degrees) no longer apply. Corner filters report the body total of such uncertain edges, treating them as neither concave nor convex, without claiming omission or result membership; an `and` requiring both concave and convex matches no edge and reports no omission. {"extreme": "+z"} the topmost faces/edges ("-x" = leftmost ...); "largest" the largest face / longest edge; {"of_feature": <feature id or name>, "role": "cap_end"} faces made by a feature (roles: cap_start, cap_end = far cap of an extrude, wall, revolved, hole, blend, shell_wall); {"edges_of": <face selection>} the edges bounding faces; {"tangent_chain": <edge selection>} edges continuing them smoothly; {"between": [<faces>, <faces>]} edges where the two face sets meet; {"union": [...]}, {"minus": [a, b]}, {"and": [a, b, ...]} intersection of at least two selections. {"kind": "line"|"circle"|"arc"|"curve"|"other"} edges; curve combines arc/other and excludes full circles. {"kind": "plane"|"cylinder"|"cone"|"sphere"|"other"} faces. Kinds use topology's classification. Any selection containing a kind, along, or an edge extreme/largest freezes its whole resolved set as persistent picks at creation; it does not rediscover elements after edits. Other descriptions stay dynamic native queries. Example, the top outline of a block: {"edges_of": {"facing": "+z"}}.
 
 ```json
 {
   "$defs": {
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
+    "BodyArg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyId"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
+    "BodyId": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "description": "Producing feature node.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slot": {
+              "description": "Output slot of the producing node.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
       ]
     }
   },
@@ -8450,7 +8800,7 @@ Preview what a part-local face or edge selection resolves to on a body right now
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -8464,14 +8814,14 @@ Preview what a part-local face or edge selection resolves to on a body right now
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -8497,14 +8847,14 @@ Preview what a part-local face or edge selection resolves to on a body right now
           "anyOf": [
             {
               "items": {
-                "minimum": 0,
-                "type": "integer"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
               },
               "type": "array"
             },
             {
-              "minimum": 0,
-              "type": "integer"
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
             },
             {
               "enum": [
@@ -8583,14 +8933,14 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [
@@ -8633,14 +8983,14 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
               "anyOf": [
                 {
                   "items": {
-                    "minimum": 0,
-                    "type": "integer"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
                   },
                   "type": "array"
                 },
                 {
-                  "minimum": 0,
-                  "type": "integer"
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
                 },
                 {
                   "enum": [

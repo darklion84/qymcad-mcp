@@ -1268,3 +1268,29 @@ fn opening_and_saving_legacy_file_reports_upgrade_over_stdio() {
     assert_eq!(std::fs::read(path.with_extension("qcad.pre-0.2.bak")).unwrap(), original);
     assert!(c.ok("doc_open", json!({"path":path}))["rebuild"].get("notes").is_none());
 }
+
+#[test]
+fn stage2_decimal_topology_ids_round_trip_over_stdio() {
+    let mut c = Client::start();
+    build_box(&mut c);
+    let topology = c.ok("topology", json!({"adjacency":true}));
+    let edges = topology["edges"].as_array().unwrap();
+    let edge = edges.iter().find(|row| row["a"][2] != row["b"][2]).unwrap();
+    let id = edge["id"].as_str().unwrap();
+    let numeric: u64 = id.parse().unwrap();
+    assert!(edges.iter().any(|row| row["id"].as_str().unwrap().parse::<u64>().unwrap() > 1 << 53));
+    assert!(edge["faces"].as_array().unwrap().iter().all(Value::is_string));
+    let before = c.ok("doc_info", json!({}));
+    let (failed, error) = c.tool("fillet", json!({"edges":[numeric],"radius":1}));
+    assert!(failed && error.as_str().unwrap().contains("lose precision"), "{error}");
+    assert_eq!(c.ok("doc_info", json!({})), before);
+    let picked = c.ok("select", json!({"edges":id}));
+    assert_eq!(picked["selection_storage"], "picks");
+    assert_eq!(picked["edges"][0]["id"], id);
+    let blend = c.ok("fillet", json!({"edges":[id],"radius":1}));
+    assert_eq!(blend["selection_storage"], "picks");
+    let volume = 1000.0 - (1.0 - std::f64::consts::PI / 4.0) * 5.0;
+    assert!((blend["rebuild"]["bodies"][0]["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6);
+    c.ok("undo", json!({}));
+    assert_eq!(c.ok("topology", json!({"adjacency":true})), topology);
+}

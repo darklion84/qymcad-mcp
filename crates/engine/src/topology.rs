@@ -4,13 +4,71 @@
 //! Ids are only valid after a rebuild and belong to one body: a feature creates a new body (F-009), so re-read
 //! the topology of the current body after every feature.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
-use crate::Id;
+use crate::{BodyId, Id};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+
+/// A persistent face, edge or vertex name. Decimal strings preserve all 64 bits in JSON clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TopoId(pub u64);
+
+impl From<qymcad_doc::NameId> for TopoId {
+    fn from(name: qymcad_doc::NameId) -> Self {
+        Self(name.bits())
+    }
+}
+
+impl std::fmt::Display for TopoId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for TopoId {
+    type Err = ();
+
+    /// Only the canonical decimal form `topology` writes: no sign, spaces or leading zeros, at most `u64::MAX`.
+    fn from_str(text: &str) -> std::result::Result<Self, ()> {
+        let canonical = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+        canonical.then(|| text.parse().ok().map(Self)).flatten().ok_or(())
+    }
+}
+
+impl Serialize for TopoId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TopoId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let text = value.as_str().ok_or_else(|| {
+            serde::de::Error::custom("topology ids must be decimal strings: JSON numbers can lose precision for 64-bit ids")
+        })?;
+        text.parse().map_err(|_| serde::de::Error::custom(format!("expected a decimal u64 topology id, got {text:?}")))
+    }
+}
+
+impl JsonSchema for TopoId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TopoId".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"})
+    }
+}
+
+pub(crate) fn picked(id: TopoId) -> qymcad_doc::Picked {
+    qymcad_doc::Picked { name: qymcad_doc::NameId::from_bits(id.0), seen: None }
+}
+
+pub(crate) fn one_pick(id: TopoId) -> qymcad_doc::TopoRef {
+    qymcad_doc::TopoRef::one(picked(id))
+}
 
 /// The geometric kind of a face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,7 +112,7 @@ pub enum SelectionKind {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct FaceInfo {
     /// Persistent face id (valid for this body, after the latest rebuild).
-    pub id: u32,
+    pub id: TopoId,
     /// More than one native face shares this persistent name; it cannot be selected unambiguously.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ambiguous_id: bool,
@@ -79,13 +137,13 @@ pub struct FaceInfo {
     pub center: Option<[f64; 3]>,
     /// Ids of the edges bounding the face (with `adjacency`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub edges: Option<Vec<u32>>,
+    pub edges: Option<Vec<TopoId>>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct EdgeInfo {
     /// Persistent edge id (valid for this body, after the latest rebuild).
-    pub id: u32,
+    pub id: TopoId,
     /// Line, full circle, arc or other (spline).
     pub kind: EdgeKind,
     /// Start and end points (equal for a full circle).
@@ -95,7 +153,8 @@ pub struct EdgeInfo {
     /// Midpoint along the edge.
     pub mid: [f64; 3],
     /// mm
-    pub length: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
     /// Circle/arc centre, axis (unit normal of its plane) and radius.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[f64; 3]>,
@@ -107,7 +166,7 @@ pub struct EdgeInfo {
     pub radius: Option<f64>,
     /// The two faces meeting at the edge (with `adjacency`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub faces: Option<[u32; 2]>,
+    pub faces: Option<[TopoId; 2]>,
     /// A seam: the closing line of a round face, with that face on both sides. Fillet/chamfer selections
     /// drop these edges with a result note; select/topology previews retain them. Bodies with ambiguous
     /// face names cannot prove seams through the pinned bridge and do not set this flag.
@@ -120,7 +179,7 @@ pub struct Topology {
     /// All positions, normals, axes and directional selection rules use the owning Part's local frame.
     pub coordinate_frame: &'static str,
     /// The body the ids belong to.
-    pub body: Id,
+    pub body: BodyId,
     /// Localised native body label, independent of the producing feature's name.
     pub body_name: String,
     /// Its faces.
@@ -172,7 +231,7 @@ pub enum Element {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sel {
     /// These ids (from `topology`).
-    Ids(Vec<u32>),
+    Ids(Vec<TopoId>),
     /// Faces or edges with the same geometric kind reported by `topology`; resolved to ids for previews.
     Kind(SelectionKind),
     /// Faces made by a feature (node id), optionally only one role (e.g. `CapEnd`: the top of an extrude).
@@ -223,33 +282,19 @@ impl Sel {
     }
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// For bare corners and positive intersections, count only uncertain edges satisfying all
-    /// other conditions; contradictory corner signs omit nothing. Other compositions report only
-    /// the uncertain body total, without implying causation or membership in the result.
-    pub fn corner_omission_note(&self, body: Id, sel: &Sel) -> Result<Option<String>> {
-        Err(Error::NotPorted("corner_omission_note"))
+    pub fn select(&mut self, body: Option<Id>, el: Element, sel: &Sel) -> Result<(Id, Vec<TopoId>)> {
+        let (body, ids, _) = self.select_body(body.map(BodyId::from), el, sel)?;
+        Ok((
+            match body {
+                BodyId::Node(id) | BodyId::Piece { node: id, .. } => id,
+            },
+            ids,
+        ))
     }
 
-    // PORT-STUB
-    /// Explain an empty corner selection, including the body's opposite corner count.
-    pub fn empty_corner_hint(&self, body: Id, sel: &Sel) -> Option<String> {
-        None
-    }
-
-    // PORT-STUB
-    /// Resolve a selection against `body` (default: the current body) now, as QymCAD will at the next rebuild.
-    /// Returns the body and the matching ids.
-    pub fn select(&mut self, body: Option<Id>, el: Element, sel: &Sel) -> Result<(Id, Vec<u32>)> {
-        Err(Error::NotPorted("select"))
-    }
-
-    // PORT-STUB
-    /// The faces and edges of `body` (default: the current body of the part). `adjacency` adds the edges of each
-    /// face and the two faces of each edge.
-    pub fn topology(&mut self, body: Option<Id>, adjacency: bool) -> Result<Topology> {
-        Err(Error::NotPorted("topology"))
+    pub fn topology(&mut self, body: Option<BodyId>, adjacency: bool) -> Result<Topology> {
+        let key = self.body_or_current(body)?;
+        self.read_topology(key, adjacency)
     }
 }

@@ -199,7 +199,6 @@ fn tilted_plane_evaluated_bounds_restore_exact_archive() {
     let path = crate::scratch::path("a2-plane-refusals.qcad");
     let before = archive(&mut r, &path);
     for (tool, args) in [
-        ("param_set", json!({"name":"turn_driver","value":361})),
         ("dimension_set", json!({"target":{"feature":"tilted","key":"turn"},"value":-361})),
         ("dimension_set", json!({"target":{"feature":"tilted","key":"tilt_x"},"value":361})),
         ("dimension_set", json!({"target":{"feature":"tilted","key":"tilt_y"},"value":361})),
@@ -208,6 +207,19 @@ fn tilted_plane_evaluated_bounds_restore_exact_archive() {
         assert!(r.call(tool, args.clone()).unwrap().is_err(), "accepted {tool} {args}");
         same_archive(&archive(&mut r, &path), &before);
     }
+    // QymCAD 0.2 takes a turn of 361 degrees from a parameter, as the app does; the stock does not read the plane,
+    // so its bounds stay, and one undo restores the document.
+    let info = call(&mut r, "doc_info", json!({}));
+    let set = call(&mut r, "param_set", json!({"name":"turn_driver","value":361}));
+    assert_eq!(set["rebuild"]["bodies"], info["bodies"]);
+    let after = call(&mut r, "doc_info", json!({}));
+    assert_eq!(after["params"], json!([{"name":"turn_driver","expr":"361","value":361.0}]));
+    assert_eq!(after["bodies"][0]["bbox"], json!([-20.0, -15.0, 0.0, 20.0, 15.0, 10.0]));
+    assert!((after["bodies"][0]["volume_mm3"].as_f64().unwrap() - 12000.0).abs() < 1e-6);
+    assert!(after["errors"].as_array().unwrap().is_empty(), "{after}");
+    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "param_set");
+    assert_eq!(call(&mut r, "doc_info", json!({})), info);
+    crate::stage_a1::same_archive_but_revision(&archive(&mut r, &path), &before);
     std::fs::remove_file(path).unwrap();
 }
 

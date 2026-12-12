@@ -1,18 +1,9 @@
-//! Export of result bodies to exchange files: STEP (exact B-rep) and meshes (STL, 3MF, GLB, OBJ).
-//!
-//! Mirrors QymCAD.app's File > Export (`crates/qymcad/src/gui/io_jobs.rs` `write_exact_to` / `write_mesh_to`):
-//! every body goes out with its world transform (`body_world_transform`); meshes are re-tessellated from the live
-//! B-rep at the chosen deflection. Native tree writers carry body (manual or palette) and imported face/triangle
-//! colours in STEP/3MF/GLB, using a flat node per selected body. STL/OBJ remain colourless. Meshes are welded and
-//! placed in world coordinates once; their nodes have identity placement. STEP places independent named Shape
-//! copies in world coordinates too: both STEP and 3MF ignore root-node placement. Hidden current bodies remain
-//! included unless `visible_only` is true.
-//! See FINDINGS F-020/F-133 and ADR 0045.
+//! Export native world-placed bodies through private staging.
 
 use crate::error::Error;
 use crate::error::Result;
 use crate::session::Session;
-use crate::Id;
+use crate::{BodyId, Id};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -90,7 +81,7 @@ pub struct ExportReport {
     /// Whether this format carries colours (STEP/3MF/GLB).
     pub colors: bool,
     /// Hidden current bodies omitted by the opt-in visibility filter.
-    pub skipped_hidden: Vec<Id>,
+    pub skipped_hidden: Vec<BodyId>,
     /// Mesh formats: the deflection used, mm.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deflection_mm: Option<f64>,
@@ -99,11 +90,44 @@ pub struct ExportReport {
     pub triangles: Option<usize>,
     /// Size of the written file.
     pub bytes: u64,
+    /// Shown bodies QymCAD did not write into this file, with the reason (STEP holds exact shapes only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOutBody>,
+}
+
+/// A shown body the export did not write.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LeftOutBody {
+    pub id: BodyId,
+    pub name: String,
+    pub reason: &'static str,
+}
+
+/// What the native writer does with one shown body (`qymcad-session/src/export.rs` `exact_items`, `mesh_items`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Exact,
+    /// Written from its display mesh.
+    Mesh(Option<&'static str>),
+    LeftOut(&'static str),
+}
+
+fn fate(mesh_format: bool, shape: ExportShape) -> Fate {
+    const STALE: &str = "its exact shape is not rebuilt yet; the file holds its display mesh";
+    match (mesh_format, shape) {
+        (_, ExportShape::Exact) => Fate::Exact,
+        (true, ExportShape::Mesh) => Fate::Mesh(None),
+        (true, ExportShape::Stale) => Fate::Mesh(Some(STALE)),
+        (false, ExportShape::Mesh) => Fate::LeftOut("a mesh body has no exact shape; STEP holds exact shapes only"),
+        (false, ExportShape::Stale) => {
+            Fate::LeftOut("its exact shape is not rebuilt yet; STEP holds exact shapes only (rebuild, or use a mesh format)")
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ExportedBody {
-    pub id: Id,
+    pub id: BodyId,
     pub name: String,
     /// Localised native body label, independent of the existing display name.
     pub body_name: String,
@@ -121,21 +145,173 @@ pub struct ExportedBody {
     /// Only on a sheet: what that means for the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
+    /// Only when the file holds this body's display mesh instead of a mesh of its exact shape: why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written_from_display_mesh: Option<&'static str>,
 }
 
-#[allow(unused_variables)]
+use crate::files::{file_error, ordinary_file, publish_staged, Scratch};
+use crate::session::words;
+use qymcad_io::FormatId;
+use qymcad_kernel_port::{Answer, Question};
+use qymcad_math::Length;
+use qymcad_phrase::{Said, Tone};
+use qymcad_rebuild::{export_set, ExportShape, ExportTarget};
+use qymcad_session::{ExportAsk, FileOutcome, FileRequest, MeshDeflection, MeshDetail, ShownNames};
+
 impl Session {
-    // PORT-STUB
-    /// Export with opt-in visibility filtering. Explicitly selected hidden bodies are refused before staging.
-    /// Precondition: the current thread must not hold the kernel gate (F-069/F-073).
     pub fn export_visible(
-        &self,
+        &mut self,
         format: ExportFormat,
         path: &Path,
         quality: Quality,
         bodies: Option<&[Id]>,
         visible_only: bool,
     ) -> Result<ExportReport> {
-        Err(Error::NotPorted("export_visible"))
+        let ids = bodies.map(|ids| ids.iter().copied().map(BodyId::from).collect::<Vec<_>>());
+        self.export_bodies(format, path, quality, ids.as_deref(), visible_only)
+    }
+
+    pub fn export_bodies(
+        &mut self,
+        format: ExportFormat,
+        path: &Path,
+        quality: Quality,
+        bodies: Option<&[BodyId]>,
+        visible_only: bool,
+    ) -> Result<ExportReport> {
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
+        if !format.extensions().contains(&ext.as_str()) {
+            return Err(Error::Invalid(format!("a {format:?} file must end in .{}", format.extensions().join(" or ."))));
+        }
+        let final_path = path.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", path.display())))?;
+        ordinary_file(path)?;
+        let errors = self.diagnostics().errors;
+        if !errors.is_empty() {
+            return Err(Error::Rebuild(errors.iter().map(ToString::to_string).collect()));
+        }
+        let read = self.native.read();
+        let target = ExportTarget::Everything;
+        let set = export_set(&read.doc(), read.derived(), target);
+        let all = self.result_bodies();
+        let eligible: Vec<_> = set.items.iter().map(|item| BodyId::from(item.body)).collect();
+        let skipped_hidden: Vec<_> = all.iter().map(|b| b.body_id()).filter(|id| !eligible.contains(id)).collect();
+        if let Some(bodies) = bodies {
+            for id in bodies {
+                self.require_current_body(*id)?;
+            }
+            if eligible.iter().any(|id| !bodies.contains(id)) || bodies.iter().any(|id| !eligible.contains(id)) {
+                return Err(Error::Invalid("exporting a specific list of bodies is not available in QymCAD 0.2".into()));
+            }
+        } else if !visible_only && !skipped_hidden.is_empty() {
+            return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
+        }
+        let names = ShownNames::of(&read.doc(), &|name| words().name(name));
+        let told = read.board().told();
+        let stage = Scratch::in_dir(self.scratch.path())?;
+        let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
+        let mesh = format.is_mesh();
+        let deflection = Length::mm(quality.deflection());
+        let detail =
+            if mesh { MeshDetail::Deflection(MeshDeflection::new(deflection).expect("positive presets")) } else { MeshDetail::AsShown };
+        let native_format = match format {
+            ExportFormat::Step => FormatId::Step,
+            ExportFormat::Stl => FormatId::Stl,
+            ExportFormat::ThreeMf => FormatId::ThreeMf,
+            ExportFormat::Glb => FormatId::Glb,
+            ExportFormat::Obj => FormatId::Obj,
+        };
+        match self.native.file(FileRequest::Export(ExportAsk { target, format: native_format, to: staged.clone(), names, detail })) {
+            FileOutcome::Started(_) | FileOutcome::Queued => {}
+            FileOutcome::Refused(error) => return Err(file_error(path, words().say(&error.phrase()))),
+            outcome => return Err(Error::Internal(format!("unexpected QymCAD export outcome: {outcome:?}"))),
+        }
+        self.settle()?;
+        let read = self.native.read();
+        let problem = read
+            .board()
+            .told_since(told)
+            .filter(|entry| entry.notice.tone >= Tone::Refusal)
+            .map(|entry| words().say(&entry.notice.phrase))
+            .last();
+        let bytes = staged.metadata().map_err(|error| file_error(path, problem.unwrap_or_else(|| error.to_string())))?.len();
+        let mut report = ExportReport {
+            format,
+            path: final_path.into(),
+            bodies: Vec::new(),
+            colors: matches!(format, ExportFormat::Step | ExportFormat::ThreeMf | ExportFormat::Glb),
+            skipped_hidden,
+            deflection_mm: mesh.then_some(quality.deflection()),
+            triangles: mesh.then_some(0),
+            bytes,
+            left_out: Vec::new(),
+        };
+        for item in set.items {
+            let body = all
+                .iter()
+                .find(|row| row.body_id() == BodyId::from(item.body))
+                .ok_or_else(|| Error::Internal(format!("exported body {} is not a current body", BodyId::from(item.body))))?;
+            let fate = fate(mesh, item.shape);
+            if let Fate::LeftOut(reason) = fate {
+                report.left_out.push(LeftOutBody { id: body.body_id(), name: body.name.clone(), reason });
+                continue;
+            }
+            let mesh_volume_mm3 = if mesh {
+                let key = item.body;
+                let tessellation = if item.shape == ExportShape::Exact {
+                    let kernel = key.kernel().map_err(|error| Error::Internal(format!("{error:?}")))?;
+                    match self.ask_body(key, Question::ExportMesh { body: kernel, deflection })? {
+                        Some(Answer::ExportMesh(mesh)) => Some(mesh),
+                        _ => return Err(file_error(path, "QymCAD could not read the exported mesh metrics")),
+                    }
+                } else {
+                    None
+                };
+                let read = self.native.read();
+                let built = tessellation.as_ref().or_else(|| read.derived().body(key).map(|body| body.built.as_ref()));
+                if let Some(built) = built {
+                    let m = built.mesh();
+                    report.triangles = report.triangles.map(|n| n + m.triangles().len());
+                    (!body.sheet).then(|| m.volume().abs())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            report.bodies.push(ExportedBody {
+                id: body.body_id(),
+                name: body.name.clone(),
+                body_name: body.body_name.clone(),
+                color_rgb: body.color_rgb,
+                color_source: body.color_source,
+                sheet: body.sheet,
+                area_mm2: body.area,
+                mesh_volume_mm3,
+                note: body.sheet.then_some("open surface; not printable as a solid"),
+                written_from_display_mesh: match fate {
+                    Fate::Mesh(why) => why,
+                    Fate::Exact | Fate::LeftOut(_) => None,
+                },
+            });
+        }
+        ordinary_file(path)?;
+        publish_staged(&staged, path, None)?;
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod fate_tests {
+    use super::{fate, ExportShape, Fate};
+
+    #[test]
+    fn step_lists_what_it_leaves_out_and_meshes_say_which_mesh_they_wrote() {
+        assert_eq!(fate(false, ExportShape::Exact), Fate::Exact);
+        assert_eq!(fate(true, ExportShape::Exact), Fate::Exact);
+        assert_eq!(fate(true, ExportShape::Mesh), Fate::Mesh(None));
+        assert!(matches!(fate(true, ExportShape::Stale), Fate::Mesh(Some(why)) if why.contains("display mesh")));
+        assert!(matches!(fate(false, ExportShape::Mesh), Fate::LeftOut(why) if why.contains("exact shapes only")));
+        assert!(matches!(fate(false, ExportShape::Stale), Fate::LeftOut(why) if why.contains("not rebuilt")));
     }
 }

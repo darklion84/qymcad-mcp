@@ -256,7 +256,7 @@ impl Session {
     }
 }
 
-fn ordinary_file(path: &Path) -> Result<Option<fs::Metadata>> {
+pub(crate) fn ordinary_file(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(Some(meta)),
         Ok(_) => Err(Error::Invalid(format!("{} is a symbolic link or is not a regular file", path.display()))),
@@ -304,14 +304,23 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
     } else {
         None
     };
+    publish_staged(staged, target, backup_dir.as_ref())
+}
+
+pub(crate) fn publish_staged(staged: &Path, target: &Path, sibling_dir: Option<&Scratch>) -> Result<()> {
     match fs::rename(staged, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            let dir = match backup_dir {
+            let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let owned;
+            let dir = match sibling_dir {
                 Some(dir) => dir,
-                None => Scratch::in_dir(parent)?,
+                None => {
+                    owned = Scratch::in_dir(parent)?;
+                    &owned
+                }
             };
-            let sibling = dir.path().join("document.qcad");
+            let sibling = dir.path().join("publish");
             fs::copy(staged, &sibling).map_err(|error| file_error(target, error))?;
             fs::rename(sibling, target).map_err(|error| file_error(target, error))
         }
@@ -319,7 +328,7 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
     }
 }
 
-fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
+pub(crate) fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
     Error::Io(format!("{}: {error}", path.display()))
 }
 

@@ -1,6 +1,6 @@
 //! Output tools: export to exchange files, render a picture.
 
-use super::common::{checked_path, err, round, ObjRef};
+use super::common::{checked_path, err, round, BodyArg, ObjRef};
 use super::{tool, tool_content, Tool};
 use qymcad_engine::{ExportFormat, Id, Quality, Session, View};
 use schemars::JsonSchema;
@@ -18,10 +18,10 @@ pub struct ExportArgs {
     /// max 0.005 mm. Ignored for step.
     #[serde(default)]
     pub quality: Quality,
-    /// Bodies to write (ids, native piece names or feature names). Default: every current result body. After split, bodies:[piece] exports only that piece, in one file.
+    /// Bodies to write (ids, `{"node","slot"}`, native piece names or feature names). Default: every shown current result body. QymCAD 0.2 writes the shown set only: a list that differs from it is refused.
     #[serde(default)]
-    pub bodies: Option<Vec<ObjRef>>,
-    /// Only visible current bodies (default false, includes hidden bodies). Omitted bodies selects all visible results and reports skipped_hidden; an explicitly listed hidden body is refused.
+    pub bodies: Option<Vec<BodyArg>>,
+    /// Skip hidden current bodies and list them in skipped_hidden. Default false: QymCAD 0.2 cannot write hidden bodies, so export is refused while any current body is hidden.
     #[serde(default)]
     pub visible_only: bool,
 }
@@ -65,17 +65,18 @@ pub fn tools() -> Vec<Tool> {
         tool(
             "export",
             "Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body \
-             is placed where it stands in the document; one object per body. STEP/3MF/GLB carry native body colours \
-             (manual or palette) and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false \
-             (includes hidden current bodies); true filters omitted bodies and refuses explicitly listed hidden bodies. Returns \
-             colors, triangle count, warnings, skipped_hidden and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
+             is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours \
+             and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses \
+             export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
+             in skipped_hidden. An explicit bodies list must equal the shown set. STEP leaves out bodies without an exact shape and \
+             lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
              (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
             |st, a: ExportArgs| {
                 let path = checked_path(&a.path, a.format.extensions())?;
                 let s = st.doc()?;
-                let ids = resolve_bodies(s, &a.bodies)?;
-                let r = s.export_visible(a.format, &path, a.quality, ids.as_deref(), a.visible_only).map_err(err)?;
+                let ids = a.bodies.map(|bodies| bodies.iter().map(|body| body.resolve(s)).collect::<Result<Vec<_>, _>>()).transpose()?;
+                let r = s.export_bodies(a.format, &path, a.quality, ids.as_deref(), a.visible_only).map_err(err)?;
                 let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
                 v["warnings"] = json!(s.warnings());
                 if let Some(bodies) = v["bodies"].as_array_mut() {

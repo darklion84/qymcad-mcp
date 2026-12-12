@@ -1,7 +1,6 @@
 //! Solid features. Each call is atomic: if the new feature does not build, the document is left unchanged and
 //! the error is returned (see `Session::atomic`).
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Rebuild;
 use crate::session::Session;
@@ -78,13 +77,11 @@ pub struct Extrude {
 
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
     /// Extrude sketch profiles into a solid, or cut/add/intersect with the part's body. Returns the new body id.
     pub fn extrude(&mut self, a: &Extrude) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("extrude"))
+        self.native_extrude(a, a.target.map(crate::BodyId::from))
     }
 
-    // PORT-STUB
     /// Datum offset with the native Tilt X, Tilt Y and Turn fields, in degrees.
     pub fn plane_offset_tilt(
         &mut self,
@@ -95,6 +92,6 @@ impl Session {
         turn: &Num,
         name: Option<&str>,
     ) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("plane_offset_tilt"))
+        self.native_plane_offset(base, dist, tilt_x, tilt_y, turn, name)
     }
 }

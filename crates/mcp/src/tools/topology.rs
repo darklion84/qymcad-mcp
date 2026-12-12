@@ -2,9 +2,9 @@
 //! and edges, directions and axes. These are parsed by hand from JSON so a malformed selection gets a precise
 //! error instead of serde's "did not match any variant".
 
-use super::common::{err, round, ObjRef};
+use super::common::{err, round, BodyArg, ObjRef};
 use super::{tool, Tool};
-use qymcad_engine::{Axis, AxisRef, EdgeKind, Element, FaceKind, Id, Role, Sel, SelectionKind, Session, Topology};
+use qymcad_engine::{Axis, AxisRef, BodyId, EdgeKind, Element, FaceKind, Id, Role, Sel, SelectionKind, Session, TopoId, Topology};
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -14,18 +14,16 @@ use std::borrow::Cow;
 /// only `SEL_BRIEF` (tools/list budget: this text used to be repeated in nine schemas).
 macro_rules! sel_help {
     () => {
-        "Selection grammar (faces or edges). Explicit ids from `topology`: [id, ...] or a single id \
+        "Selection grammar (faces or edges). Explicit ids from `topology` (decimal strings): [id, ...] or a single id \
     (valid only for the body they were read from, after the latest feature). Or a description, re-evaluated by \
     QymCAD: {\"facing\": \"+z\"} faces whose outward normal points that way (\"+x\" ... \"-z\" or [x,y,z]; \
     optional \"tol_deg\", default 5); {\"along\": \"z\"} edges running along a direction (either sense); \
     {\"concave\": true} / {\"convex\": true} inward/outward corners between two distinct faces, including curved \
-    junctions (e.g. boss/plate and hole rims); seams and G1 tangent junctions are excluded; \
-    uncertain shallow signs or disagreement among five arc-length samples are omitted. Analytic cone rims \
-    at slopes >=3 degrees are tested; 0.9 degrees may be omitted (native smoothness threshold about 1.5 degrees), \
-    and fallback facet normals can require about 20–30 degrees. Bare corner filters and positive `and` \
-    selections count only uncertain edges matching the other conditions; an `and` requiring both concave and \
-    convex matches no edge and reports no omission. Other compositions report the uncertain body total: corner \
-    filters treat those edges as neither concave nor convex, without claiming omission or result membership. \
+    junctions (e.g. boss/plate and hole rims); seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle) are excluded; \
+    edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted; the 0.1.1 thresholds \
+    (3 degrees, 0.9 degrees, 20–30 degrees) no longer apply. Corner filters report \
+    the body total of such uncertain edges, treating them as neither concave nor convex, without claiming omission or \
+    result membership; an `and` requiring both concave and convex matches no edge and reports no omission. \
     {\"extreme\": \"+z\"} the topmost faces/edges (\"-x\" = leftmost ...); \"largest\" the largest face / longest \
     edge; {\"of_feature\": <feature id or name>, \"role\": \"cap_end\"} faces made by a feature (roles: cap_start, \
     cap_end = far cap of an extrude, wall, revolved, hole, blend, shell_wall); {\"edges_of\": <face selection>} \
@@ -34,8 +32,8 @@ macro_rules! sel_help {
     {\"minus\": [a, b]}, {\"and\": [a, b, ...]} intersection of at least two selections. \
     {\"kind\": \"line\"|\"circle\"|\"arc\"|\"curve\"|\"other\"} edges; curve combines arc/other and excludes \
     full circles. {\"kind\": \"plane\"|\"cylinder\"|\"cone\"|\"sphere\"|\"other\"} faces. Kinds use topology's \
-    classification. In hole/shell/push_face/draft, any selection containing a kind freezes its whole resolved face set \
-    as persistent picks at creation; it does not rediscover faces after edits. Selections without kinds stay dynamic. Example, the top outline of a block: \
+    classification. Any selection containing a kind, along, or an edge extreme/largest freezes its whole resolved set \
+    as persistent picks at creation; it does not rediscover elements after edits. Other descriptions stay dynamic native queries. Example, the top outline of a block: \
     {\"edges_of\": {\"facing\": \"+z\"}}."
     };
 }
@@ -58,7 +56,7 @@ pub(super) fn with_sel_brief(schema: &mut Schema) {
 /// A selection as the agent writes it (names still unresolved).
 #[derive(Clone, Debug)]
 pub enum SelArg {
-    Ids(Vec<u32>),
+    Ids(Vec<TopoId>),
     /// Geometric face/edge kind, using the topology taxonomy.
     Kind(SelectionKind),
     OfFeature {
@@ -125,9 +123,10 @@ impl SelArg {
 
     fn parse(v: &Value) -> Result<SelArg, String> {
         match v {
-            Value::Number(_) => Ok(SelArg::Ids(vec![id_u32(v)?])),
-            Value::Array(a) => Ok(SelArg::Ids(a.iter().map(id_u32).collect::<Result<_, _>>()?)),
+            Value::Number(_) => Ok(SelArg::Ids(vec![topo_id(v)?])),
+            Value::Array(a) => Ok(SelArg::Ids(a.iter().map(topo_id).collect::<Result<_, _>>()?)),
             Value::String(s) if s == "largest" => Ok(SelArg::Largest),
+            Value::String(_) => Ok(SelArg::Ids(vec![topo_id(v)?])),
             Value::Object(o) => Self::parse_object(o),
             other => Err(format!("not a selection: {other} (expected ids, \"largest\" or an object such as {{\"facing\": \"+z\"}})")),
         }
@@ -267,8 +266,8 @@ impl JsonSchema for SelArg {
         json_schema!({
             "description": SEL_BRIEF,
             "anyOf": [
-                { "type": "array", "items": { "type": "integer", "minimum": 0 } },
-                { "type": "integer", "minimum": 0 },
+                { "type": "array", "items": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" } },
+                { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
                 { "type": "string", "enum": ["largest"] },
                 { "type": "object" }
             ]
@@ -276,8 +275,8 @@ impl JsonSchema for SelArg {
     }
 }
 
-fn id_u32(v: &Value) -> Result<u32, String> {
-    v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("not a face/edge id: {v}"))
+fn topo_id(v: &Value) -> Result<TopoId, String> {
+    TopoId::deserialize(v).map_err(|error| error.to_string())
 }
 
 /// Exactly three finite numbers, `[x, y, z]`. Anything else is an error (never dropped or padded).
@@ -353,7 +352,7 @@ pub enum AxisArg {
     },
     Face {
         /// Cylindrical or conical face id from the body's current topology.
-        face: u32,
+        face: TopoId,
         /// Body id or name containing the face. Default: the part's current body.
         body: Option<ObjRef>,
     },
@@ -393,7 +392,7 @@ impl AxisArg {
                         Ok(AxisArg::Through { origin: vec3(&o["origin"])?, dir: vec3(&o["dir"])? })
                     }
                     _ if o.contains_key("face") && o.keys().all(|k| k == "face" || k == "body") => {
-                        let face = id_u32(&o["face"])?;
+                        let face = topo_id(&o["face"])?;
                         let body = match o.get("body") {
                             Some(b) => Some(
                                 serde_json::from_value::<ObjRef>(b.clone())
@@ -475,7 +474,7 @@ pub fn round_json(v: &mut Value, dp: i32) {
     }
 }
 
-fn body_of(s: &Session, body: &Option<ObjRef>) -> Result<Option<Id>, String> {
+fn body_of(s: &Session, body: &Option<BodyArg>) -> Result<Option<BodyId>, String> {
     body.as_ref().map(|b| b.resolve(s)).transpose()
 }
 
@@ -484,7 +483,7 @@ fn body_of(s: &Session, body: &Option<ObjRef>) -> Result<Option<Id>, String> {
 pub struct TopologyArgs {
     /// Body id or name. Default: the part's current body (the result of the latest feature).
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// List faces (default true).
     #[serde(default = "yes")]
     pub faces: bool,
@@ -523,7 +522,7 @@ fn yes() -> bool {
 pub struct SelectArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// A face selection to preview (give `faces` or `edges`).
     #[serde(default)]
     pub faces: Option<SelArg>,
@@ -587,7 +586,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             "topology",
-            "List a body's native localised body_name and its part-local faces and edges with persistent ids (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (areas can be below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, as observed, not a guaranteed bound; use analytic dimensions for exact areas), axis+radius for cylinders/cones) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.",
+            "List a body's native localised body_name and its part-local faces and edges with persistent ids as decimal strings (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (with QymCAD 0.1.1 areas were observed below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, not a guaranteed bound and not re-measured on 0.2; use analytic dimensions for exact areas), axis for cylinders/cones, radius for cylinders, centre and radius for spheres) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.",
             |st, a: TopologyArgs| {
                 let s = st.doc()?;
                 let body = body_of(s, &a.body)?;
@@ -612,7 +611,7 @@ pub fn tools() -> Vec<Tool> {
                     (None, Some(e)) => (Element::Edges, e.resolve(s)?),
                     _ => return Err("give exactly one of `faces` or `edges`".into()),
                 };
-                let (body, ids) = s.select(body, el, &sel).map_err(err)?;
+                let (body, ids, storage) = s.select_body(body, el, &sel).map_err(err)?;
                 let t = s.topology(Some(body), false).map_err(err)?;
                 let mut out = match el {
                     Element::Faces => {
@@ -625,13 +624,14 @@ pub fn tools() -> Vec<Tool> {
                     }
                 };
                 out["coordinate_frame"] = json!("part_local");
+                out["selection_storage"] = json!(storage);
                 if ids.is_empty() && el == Element::Edges {
                     if let Some(hint) = s.empty_corner_hint(body, &sel) {
                         out["hint"] = json!(hint);
                     }
                 }
                 if el == Element::Edges && sel.corner_filters() != (false, false) {
-                    if let Some(note) = s.corner_omission_note(body, &sel).map_err(err)? {
+                    if let Some(note) = s.corner_note(body, &sel).map_err(err)? {
                         out["note"] = json!(note);
                     }
                 }

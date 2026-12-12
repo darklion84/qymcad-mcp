@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- Port native sketch drawing and constraints, extrusion, topology, selection, fillets and staged exchange export
+  to QymCAD 0.2. Descriptive fillets keep native queries where supported.
+- Face, edge and vertex IDs use decimal strings. Secondary output bodies use `{"node": n, "slot": k}`.
+- **Incompatible:** `extrude` lengths are checked only when the feature is created. After parameter or dimension edits
+  QymCAD 0.2 keeps `height` and `down` signed, as the app does: a negative height goes to the other side, a negative
+  `down` lifts the body off the sketch plane. 0.1.1 refused such edits.
+- A sketch has one id and one name: the id of its timeline node (also in `sketch_*`, `doc_info`, `feature_delete`,
+  history and `batch.created`); a name given at creation goes to both the node and the sketch record, as the app's
+  rename does.
+- Selections refuse explicit ids that are not current faces/edges of the addressed body (with the 0.1.1 message),
+  at any depth, and picks QymCAD would not resolve back to the same elements. Topology ids accept only the canonical
+  decimal form. `"largest"` edges refuses a body with an edge QymCAD gives no length.
+- The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
+- `export` lists shown bodies a STEP file leaves out (`left_out`) and marks bodies a mesh file takes from their
+  display mesh (`written_from_display_mesh`).
+
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.
 - Stage native saves away from the destination. Replacing a project retains the previous file as `.qcad.bak`.

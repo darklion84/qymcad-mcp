@@ -33,7 +33,7 @@ pub struct ComponentInfo {
     pub world_transform: [f64; 12],
     pub grounded: bool,
     /// Current body ids owned directly by this component.
-    pub bodies: Vec<Id>,
+    pub bodies: Vec<crate::BodyId>,
     /// The source Part this clone repeats (native PartInstance, ADR 0053).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_of: Option<Id>,
@@ -114,7 +114,7 @@ impl Session {
                 local_transform: placements.placement_of(component).rows().values,
                 world_transform: qymcad_doc::component_world(&doc, component.id, placements).unwrap_or(Placement::IDENTITY).rows().values,
                 grounded: component.grounding == Grounding::Grounded,
-                bodies: bodies.iter().filter(|body| body.owner_part == Some(component.id.raw())).map(|body| body.id).collect(),
+                bodies: bodies.iter().filter(|body| body.owner_part == Some(component.id.raw())).map(BodyInfo::body_id).collect(),
                 // PORT-STUB: instance membership and mechanism reporting are deferred.
                 instance_of: None,
                 instances: Vec::new(),
@@ -126,10 +126,15 @@ impl Session {
             path: self.path().map(|path| path.display().to_string()),
             components,
             active_component: read.context().active().map(qymcad_doc::Id::raw),
-            // PORT-STUB: detailed mechanisms, named dimensions, sketches and datums.
+            // PORT-STUB: detailed mechanisms, named dimensions and datums.
             assembly: Value::Null,
             named_dimensions: Vec::new(),
-            sketches: Vec::new(),
+            sketches: doc
+                .timeline()
+                .in_order()
+                .filter(|node| matches!(node.kind, FeatureKind::Sketch(_)))
+                .filter_map(|node| self.sketch_detail(node.id.raw()).ok().map(|detail| detail.summary))
+                .collect(),
             datums: DatumsInfo::default(),
             params: self.params(),
             // PORT-STUB: 0.2 has a bar per part; the old shape represents a single document-wide bar.
@@ -214,6 +219,12 @@ impl Session {
         if matches.is_empty() {
             matches.extend(doc.timeline().in_order().filter(|node| self.native_node_name(node.id) == reference).map(|node| node.id.raw()));
         }
+        matches.extend(
+            doc.sketches()
+                .iter()
+                .filter(|sketch| words().name(&qymcad_doc::display_name(&doc, AnyId::Sketch(sketch.id))) == reference)
+                .filter_map(|sketch| self.sketch_node(sketch.id).ok().map(qymcad_doc::Id::raw)),
+        );
         matches.extend(self.param_id(reference).map(qymcad_doc::Id::raw));
         match matches.len() {
             0 => Err(Error::NotFound(format!("no object named `{reference}`"))),

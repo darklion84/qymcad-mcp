@@ -11,9 +11,9 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq)]
 pub enum AxisSpec {
     /// Along a straight, non-seam, non-smooth edge of a current body of the active Part (persistent id from `topology`).
-    Edge { edge: u32, body: Option<Id> },
+    Edge { edge: crate::TopoId, body: Option<Id> },
     /// Along the axis of a cylindrical or conical face of a current body of the active Part.
-    Face { face: u32, body: Option<Id> },
+    Face { face: crate::TopoId, body: Option<Id> },
     /// Through two distinct datum points (ids of `datum_point` nodes); follows them.
     Points([Id; 2]),
     /// Origin and direction by hand, in the Part's frame. Numbers only: the app ignores formulas typed into a manual axis (F-170).

@@ -73,6 +73,9 @@ pub struct Session {
     pub(crate) association: FileAssociation,
     pub(crate) scratch: Scratch,
     pub(crate) volumes: BTreeMap<qymcad_rebuild::BodyKey, f64>,
+    pub(crate) body_bounds: BTreeMap<qymcad_rebuild::BodyKey, qymcad_math::Box3>,
+    /// Shell and solid counts of current solid bodies, read with the volumes (sealed-void diagnostic).
+    pub(crate) shells: BTreeMap<qymcad_rebuild::BodyKey, (u32, u32)>,
     pub(crate) volume_revision: Option<DocRev>,
 }
 
@@ -117,6 +120,8 @@ impl Session {
             history: ToolHistory::default(),
             association: FileAssociation::default(),
             volumes: BTreeMap::new(),
+            body_bounds: BTreeMap::new(),
+            shells: BTreeMap::new(),
             volume_revision: None,
         };
         session.settle()?;
@@ -193,10 +198,19 @@ impl Session {
     /// a quarter of a 50-step batch on an 8-body assembly); no decision may read those fields while it is set.
     pub fn defer_body_metrics(&mut self, deferred: bool) {}
 
-    // PORT-STUB
-    /// The id the next created node will get: an id below it existed before the call. Was `project().next_id`.
+    /// Highest currently visible record id among the tool creation results.
     pub fn next_id(&self) -> Id {
-        0
+        let read = self.native.read();
+        let doc = read.doc();
+        doc.timeline()
+            .nodes()
+            .ids()
+            .map(qymcad_doc::Id::raw)
+            .chain(doc.sketches().ids().map(qymcad_doc::Id::raw))
+            .chain(doc.planes().ids().map(qymcad_doc::Id::raw))
+            .chain(doc.params().ids().map(qymcad_doc::Id::raw))
+            .max()
+            .unwrap_or_default()
     }
 
     // PORT-STUB

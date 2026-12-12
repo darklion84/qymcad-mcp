@@ -37,3 +37,31 @@ impl From<&str> for Num {
 pub(crate) fn normalize_expr(s: &str) -> String {
     s.trim().to_string()
 }
+
+impl Num {
+    pub(crate) fn input(&self) -> crate::error::Result<qymcad_doc::ValueInput> {
+        use qymcad_doc::ValueInput;
+        match self {
+            Self::Value(n) if n.is_finite() => Ok(ValueInput::Literal(*n)),
+            Self::Value(n) => Err(crate::Error::Expr(format!("number {n} is not finite"))),
+            Self::Expr(text) => ValueInput::of_text(text.trim())
+                .map_err(|error| crate::Error::Expr(crate::session::words().say(&qymcad_phrase::Said::phrase(&error)))),
+        }
+    }
+
+    pub(crate) fn negated(&self) -> Self {
+        match self {
+            Self::Value(n) => Self::Value(-n),
+            Self::Expr(text) => Self::Expr(format!("-({text})")),
+        }
+    }
+}
+
+impl crate::Session {
+    pub(crate) fn eval_num(&self, value: &Num) -> crate::error::Result<f64> {
+        value
+            .input()?
+            .number(self.native.read().head().evaluation.as_ref())
+            .map_err(|error| crate::Error::Expr(crate::session::words().say(&qymcad_phrase::Said::phrase(&error))))
+    }
+}
