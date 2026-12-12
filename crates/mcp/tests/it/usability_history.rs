@@ -37,7 +37,7 @@ fn dependent_deletion_is_refused_unless_cascade_is_set() {
 fn saved_breps(path: &std::path::Path) -> Vec<(u64, Vec<u8>)> {
     let (s, report) = qymcad_engine::Session::open(path).unwrap();
     assert!(report.errors.is_empty());
-    s.result_bodies().iter().map(|b| (b.id, s.shape(b.id).unwrap().to_brep_bytes().unwrap())).collect()
+    s.result_bodies().iter().map(|b| (b.id, s.brep_bytes(b.id).unwrap())).collect()
 }
 
 #[test]

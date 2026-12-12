@@ -1,52 +1,35 @@
-//! Headless modelling engine over the QymCAD kernel.
+//! Headless modelling engine facade for qymcad-mcp.
 //!
-//! This crate is the ONLY place that touches the QymCAD API. When QymCAD is upgraded, the changes land here
-//! and nowhere else (see docs/ARCHITECTURE.md and docs/UPGRADING.md).
+//! QymCAD 0.2 port in progress (stage 1a): this crate has the public facade of the 0.1.1 engine (argument and response types, the
+//! `Session` method signatures) and no dependency on QymCAD. Every `Session` method is a stub (tagged in its source) that returns
+//! `Error::NotPorted` or an empty value. The 0.1.1 engine is kept as a reference in `legacy/engine-0.1.1`.
 
 mod appearance;
 mod assembly;
-#[cfg(test)]
-mod assembly_contract_tests;
-#[cfg(test)]
-mod assembly_lifecycle_tests;
-#[cfg(test)]
-mod assembly_tests;
 mod body_boolean;
 mod datum_axis;
 mod datum_point;
-mod dependencies;
 mod dimensions;
 mod error;
 mod export;
 mod features;
 mod history;
-#[cfg(test)]
-mod history_tests;
 mod hole_sketch;
 mod import_tool;
-mod imports;
 mod info;
 mod instances;
-mod localization;
-#[cfg(test)]
-mod localization_tests;
 mod measure;
 mod mesh_import;
 mod mesh_recognise;
 mod modifiers;
 mod move_body;
-#[cfg(test)]
-mod ownership_tests;
 mod params;
 mod part_delete;
 mod patterns;
-mod pngfile;
 mod primitive;
 mod rename;
 mod render;
 mod reorder;
-#[cfg(test)]
-mod reorder_tests;
 mod revolve;
 mod session;
 mod sketch;
@@ -54,17 +37,12 @@ mod sketch_import;
 mod split;
 mod split_face;
 mod surfaces;
-#[cfg(test)]
-mod surfaces_tests;
 mod sweep;
 #[cfg(test)]
 mod test_scratch;
-#[cfg(test)]
-mod test_support;
 mod thread;
 mod topology;
 mod value;
-mod vec3;
 
 pub use appearance::{AppearanceBody, AppearanceResult, AppearanceScope};
 pub use assembly::{
@@ -92,8 +70,6 @@ pub use move_body::{Move, MoveResult, Rotation};
 pub use params::ParamInfo;
 pub use patterns::{ArrayDir, AxisRef};
 pub use primitive::{Joined, Placement, PrimitiveInfo, PrimitiveSpec};
-pub use qymcad_core::model::Id;
-pub use qymcad_core::model::ProjSource;
 pub use rename::{RenameResult, RenameTarget, RenamedTarget};
 pub use render::{Rendered, View, RENDER_BACKGROUND, RENDER_MAX_SIDE, RENDER_MIN_SIDE};
 pub use reorder::{RehostedSketch, ReorderResult, RewiredFeature};
@@ -107,6 +83,7 @@ pub use sketch::{
     SketchDetail, SketchInfo, SketchOffsetSpec, SketchPatternKind, SketchPatternResult, SketchRef, SketchWorldFrame, SlotSpec, SplineSpec,
     TangentCircleSpec, TextFont, TextInfo, TextSpec, TransformSpec, Xy,
 };
+pub use sketch::{ProjSource, SketchProjection};
 pub use sketch_import::{SketchImportFormat, SketchImportResult};
 pub use split::{SplitOptions, SplitResult};
 pub use split_face::{FaceCounts, SplitFaceOptions, SplitFaceResult};
@@ -116,8 +93,11 @@ pub use thread::{ThreadOptions, ThreadResult};
 pub use topology::{Axis, EdgeInfo, EdgeKind, Element, FaceInfo, FaceKind, Role, Sel, SelectionKind, Topology};
 pub use value::Num;
 
-/// The QymCAD release this engine is built against. Must match the tag in the workspace Cargo.toml.
-pub const QYMCAD_VERSION: &str = "0.1.1-dev.20261026";
+/// A persistent id of a document node (feature, body, sketch, entity, point, ...). Was `qymcad_core::model::Id`.
+pub type Id = u64;
+
+/// The QymCAD release this engine is built against. Must match the version of the workspace Cargo.toml.
+pub const QYMCAD_VERSION: &str = "0.2.0-dev.20261211";
 
 #[cfg(test)]
 mod version_tests {

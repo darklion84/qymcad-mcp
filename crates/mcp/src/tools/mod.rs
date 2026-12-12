@@ -82,7 +82,7 @@ where
     tool_content(name, description, move |st, a: A| {
         // The core allocates `next_id += 1`: an id up to the current `next_id` existed before the call (a re-pick returns its
         // own node under `body`), so it is never reported as created, whatever key it comes under.
-        let last_old = st.session.as_ref().map(|s| s.project().next_id);
+        let last_old = st.session.as_ref().map(|s| s.next_id());
         f(st, a).map(|v| {
             // Creation responses return their node id under body, plane or sketch. Capture it before
             // serialization so undo labels follow the returned feature rather than auxiliary nodes.
@@ -581,7 +581,7 @@ mod panic_tests {
     }
 
     fn timeline_len(registry: &Registry) -> usize {
-        registry.state.session.as_ref().unwrap().project().timeline.len()
+        registry.state.session.as_ref().unwrap().timeline_len()
     }
 
     #[test]

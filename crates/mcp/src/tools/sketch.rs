@@ -264,7 +264,7 @@ pub fn tools() -> Vec<Tool> {
                 let id = s.sketch_create(&plane, a.name.as_deref()).map_err(err)?;
                 let mut out = json!({ "sketch": id });
                 if s.has_assembly_structure() {
-                    out["owner_part"] = json!(s.project().sketch_owner(id));
+                    out["owner_part"] = json!(s.sketch_owner(id));
                 }
                 Ok(out)
             },
@@ -387,8 +387,8 @@ pub fn tools() -> Vec<Tool> {
                 if sources.is_empty() { return Err("projection selection resolved to nothing".into()); }
                 let (created, rebuild) = s.sketch_project(sketch, body, &sources).map_err(err)?;
                 let detail = s.sketch_detail(sketch).map_err(err)?;
-                let projections: Vec<_> = s.project().sketch_index(sketch).into_iter().flat_map(|si| &s.project().sketches[si].projections)
-                    .filter(|p| created.projections.contains(&p.id)).map(|p| json!({"id":p.id,"body":p.body,"source":p.src,"entities":p.entities,"points":p.points})).collect();
+                let projections: Vec<_> = s.sketch_projections(sketch, &created.projections).into_iter()
+                    .map(|p| json!({"id":p.id,"body":p.body,"source":p.src,"entities":p.entities,"points":p.points})).collect();
                 let entities: Vec<_> = detail.entities.iter().filter(|e| created.entities.contains(&e.id)).collect();
                 let points: Vec<_> = detail.points.iter().filter(|p| created.points.contains(&p.id)).collect();
                 let source_label = if matches!(sources.first(), Some(ProjSource::Face(_))) { "face" } else { "edges" };

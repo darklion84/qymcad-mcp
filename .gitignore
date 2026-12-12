@@ -2,3 +2,5 @@
 *.qcad.bak
 *.tmp~
 /scratch
+
+/.occt

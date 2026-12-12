@@ -117,7 +117,7 @@ fn loaded(path: &std::path::Path) -> (Value, Vec<(u64, Vec<u8>)>) {
     assert!(rebuild.errors.is_empty());
     let mut info = serde_json::to_value(s.info()).unwrap();
     info["path"] = Value::Null;
-    let breps = s.result_bodies().iter().map(|b| (b.id, s.shape(b.id).unwrap().to_brep_bytes().unwrap())).collect();
+    let breps = s.result_bodies().iter().map(|b| (b.id, s.brep_bytes(b.id).unwrap())).collect();
     (info, breps)
 }
 
