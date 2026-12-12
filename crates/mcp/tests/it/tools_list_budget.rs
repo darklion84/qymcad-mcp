@@ -5,7 +5,10 @@ use serde_json::json;
 
 /// Size of the serialized `tools/list` result when the budget was set (209135 bytes) plus about 5%.
 /// Raising it is a decision: shorten a description or a doc comment first.
-const BUDGET_BYTES: usize = 212_400;
+/// Raised from 212400 for QymCAD 0.2: face, edge and vertex ids became decimal strings with a pattern and a
+/// body may be addressed as `{node, slot}`, which grew the schemas to 218410 bytes. Shorten them again when the
+/// port is complete.
+const BUDGET_BYTES: usize = 219_000;
 
 #[test]
 fn tools_list_stays_within_budget() {
