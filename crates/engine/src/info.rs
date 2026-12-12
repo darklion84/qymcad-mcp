@@ -75,46 +75,181 @@ pub struct DocInfo {
     #[serde(skip_serializing_if = "DatumsInfo::is_empty")]
     pub datums: DatumsInfo,
     /// Persisted native active-prefix boundary; the inactive timeline remains in the recipe.
-    pub rollback: crate::RollbackInfo,
+    pub rollback: Option<crate::RollbackInfo>,
     pub bodies: Vec<BodyInfo>,
     pub errors: Vec<NodeIssue>,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
-#[allow(unused_variables)]
+use crate::error::{Error, Result};
+use crate::session::words;
+use qymcad_doc::{
+    AnyId, Combine, ComponentKind, FeatureCode, FeatureKind, Grounding, Node, NodeState, Placements, PrimitiveShape, RollbackBar,
+};
+use qymcad_math::Placement;
+use std::collections::BTreeSet;
+
 impl Session {
-    // PORT-STUB
-    /// Snapshot the current document for reporting.
-    /// Precondition: the current thread must not hold `qymcad_kernel::kernel_gate()`;
-    /// result-body bbox reporting acquires that non-reentrant mutex.
+    /// Snapshot of the authored and derived state of the current document.
     pub fn info(&self) -> DocInfo {
+        let read = self.native.read();
+        let doc = read.doc();
+        let placements = read.derived().assembly();
+        let bodies = self.result_bodies();
+        let timeline = self.timeline();
+        let components = doc
+            .components()
+            .store()
+            .iter()
+            .map(|component| ComponentInfo {
+                id: component.id.raw(),
+                name: words().name(&qymcad_doc::display_name(&doc, AnyId::Component(component.id))),
+                parent: component.parent.map(qymcad_doc::Id::raw),
+                kind: match component.kind {
+                    ComponentKind::Part => "part",
+                    ComponentKind::Assembly => "assembly",
+                },
+                local_transform: placements.placement_of(component).rows().values,
+                world_transform: qymcad_doc::component_world(&doc, component.id, placements).unwrap_or(Placement::IDENTITY).rows().values,
+                grounded: component.grounding == Grounding::Grounded,
+                bodies: bodies.iter().filter(|body| body.owner_part == Some(component.id.raw())).map(|body| body.id).collect(),
+                // PORT-STUB: instance membership and mechanism reporting are deferred.
+                instance_of: None,
+                instances: Vec::new(),
+            })
+            .collect();
+        let crate::Rebuild { errors, warnings, notes, .. } = self.diagnostics();
         DocInfo {
             qymcad_version: crate::QYMCAD_VERSION,
-            path: None,
-            components: Vec::new(),
-            active_component: None,
+            path: self.path().map(|path| path.display().to_string()),
+            components,
+            active_component: read.context().active().map(qymcad_doc::Id::raw),
+            // PORT-STUB: detailed mechanisms, named dimensions, sketches and datums.
             assembly: Value::Null,
-            params: Vec::new(),
             named_dimensions: Vec::new(),
             sketches: Vec::new(),
-            timeline: Vec::new(),
             datums: DatumsInfo::default(),
-            rollback: RollbackInfo { position: "end", after: None, next_feature: None, active_nodes: 0, total_nodes: 0 },
-            bodies: Vec::new(),
-            errors: Vec::new(),
-            warnings: Vec::new(),
+            params: self.params(),
+            // PORT-STUB: 0.2 has a bar per part; the old shape represents a single document-wide bar.
+            rollback: doc.timeline().bars().all(|bar| bar.bar == RollbackBar::AtEnd).then_some(RollbackInfo {
+                position: "end",
+                after: None,
+                next_feature: None,
+                active_nodes: timeline.len(),
+                total_nodes: timeline.len(),
+            }),
+            timeline,
+            bodies,
+            errors,
+            warnings: warnings.iter().map(ToString::to_string).collect(),
+            notes,
         }
     }
 
-    // PORT-STUB
-    /// The timeline (the recipe) in build order, as `info()` reports it, without the body report.
-    pub fn timeline(&self) -> Vec<NodeInfo> {
-        Vec::new()
+    pub fn has_assembly_structure(&self) -> bool {
+        let read = self.native.read();
+        let doc = read.doc();
+        let mut components = doc.components().store().iter().filter(|component| component.id != doc.root());
+        components.next().is_some_and(|component| {
+            component.kind != ComponentKind::Part
+                || qymcad_doc::component_world(&doc, component.id, read.derived().assembly()).ok() != Some(Placement::IDENTITY)
+                || components.next().is_some()
+        })
     }
 
-    // PORT-STUB
-    /// The document warnings `info()` reports, without the body report (no tessellation).
+    /// The timeline recipe in native build order, independent of body reporting.
+    pub fn timeline(&self) -> Vec<NodeInfo> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let with_owner = self.has_assembly_structure();
+        doc.timeline()
+            .in_order()
+            .map(|node| NodeInfo {
+                id: node.id.raw(),
+                name: self.native_node_name(node.id),
+                owner_part: with_owner.then_some(node.part.raw()),
+                kind: timeline_kind(&node.kind),
+                suppressed: node.state == NodeState::Suppressed,
+            })
+            .collect()
+    }
+
+    pub fn timeline_len(&self) -> usize {
+        self.native.read().doc().timeline().len()
+    }
+
     pub fn warnings(&self) -> Vec<String> {
-        Vec::new()
+        self.diagnostics().warnings.iter().map(ToString::to_string).collect()
+    }
+
+    pub fn node_name(&self, id: Id) -> String {
+        let doc = self.native.read().doc();
+        doc.timeline().nodes().ids().find(|node| node.raw() == id).map_or_else(String::new, |node| self.native_node_name(node))
+    }
+
+    pub(crate) fn native_node_name(&self, id: qymcad_doc::Id<Node>) -> String {
+        words().name(&qymcad_doc::display_name(&self.native.read().doc(), AnyId::Node(id)))
+    }
+
+    /// Resolve native parameter and body ids and labels, then authored timeline names.
+    pub fn resolve(&self, reference: &str) -> Result<Id> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let reference = reference.trim();
+        if let Ok(id) = reference.parse::<Id>() {
+            if doc.timeline().nodes().ids().any(|node| node.raw() == id) || doc.params().ids().any(|param| param.raw() == id) {
+                return Ok(id);
+            }
+            return Err(Error::NotFound(format!("no object with id {id}")));
+        }
+        let mut matches: BTreeSet<_> = read
+            .derived()
+            .bodies()
+            .iter()
+            .filter(|(key, body)| key.slot.index == 0 && body.consumed_by.is_none() && self.body_name(**key) == reference)
+            .map(|(key, _)| key.node.raw())
+            .collect();
+        if matches.is_empty() {
+            matches.extend(doc.timeline().in_order().filter(|node| self.native_node_name(node.id) == reference).map(|node| node.id.raw()));
+        }
+        matches.extend(self.param_id(reference).map(qymcad_doc::Id::raw));
+        match matches.len() {
+            0 => Err(Error::NotFound(format!("no object named `{reference}`"))),
+            1 => Ok(*matches.first().expect("one matched id")),
+            _ => Err(Error::Invalid(format!(
+                "several objects are named `{reference}` ({:?}); use the id",
+                matches.into_iter().collect::<Vec<_>>()
+            ))),
+        }
+    }
+}
+
+fn timeline_kind(kind: &FeatureKind) -> String {
+    match kind {
+        FeatureKind::Prism(prism) => match prism.combine {
+            Combine::NewBody => "extrude",
+            Combine::Add(_) => "extrude (add)",
+            Combine::Cut(_) => "extrude (cut)",
+            Combine::Intersect(_) => "extrude (intersect)",
+        }
+        .into(),
+        FeatureKind::Primitive(primitive) => match primitive.shape {
+            PrimitiveShape::Box { .. } => "box3",
+            PrimitiveShape::Cylinder { .. } => "cylinder",
+            PrimitiveShape::Sphere { .. } => "sphere",
+            PrimitiveShape::Cone { .. } => "cone",
+            PrimitiveShape::Torus { .. } => "torus",
+            PrimitiveShape::Prism { .. } => "prism",
+        }
+        .into(),
+        _ => match kind.code() {
+            FeatureCode::Point => "datumpoint".into(),
+            FeatureCode::Axis => "datumaxis".into(),
+            FeatureCode::Instance => "partinstance".into(),
+            FeatureCode::CompPattern => "componentpattern".into(),
+            code => format!("{code:?}").to_ascii_lowercase(),
+        },
     }
 }

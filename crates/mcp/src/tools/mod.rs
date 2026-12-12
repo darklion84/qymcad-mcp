@@ -441,17 +441,14 @@ impl Registry {
                 let reason = panic_text(&*panic);
                 // Only a modelling call (and batch, which restores its own) has a snapshot to go back to. Other tools
                 // can still change the session (an in-place topology rebuild, undo, the saved path): say so.
-                let restored = match (snapshot, self.state.session.as_mut()) {
-                    (Some(snapshot), Some(s)) => {
-                        s.finish_tool_edit(snapshot, false);
-                        true
-                    }
-                    _ => name == "batch",
-                };
-                let state = if restored {
-                    "The document is as it was before this call."
-                } else {
-                    "This tool has no rollback, so the open document may be partly changed; check a recovery save after restarting."
+                let state = match (snapshot, self.state.session.as_mut()) {
+                    (Some(snapshot), Some(s)) => match s.finish_tool_edit(snapshot, false) {
+                        Ok(()) => "The document is as it was before this call.".into(),
+                        Err(error) => format!("Rollback failed: {error}."),
+                    },
+                    (_, Some(s)) if name == "batch" && !s.history_is_broken() => "The document is as it was before this call.".into(),
+                    _ => "This tool has no rollback, so the open document may be partly changed; check a recovery save after restarting."
+                        .into(),
                 };
                 let original = self.state.session.as_ref().and_then(Session::path).map(std::path::Path::to_path_buf);
                 let original = self.state.tainted.take().and_then(|t| t.original).or(original);
@@ -464,7 +461,12 @@ impl Registry {
                 snapshot.record_created_node(id);
             }
             if let Some(s) = self.state.session.as_mut() {
-                s.finish_tool_edit(snapshot, result.is_ok() && !self.state.skip_history);
+                if let Err(error) = s.finish_tool_edit(snapshot, result.is_ok() && !self.state.skip_history) {
+                    return Ok(Err(match result {
+                        Err(original) => qymcad_engine::Error::rollback_failed(original, &error).to_string(),
+                        Ok(_) => error.to_string(),
+                    }));
+                }
             }
         }
         Ok(result)
@@ -520,7 +522,7 @@ mod undo_label_tests {
     #[test]
     fn undo_label_follows_the_returned_node_instead_of_the_last_auxiliary_node() {
         let mut registry = Registry::new();
-        registry.state.session = Some(Session::new_part());
+        registry.state.session = Some(Session::new_part().unwrap());
         registry.tools = vec![tool("fillet", "Test feature with an auxiliary node", |state, _: Value| {
             let session = state.doc()?;
             let created = session.sketch_create(&PlaneRef::Base(BaseName::XY), Some("Requested feature")).unwrap();
@@ -537,7 +539,7 @@ mod undo_label_tests {
     #[test]
     fn an_empty_created_node_name_keeps_a_human_action_label() {
         let mut registry = Registry::new();
-        registry.state.session = Some(Session::new_part());
+        registry.state.session = Some(Session::new_part().unwrap());
         let arguments = json!({"plane":"XY", "name":""});
         registry.call("sketch_create", arguments.clone()).unwrap().unwrap();
         let call = registry.state.session.as_mut().unwrap().undo().unwrap().call.unwrap();

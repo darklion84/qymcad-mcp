@@ -3330,3 +3330,31 @@ The same gap applies to a pattern whose source is a projection: the source moves
 - **Upstream:** QymIs-Tech/QymCAD#414.
 - **Executed (GUI, 2026-11-17, tester session):** a sheet from «Смещение поверхности» 5 mm above a 20×10×10 block as A (picked through its tree node), the block as B, «Вырез A-B»: «Булева тел создана», no error, the block disappears from the tree and only the sheet is left. With a solid A the same miss is the error «Вырез не снял ничего…» and A stays (F-200 entry).
 - **Server policy:** a sheet as A of `body_boolean` is refused (F-200), so the server cannot reach this.
+
+## F-206 QymCAD 0.2 session boundaries and staged saves
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- A whole current revision can contain faults. An accepted width change to `-10` on a 20×20×10 box commits a
+  failed revision. `take_back` restores its original authored key, native history, body and six face names.
+  An associative outline adds a second native step when the box's height changes. A grouped undo/redo restores
+  the two keys and depths. Test: `stage1b_tests::rejected_param_edit_restores_key_faces_and_native_history`
+  and `stage1b_tests::a_projection_edit_moves_two_native_steps_as_one_server_group`.
+- `SaveAs` marks the key it wrote and removes the autosave beside the requested destination. A read-only
+  open can offer recovery. The server stages saves in its private Home vicinity and leaves recovery files
+  alone. Sources: `crates/qymcad-session/src/files.rs` (`save_to`, `landed_save`, `landed_load`). Test: `golden_stage1b::staged_save_keeps_a_foreign_autosave_and_backs_up_the_target`.
+- `hanging_shelf.qcad` opens with bodies and the `upgrade-brought-left-out` warning when brought from format 2
+  to format 3. Native migration reports three formulas of numbers that have no place in the new schema.
+  Test: `protocol::opening_and_saving_legacy_file_reports_upgrade_over_stdio`.
+- `BodyKey` combines a node id with a slot. Only slot zero maps to the previous numeric body id.
+  Result bodies come from derived bodies with no consumer, with each body's visibility from authored marks.
+  Areas and bounds come from the native display mesh. Exact solid volume comes from `Question::Volume`,
+  which can request loading the saved B-rep before answering. Sources: `crates/qymcad-rebuild/src/body.rs`,
+  `crates/qymcad-rebuild/src/derived.rs`, `crates/qymcad-doc/src/name.rs`, and
+  `crates/qymcad-session/src/session.rs` (`ask_kernel`). Test: `golden_stage1b::box_width_edit_and_grouped_undo_redo`.
+
+- The public notice board can report `session-rebuild-failed-undone` when QymCAD takes back a step after a
+  kernel unwind. The stage also checks the authored key before the call, after the direct request, and after
+  settling. There is no public counter for automatic steps that were committed and withdrawn inside a tick.
+  The notice history is bounded. An unwind on a second automatic step that leaves the first step in place
+  remains unverified on a real kernel panic. Sources: `crates/qymcad-session/src/rollback.rs`
+  (`take_back_unbuilt`), `crates/qymcad-session/src/tick.rs`, `crates/qymcad-notice/src/board.rs`.

@@ -67,8 +67,11 @@ fn normal_edits_and_reopened_edits_can_save_without_a_path() {
 #[test]
 fn doc_new_needs_a_path_even_after_another_document_was_saved() {
     let mut r = Registry::new();
-    stock(&mut r);
-    call(&mut r, "doc_save", json!({"path":path("new.qcad")}));
+    let previous = path("new.qcad");
+    std::fs::write(&previous, include_bytes!("../../../engine/tests/fixtures/hanging_shelf.qcad")).unwrap();
+    let opened = call(&mut r, "doc_open", json!({"path":previous}));
+    assert!(!opened["doc"]["bodies"].as_array().unwrap().is_empty());
+    call(&mut r, "doc_save", json!({}));
     call(&mut r, "doc_new", json!({}));
     for args in [json!({}), json!({"overwrite":true})] {
         let error = r.call("doc_save", args).unwrap().unwrap_err();

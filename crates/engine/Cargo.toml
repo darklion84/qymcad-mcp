@@ -1,6 +1,6 @@
 [package]
 name = "qymcad-engine"
-description = "Headless modelling engine facade for qymcad-mcp (QymCAD 0.2 port in progress: every operation is a stub)."
+description = "Headless modelling engine facade for qymcad-mcp (QymCAD 0.2 port in progress)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,27 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+qymcad-session.workspace = true
+qymcad-ops.workspace = true
+qymcad-doc.workspace = true
+qymcad-rebuild.workspace = true
+qymcad-occt.workspace = true
+qymcad-kernel-port.workspace = true
+qymcad-jobs.workspace = true
+qymcad-threads.workspace = true
+qymcad-home.workspace = true
+qymcad-settings.workspace = true
+qymcad-view.workspace = true
+qymcad-value.workspace = true
+qymcad-math.workspace = true
+qymcad-phrase.workspace = true
+qymcad-words.workspace = true
+qymcad-notice.workspace = true
+qymcad-io.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -1,0 +1,402 @@
+//! Wire representation and reporting of the current derived revision.
+
+use crate::Id;
+use serde::Serialize;
+
+/// A problem attached to a timeline node after a rebuild.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct NodeIssue {
+    pub node: Id,
+    pub name: String,
+    pub message: String,
+}
+
+/// `name (id): message`, the one way a node's problem reads in an error or a warning list.
+impl std::fmt::Display for NodeIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}): {}", self.name, self.node, self.message)
+    }
+}
+
+/// A body that is a current result of the model (not consumed by a later feature).
+/// Serialized through [`BodyWire`]: placement fields appear only in documents with assembly structure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyInfo {
+    pub id: Id,
+    pub name: String,
+    /// Native Part owning this body's producing feature, when present.
+    pub owner_part: Option<Id>,
+    /// Body-local to world rigid placement, row-major 3×4.
+    pub world_transform: [f64; 12],
+    /// Localised native body label, independent of the producing feature's name.
+    pub body_name: String,
+    /// This body id's own persisted visibility, independent of consumed sources.
+    pub visible: bool,
+    /// Native resolved lineage colour, including palette fallback.
+    pub color_rgb: [u8; 3],
+    /// Map membership of the lineage root: manual or palette.
+    pub color_source: &'static str,
+    /// Exact OCCT volume in mm³ when available. A sheet has zero volume.
+    pub volume: Option<f64>,
+    /// A sheet according to the native rebuild.
+    pub sheet: bool,
+    /// Square millimeters from the native display mesh.
+    pub area: f64,
+    /// Native local mesh bounds, in mm. JSON coordinates use four decimals.
+    pub bbox: [f64; 6],
+    pub bbox_frame: &'static str,
+    /// Bounds in the owning Part's local frame, mm.
+    pub bbox_local: [f64; 6],
+    /// Bounds in world space, mm; rotated B-reps use the transformed local bound corners.
+    pub bbox_world: [f64; 6],
+    /// Whether the document has assembly structure (several Parts or a non-identity placement). Plain
+    /// single-Part documents omit the placement fields so their results keep the pre-assembly shape.
+    pub placement_fields: bool,
+}
+
+#[derive(Serialize)]
+struct BodyWire<'a> {
+    id: Id,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_part: Option<Option<Id>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world_transform: Option<&'a [f64; 12]>,
+    body_name: &'a str,
+    visible: bool,
+    color_rgb: [u8; 3],
+    color_source: &'static str,
+    volume_mm3: Option<f64>,
+    sheet: bool,
+    area_mm2: f64,
+    #[serde(serialize_with = "serialize_coordinates")]
+    bbox: &'a [f64; 6],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bbox_frame: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_coordinates")]
+    bbox_local: Option<&'a [f64; 6]>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_coordinates")]
+    bbox_world: Option<&'a [f64; 6]>,
+}
+
+fn serialize_opt_coordinates<S: serde::Serializer>(values: &Option<&[f64; 6]>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    values.map(|v| v.map(round_coordinate)).serialize(serializer)
+}
+
+impl Serialize for BodyInfo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let extra = self.placement_fields;
+        BodyWire {
+            id: self.id,
+            name: &self.name,
+            owner_part: extra.then_some(self.owner_part),
+            world_transform: extra.then_some(&self.world_transform),
+            body_name: &self.body_name,
+            visible: self.visible,
+            color_rgb: self.color_rgb,
+            color_source: self.color_source,
+            volume_mm3: self.volume,
+            sheet: self.sheet,
+            area_mm2: self.area,
+            bbox: &self.bbox,
+            bbox_frame: extra.then_some(self.bbox_frame),
+            bbox_local: extra.then_some(&self.bbox_local),
+            bbox_world: extra.then_some(&self.bbox_world),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Four-decimal presentation only; internal model values retain full precision.
+fn round_coordinate(value: f64) -> f64 {
+    let scaled = value * 10_000.0;
+    let rounded = if scaled.is_finite() { scaled.round() / 10_000.0 } else { value };
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
+pub(crate) fn serialize_coordinates<const N: usize, S: serde::Serializer>(
+    values: &[f64; N],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    values.map(round_coordinate).serialize(serializer)
+}
+
+pub(crate) fn serialize_coordinate<S: serde::Serializer>(value: &f64, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    round_coordinate(*value).serialize(serializer)
+}
+
+/// What a rebuild produced.
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct Rebuild {
+    pub errors: Vec<NodeIssue>,
+    pub warnings: Vec<NodeIssue>,
+    /// Informational notices from the document or this call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    pub bodies: Vec<BodyInfo>,
+    /// Native assembly state and separate joint diagnostics.
+    /// Null (and omitted) for documents without joints, mates or relations.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    // PORT-STUB: structured joint/assembly diagnostics are deferred.
+    pub assembly: serde_json::Value,
+}
+
+use crate::error::{Error, Result};
+use crate::session::{words, Session};
+use qymcad_doc::{AnyId, BodyRef, Node, Visibility};
+use qymcad_kernel_port::{Answer, Question};
+use qymcad_math::{Box3, Placement};
+use qymcad_notice::{FaultRow, FaultSource};
+use qymcad_phrase::{Said, Tone};
+use qymcad_rebuild::{AskAnswer, BodyAsk, BodyKey, NodeOutcome, RebuildEnd, Sheetness, UnbuiltCause};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(crate) struct Health {
+    faults: Arc<Vec<FaultRow>>,
+    nodes: BTreeMap<qymcad_doc::Id<Node>, NodeOutcome>,
+    ended: RebuildEnd,
+}
+
+fn aborts_edit(tone: Tone) -> bool {
+    tone == Tone::Error
+}
+
+impl Session {
+    pub(crate) fn health(&self) -> Health {
+        let read = self.native.read();
+        let derived = read.derived();
+        let nodes = derived
+            .nodes()
+            .iter()
+            .filter(|(_, node)| matches!(node.outcome, NodeOutcome::Failed { .. } | NodeOutcome::Unbuilt { .. }))
+            .map(|(id, node)| (*id, node.outcome.clone()))
+            .collect();
+        Health { faults: read.faults(), nodes, ended: derived.report().ended.clone() }
+    }
+
+    pub(crate) fn check_health(&self, before: &Health) -> Result<()> {
+        let now = self.health();
+        let mut problems: Vec<_> = now
+            .faults
+            .iter()
+            .filter(|row| aborts_edit(row.notice.tone) && !before.faults.contains(row))
+            .map(|row| self.fault_issue(row).to_string())
+            .collect();
+        problems.extend(
+            now.nodes
+                .iter()
+                .filter(|(id, outcome)| before.nodes.get(id) != Some(outcome))
+                .filter(|(id, _)| {
+                    !now.faults.iter().any(|row| {
+                        aborts_edit(row.notice.tone) && row.source == FaultSource::Node { node: **id } && !before.faults.contains(row)
+                    })
+                })
+                .filter_map(|(id, outcome)| self.node_issue(*id, outcome))
+                .map(|issue| issue.to_string()),
+        );
+        if now.ended != before.ended {
+            problems.extend(rebuild_problem(&now.ended));
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Rebuild(problems))
+        }
+    }
+
+    fn fault_issue(&self, row: &FaultRow) -> NodeIssue {
+        let record = match &row.source {
+            FaultSource::Node { node } => Some(AnyId::Node(*node)),
+            FaultSource::Value { key } => qymcad_doc::value_record(key),
+            FaultSource::Assembly { at } => Some(*at),
+            FaultSource::Audit { .. } | FaultSource::Opened => None,
+        };
+        let read = self.native.read();
+        NodeIssue {
+            node: record.map_or(0, qymcad_doc::raw_of),
+            name: record.map_or_else(|| "Document".into(), |id| words().name(&qymcad_doc::display_name(&read.doc(), id))),
+            message: words().say(&row.notice.phrase),
+        }
+    }
+
+    fn node_issue(&self, id: qymcad_doc::Id<Node>, outcome: &NodeOutcome) -> Option<NodeIssue> {
+        let message = match outcome {
+            NodeOutcome::Failed { refusal, .. } => words().say(&refusal.phrase()),
+            NodeOutcome::Unbuilt { cause: UnbuiltCause::InputNotBuilt { maker } } => {
+                format!("Input {} ({}) was not built", self.native_node_name(*maker), maker.raw())
+            }
+            NodeOutcome::Unbuilt { cause: UnbuiltCause::InputSuppressed { maker } } => {
+                format!("Input {} ({}) is suppressed", self.native_node_name(*maker), maker.raw())
+            }
+            NodeOutcome::Unbuilt { cause: UnbuiltCause::Stopped } => "Rebuild stopped before this node".into(),
+            _ => return None,
+        };
+        Some(NodeIssue { node: id.raw(), name: self.native_node_name(id), message })
+    }
+
+    pub(crate) fn diagnostics(&self) -> Rebuild {
+        let health = self.health();
+        let mut result = Rebuild::default();
+        let Rebuild { errors, warnings, notes, .. } = &mut result;
+        for row in health.faults.iter() {
+            match row.notice.tone {
+                Tone::Error | Tone::Refusal => errors.push(self.fault_issue(row)),
+                Tone::Warning => warnings.push(self.fault_issue(row)),
+                Tone::Info | Tone::Done => notes.push(words().say(&row.notice.phrase)),
+            }
+        }
+        // A node deliberately downstream of a suppressed input stays unbuilt by design.
+        for (id, outcome) in &health.nodes {
+            if matches!(outcome, NodeOutcome::Unbuilt { cause: UnbuiltCause::InputNotBuilt { .. } | UnbuiltCause::Stopped }) {
+                errors.extend(self.node_issue(*id, outcome));
+            }
+        }
+        errors.extend(rebuild_problem(&health.ended).map(|message| NodeIssue { node: 0, name: "Document".into(), message }));
+        let read = self.native.read();
+        for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
+            let message = if key.slot.index != 0 {
+                Some(format!("Body slot {} has no numeric wire id at this port stage", key.slot.index))
+            } else if body.sheet == Sheetness::Solid && (self.volume_revision != Some(read.head().rev) || !self.volumes.contains_key(key)) {
+                Some("Exact body volume is unavailable".into())
+            } else {
+                None
+            };
+            warnings.extend(message.map(|message| NodeIssue { node: key.node.raw(), name: self.native_node_name(key.node), message }));
+        }
+        result
+    }
+
+    // Hydrate native B-reps (including cache-only bodies on open), then ask for exact volumes.
+    // The revision stamp prevents a failed call from reusing measurements from its abandoned head.
+    pub(crate) fn refresh_volumes(&mut self) {
+        let read = self.native.read();
+        if self.volume_revision == Some(read.head().rev) {
+            return;
+        }
+        let keys: Vec<_> = read
+            .derived()
+            .bodies()
+            .iter()
+            .filter(|(key, body)| key.slot.index == 0 && body.consumed_by.is_none() && body.sheet == Sheetness::Solid)
+            .map(|(key, _)| *key)
+            .collect();
+        let asks: Vec<_> = keys
+            .into_iter()
+            .filter_map(|key| {
+                let body = key.kernel().ok()?;
+                Some((key, BodyAsk { reads: vec![key], question: Question::Volume { body } }))
+            })
+            .collect();
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut pending = asks;
+        self.volumes.clear();
+        while !pending.is_empty() {
+            pending.retain(|(key, ask)| match self.native.ask_kernel(ask) {
+                AskAnswer::Answer(Answer::Volume(volume)) if volume.mm3.is_finite() => {
+                    self.volumes.insert(*key, volume.mm3);
+                    false
+                }
+                AskAnswer::NotReady | AskAnswer::Busy => true,
+                _ => false,
+            });
+            if pending.is_empty() || Instant::now() >= deadline || self.settle().is_err() {
+                break;
+            }
+        }
+        self.volume_revision = Some(self.native.read().head().rev);
+    }
+
+    pub fn current_rebuild(&self) -> Rebuild {
+        Rebuild { bodies: self.result_bodies(), ..self.diagnostics() }
+    }
+
+    pub fn result_bodies(&self) -> Vec<BodyInfo> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let derived = read.derived();
+        let placement_fields = self.has_assembly_structure();
+        derived
+            .bodies()
+            .iter()
+            .filter(|(key, body)| key.slot.index == 0 && body.consumed_by.is_none())
+            .map(|(key, body)| {
+                let mesh = body.built.mesh();
+                let sheet = body.sheet == Sheetness::Sheet;
+                let volume = if sheet {
+                    Some(0.0)
+                } else {
+                    self.volumes.get(key).filter(|_| self.volume_revision == Some(read.head().rev)).copied()
+                };
+                let world = qymcad_doc::component_world(&doc, body.owner, derived.assembly()).unwrap_or(Placement::IDENTITY);
+                let bbox_local = bounds(mesh.bounds());
+                let bbox_world = bounds(body.world_box(world));
+                let color = doc.colours().of_part(body.owner, doc.components());
+                BodyInfo {
+                    id: key.node.raw(),
+                    name: self.native_node_name(key.node),
+                    owner_part: Some(body.owner.raw()),
+                    world_transform: world.rows().values,
+                    body_name: self.body_name(*key),
+                    visible: doc.body_marks().visibility(BodyRef::from(*key)) == Visibility::Shown,
+                    color_rgb: [color.r, color.g, color.b],
+                    // PORT-STUB: part override is observable, the distinction between manual and imported is not.
+                    color_source: if doc.colours().parts.contains_key(&body.owner) { "part_override" } else { "palette" },
+                    // PORT-STUB: a bare mesh has no exact solid volume.
+                    volume,
+                    sheet,
+                    // PORT-STUB: the public display mesh is available, not the old fixed-deflection reporting mesh.
+                    area: mesh.placed_triangles().map(|triangle| triangle.area()).sum(),
+                    bbox: bbox_local,
+                    bbox_frame: "part_local",
+                    bbox_local,
+                    bbox_world,
+                    placement_fields,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn body_name(&self, key: BodyKey) -> String {
+        let read = self.native.read();
+        read.doc()
+            .body_marks()
+            .name(BodyRef::from(key))
+            .map_or_else(|| self.native_node_name(key.node), |name| words().name(&qymcad_doc::shown_name(name)))
+    }
+}
+
+fn bounds(box3: Box3) -> [f64; 6] {
+    match box3 {
+        Box3::Spanned(span) => [span.min.x, span.min.y, span.min.z, span.max.x, span.max.y, span.max.z],
+        Box3::Empty => [0.0; 6],
+    }
+}
+
+fn rebuild_problem(end: &RebuildEnd) -> Option<String> {
+    match end {
+        RebuildEnd::Done => None,
+        RebuildEnd::Stopped => Some("QymCAD rebuild stopped".into()),
+        RebuildEnd::Panicked => Some("QymCAD rebuild panicked".into()),
+        RebuildEnd::Failed { refusal } => Some(words().say(&refusal.phrase())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_error_tone_aborts_for_a_new_fault() {
+        assert!(aborts_edit(Tone::Error));
+        for tone in [Tone::Info, Tone::Done, Tone::Warning, Tone::Refusal] {
+            assert!(!aborts_edit(tone), "{tone:?}");
+        }
+    }
+}

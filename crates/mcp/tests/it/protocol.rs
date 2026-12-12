@@ -1216,3 +1216,55 @@ fn sketch_info_reports_actual_hole_edge_detachment_over_stdio() {
     c.ok("undo", json!({}));
     assert_eq!(c.ok("sketch_info", json!({"sketch":"projection"}))["entities"][0]["projection_state"], "attached");
 }
+
+#[test]
+fn parameter_edits_undo_and_save_round_trip_over_stdio() {
+    let path = crate::scratch::path("stage1b-protocol.qcad");
+    let mut c = Client::start();
+    c.init();
+    c.ok("doc_new", json!({}));
+    c.ok("param_set", json!({"name":"Width","value":20}));
+    c.ok("param_set", json!({"name":"Half","value":"Width / 2"}));
+    let before = c.ok("doc_info", json!({}));
+    assert_eq!(
+        before["params"],
+        json!([
+            {"name":"Width","expr":"20","value":20.0},
+            {"name":"Half","expr":"Width / 2","value":10.0}
+        ])
+    );
+    c.ok("param_set", json!({"name":"Width","value":30}));
+    let restored = c.ok("undo", json!({}));
+    assert_eq!(restored["undone"]["tool"], "param_set");
+    assert_eq!(restored["undone"]["arguments"], json!({"name":"Width","value":30}));
+    assert_eq!(restored["params"], before["params"]);
+    assert_eq!(c.ok("doc_save", json!({"path":path}))["replaced"], false);
+    c.ok("doc_new", json!({}));
+    assert_eq!(c.ok("doc_info", json!({}))["params"], json!([]));
+    let opened = c.ok("doc_open", json!({"path":path}));
+    assert_eq!(opened["doc"]["params"], before["params"]);
+    c.ok("param_delete", json!({"name":"Half"}));
+    assert_eq!(c.ok("doc_info", json!({}))["params"].as_array().unwrap().len(), 1);
+    assert_eq!(c.ok("doc_save", json!({}))["replaced"], true);
+    assert!(path.with_extension("qcad.bak").is_file());
+}
+
+#[test]
+fn opening_and_saving_legacy_file_reports_upgrade_over_stdio() {
+    let path = crate::scratch::path("stage1b-protocol-legacy.qcad");
+    let original = include_bytes!("../../../engine/tests/fixtures/hanging_shelf.qcad");
+    std::fs::write(&path, original).unwrap();
+    let mut c = Client::start();
+    c.init();
+    let opened = c.ok("doc_open", json!({"path":path}));
+    assert!(!opened["doc"]["bodies"].as_array().unwrap().is_empty());
+    assert!(!opened["rebuild"]["notes"].as_array().unwrap().is_empty());
+    assert_eq!(c.ok("doc_info", json!({}))["bodies"], opened["doc"]["bodies"]);
+    let saved = c.ok("doc_save", json!({}));
+    assert_eq!(saved["replaced"], true);
+    assert!(saved["note"].as_str().unwrap().contains(".qcad.pre-0.2.bak"));
+    assert_eq!(std::fs::read(path.with_extension("qcad.bak")).unwrap(), original);
+    assert!(c.ok("doc_save", json!({})).get("note").is_none());
+    assert_eq!(std::fs::read(path.with_extension("qcad.pre-0.2.bak")).unwrap(), original);
+    assert!(c.ok("doc_open", json!({"path":path}))["rebuild"].get("notes").is_none());
+}

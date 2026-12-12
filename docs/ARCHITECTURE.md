@@ -1,5 +1,23 @@
 # Architecture
 
+## QymCAD 0.2 port, stage 1b
+
+Only the document, parameter and session-history paths have moved to the new API. The descriptions of the
+0.1.1 engine below are historical reference for the remaining port stages.
+
+| Engine module | Owns |
+|---|---|
+| `session.rs` | Native Inline session, process-wide OCCT factory and thread pool, isolated Home, English catalogue, and job settling |
+| `history.rs` | Tool boundary, checked native rollback, grouped undo/redo, and retained tool call metadata |
+| `files.rs` | Native open, private SaveAs staging and publication, user path, migration note, and the saved lineage guard |
+| `info.rs` | Document, timeline and component snapshots, and numeric/name resolution |
+| `report.rs` | Native faults, node outcomes, result bodies, exact kernel volume, and display-mesh area and bounds |
+| `params.rs` | Native parameter requests, exact name policy and expression-use checks |
+
+The registry propagates rollback errors even if the tool handler already returned an error. The engine
+exposes grouped redo. The existing MCP tool list is frozen at this stage. See
+[ADR 0065](adr/0065-qymcad-02-session.md).
+
 ## Layers
 ```
 MCP client (Claude, ...)

@@ -1,6 +1,7 @@
 use qymcad_mcp::{app_version_note, calllog::CallLog, instructions_with_log, tools::Registry, transport::Server};
 
 fn main() {
+    qymcad_engine::bound_kernel_heaps();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--dump-tools") => print!("{}", Registry::new().markdown()),

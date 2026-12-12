@@ -38,7 +38,7 @@ pub fn tools() -> Vec<Tool> {
             "doc_new",
             "Start a new document with one empty part (replaces the open document; save it first if needed).",
             |st, _: NoArgs| {
-                st.session = Some(Session::new_part());
+                st.session = Some(Session::new_part().map_err(err)?);
                 Ok(json!({ "ok": true, "qymcad_version": qymcad_engine::QYMCAD_VERSION }))
             },
         ),
@@ -66,7 +66,7 @@ pub fn tools() -> Vec<Tool> {
                     .map_err(|e| format!("cannot inspect save target: {e}"))?.unwrap_or(false);
                 let path = s.save_with_overwrite(target.as_deref(), a.allow_empty, a.overwrite).map_err(err)?;
                 let mut out = json!({ "saved": path.display().to_string(), "replaced": replaced });
-                if let Some(note) = s.edge_anchor_note() {
+                if let Some(note) = s.save_note().or_else(|| s.edge_anchor_note()) {
                     out["note"] = json!(note);
                 }
                 Ok(out)

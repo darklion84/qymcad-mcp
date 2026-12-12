@@ -1,19 +1,48 @@
 //! Session history and guarded native timeline deletion.
 
-use crate::error::Error;
-use crate::error::Result;
-use crate::session::Rebuild;
-use crate::session::Session;
+use crate::error::{Error, Result};
+use crate::report::Health;
+use crate::session::{Rebuild, Session, NATIVE_UNDO_CAP};
 use crate::Id;
+use qymcad_doc::{AnyId, DocKey, DocRev, UndoOutcome};
+use qymcad_ops::OpRequest;
+use qymcad_settings::UndoCap;
+use std::collections::VecDeque;
+use std::ops::Range;
 
 /// Retain at most this many successful modelling tool calls per open document.
 pub const UNDO_LIMIT: usize = 16;
 
-/// A restore point of an open document. Stage 1a: the document state lives in QymCAD 0.2 and is not held here yet,
-/// only what the MCP layer records about the call.
+/// A settled native boundary and the tool metadata to commit with it.
 pub struct Snapshot {
+    before: Boundary,
+    health: Health,
     call: Option<ToolCall>,
     created_node: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Boundary {
+    key: DocKey,
+    revision: DocRev,
+    undo: usize,
+    redo: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ToolHistory {
+    undo: VecDeque<Group>,
+    redo: Vec<Group>,
+    dropped: bool,
+    editing: bool,
+    broken: bool,
+}
+
+struct Group {
+    before: DocKey,
+    after: DocKey,
+    depths: Range<usize>,
+    call: Option<ToolCall>,
 }
 
 /// The successful modelling call represented by a history entry.
@@ -25,7 +54,8 @@ pub struct ToolCall {
     pub arguments: serde_json::Value,
 }
 
-/// Restored geometry and diagnostics, without regenerating the exact retained B-reps.
+/// Current geometry and diagnostics after a native history move.
+#[derive(Debug)]
 pub struct Undone {
     pub call: Option<ToolCall>,
     pub rebuild: Rebuild,
@@ -108,16 +138,6 @@ impl Snapshot {
 #[allow(unused_variables)]
 impl Session {
     // PORT-STUB
-    /// Start a modelling tool call on independent shapes, retaining the original handles for rollback/undo.
-    pub fn begin_tool_edit(&mut self) -> Result<Snapshot> {
-        Err(Error::NotPorted("begin_tool_edit"))
-    }
-
-    // PORT-STUB
-    /// End a tool call. Failures restore exact state and never consume an undo entry.
-    pub fn finish_tool_edit(&mut self, snapshot: Snapshot, success: bool) {}
-
-    // PORT-STUB
     /// Delete a timeline node; cascade explicitly deletes its transitive dependents first.
     /// The native operation cleanup restores the consumed source body as the current result.
     /// Projection sources refuse in either mode; explicitly delete the projecting sketches first.
@@ -139,12 +159,291 @@ impl Session {
     pub fn history_rollback(&mut self, after: Option<Id>, position: Option<&str>) -> Result<RollbackResult> {
         Err(Error::NotPorted("history_rollback"))
     }
+}
 
-    // PORT-STUB
-    /// Restore the last successful modelling tool call, without regenerating the retained geometry.
-    /// Precondition: the current thread must not hold `qymcad_kernel::kernel_gate()`;
-    /// restored body metrics acquire the gate internally.
+impl Session {
+    fn boundary(&self) -> Boundary {
+        let read = self.native.read();
+        let names = read.names();
+        Boundary { key: read.head().key, revision: read.head().rev, undo: names.undo.len(), redo: names.redo.len() }
+    }
+
+    /// Recovery saves remain possible if a native move did not reach its expected boundary.
+    pub fn history_is_broken(&self) -> bool {
+        self.history.broken
+    }
+
+    fn require_idle(&mut self) -> Result<()> {
+        if self.history.broken {
+            return Err(Error::Internal("native history is out of sync; reopen the document before editing".into()));
+        }
+        self.settle()?;
+        let read = self.native.read();
+        if read.sketch_scope().is_some() || read.names().gesture.is_some() {
+            return Err(Error::Internal("cannot start a tool while a native sketch scope or gesture is open".into()));
+        }
+        Ok(())
+    }
+
+    /// Begin a server call at a settled native history boundary.
+    pub fn begin_tool_edit(&mut self) -> Result<Snapshot> {
+        self.require_idle()?;
+        if self.history.editing {
+            return Err(Error::Internal("a tool edit is already open".into()));
+        }
+        self.history.editing = true;
+        Ok(Snapshot { before: self.boundary(), health: self.health(), call: None, created_node: None })
+    }
+
+    /// Validate the resulting head, then retain the whole call or take back every step it made.
+    pub fn finish_tool_edit(&mut self, snapshot: Snapshot, keep: bool) -> Result<()> {
+        self.history.editing = false;
+        let settled = self.settle();
+        let after = self.boundary();
+        let validation = settled.and_then(|()| {
+            self.check_health(&snapshot.health)?;
+            if after.undo < snapshot.before.undo
+                || (after.undo == snapshot.before.undo && after.key != snapshot.before.key)
+                || after.undo >= NATIVE_UNDO_CAP as usize
+            {
+                return Err(Error::Internal("native history lost the tool boundary".into()));
+            }
+            Ok(())
+        });
+        if !keep || validation.is_err() {
+            if let Err(rollback) = self.rollback_tool(snapshot.before) {
+                return match validation {
+                    Err(cause) => Err(Error::rollback_failed(cause, &rollback)),
+                    Ok(()) => Err(rollback),
+                };
+            }
+            return if keep { validation } else { Ok(()) };
+        }
+        let mut call = snapshot.call;
+        if let (Some(call), Some(node)) = (&mut call, snapshot.created_node) {
+            let name = self.node_name(node);
+            let blank_name = call.arguments["name"].as_str().is_some_and(|name| name.trim().is_empty());
+            if !blank_name && !name.trim().is_empty() {
+                call.label = name;
+            }
+        }
+        self.history.redo.clear();
+        self.history.undo.push_back(Group {
+            before: snapshot.before.key,
+            after: after.key,
+            depths: snapshot.before.undo..after.undo,
+            call,
+        });
+        if self.history.undo.len() > UNDO_LIMIT {
+            self.history.undo.pop_front();
+            self.history.dropped = true;
+            // Keep the native depth from saturating during a long-lived server session.
+            // These are all the steps that still belong to an undoable server call.
+            let first = self.history.undo.front().expect("retained calls").depths.start;
+            // Native settings keep at least one step even if all retained groups are no-ops.
+            let prefix = first.min(after.undo.saturating_sub(1));
+            for retained in &mut self.history.undo {
+                retained.depths.start -= prefix;
+                retained.depths.end -= prefix;
+            }
+            let mut general = self.native.read().general().clone();
+            general.undo_cap = UndoCap((after.undo - prefix) as u32);
+            self.native.settings_changed(general.clone());
+            general.undo_cap = UndoCap(NATIVE_UNDO_CAP);
+            self.native.settings_changed(general);
+        }
+        Ok(())
+    }
+
+    fn rollback_tool(&mut self, before: Boundary) -> Result<()> {
+        let result = (|| {
+            let at_cap = self.boundary().undo >= NATIVE_UNDO_CAP as usize;
+            loop {
+                let current = self.boundary();
+                if current.key == before.key && (current.undo <= before.undo || at_cap) {
+                    if current.redo != before.redo || current.revision != before.revision {
+                        self.history.redo.clear();
+                    }
+                    if current.undo != before.undo || at_cap {
+                        // The document was restored, but the native history may have evicted a prefix.
+                        self.history.undo.clear();
+                        self.history.dropped = true;
+                    }
+                    self.settle()?;
+                    self.refresh_volumes();
+                    return Ok(());
+                }
+                if (!at_cap && current.undo <= before.undo) || !matches!(self.native.take_back(), UndoOutcome::Undone { .. }) {
+                    return Err(Error::Internal(format!(
+                        "rollback did not restore document key {:?}; current key is {:?}",
+                        before.key, current.key
+                    )));
+                }
+                self.history.redo.clear();
+                self.settle()?;
+                if self.boundary().undo + 1 != current.undo {
+                    return Err(Error::Internal("native take_back did not remove exactly one history step".into()));
+                }
+            }
+        })();
+        if result.is_err() && self.boundary().key != before.key {
+            self.history.broken = true;
+        }
+        result
+    }
+
+    /// A mutation with checked native diagnostics, also atomic when used without the MCP registry.
+    pub(crate) fn edit(&mut self, request: &OpRequest, tool: &str, arguments: serde_json::Value) -> Result<Vec<AnyId>> {
+        let snapshot = if self.history.editing {
+            None
+        } else {
+            let mut snapshot = self.begin_tool_edit()?;
+            snapshot.record_call(tool, arguments);
+            Some(snapshot)
+        };
+        let health = self.health();
+        let result = self.run(request).and_then(|made| {
+            self.check_health(&health)?;
+            Ok(made)
+        });
+        if let Some(snapshot) = snapshot {
+            if let Err(rollback) = self.finish_tool_edit(snapshot, result.is_ok()) {
+                return Err(match result {
+                    Err(error) => Error::rollback_failed(error, &rollback),
+                    Ok(_) => rollback,
+                });
+            }
+        }
+        result
+    }
+
+    /// Walk all the native steps made by the last successful server call.
     pub fn undo(&mut self) -> Result<Undone> {
-        Err(Error::NotPorted("undo"))
+        self.walk_history(false)
+    }
+
+    /// Reapply the last group taken back by server undo.
+    pub fn redo(&mut self) -> Result<Undone> {
+        self.walk_history(true)
+    }
+
+    fn walk_history(&mut self, redo: bool) -> Result<Undone> {
+        self.require_idle()?;
+        if self.history.editing {
+            return Err(Error::Internal("cannot navigate history during a tool edit".into()));
+        }
+        let start = self.boundary();
+        let group = if redo { self.history.redo.last() } else { self.history.undo.back() };
+        let group = group.ok_or_else(|| {
+            Error::Invalid(if redo {
+                "nothing to redo".into()
+            } else if self.history.dropped {
+                format!("history limit reached ({UNDO_LIMIT}): older calls cannot be undone")
+            } else {
+                "nothing to undo in this document".into()
+            })
+        })?;
+        let (expected, target) = if redo {
+            ((group.before, group.depths.start), (group.after, group.depths.end))
+        } else {
+            ((group.after, group.depths.end), (group.before, group.depths.start))
+        };
+        let steps = group.depths.len();
+        let call = group.call.clone();
+        if (start.key, start.undo) != expected || (redo && start.redo < steps) {
+            return Err(Error::Invalid("this tool call is no longer reachable in native history".into()));
+        }
+
+        let moved = (|| {
+            for _ in 0..steps {
+                self.move_history_step(redo)?;
+            }
+            let end = self.boundary();
+            if (end.key, end.undo) != target {
+                return Err(Error::Internal(format!(
+                    "native history did not reach group boundary {:?}; current key and depth are {:?}",
+                    target,
+                    (end.key, end.undo)
+                )));
+            }
+            Ok(())
+        })();
+        if let Err(cause) = moved {
+            let action = if redo { "redo" } else { "undo" };
+            return match self.restore_history_start(start, redo) {
+                Ok(()) => Err(Error::Invalid(format!("{action} was not completed; the document is unchanged: {cause}"))),
+                Err(recovery) => {
+                    self.history.broken = true;
+                    Err(Error::Internal(format!(
+                        "{action} failed and left the document in an intermediate state. Save under a new name and reopen the document. {cause}; {recovery}"
+                    )))
+                }
+            };
+        }
+        if redo {
+            self.history.undo.extend(self.history.redo.pop());
+        } else {
+            self.history.redo.extend(self.history.undo.pop_back());
+        }
+        self.refresh_volumes();
+        Ok(Undone { call, rebuild: self.current_rebuild() })
+    }
+
+    fn move_history_step(&mut self, redo: bool) -> Result<()> {
+        let outcome = if redo { self.native.redo() } else { self.native.undo() };
+        if !matches!((redo, outcome), (true, UndoOutcome::Redone { .. }) | (false, UndoOutcome::Undone { .. })) {
+            return Err(Error::Internal("native history refused a step inside a server group".into()));
+        }
+        self.settle()
+    }
+
+    fn restore_history_start(&mut self, start: Boundary, redo: bool) -> Result<()> {
+        let mut current = self.boundary();
+        let needed = if redo { current.undo.checked_sub(start.undo) } else { start.undo.checked_sub(current.undo) };
+        let needed = needed.ok_or_else(|| Error::Internal("native history moved in the opposite direction".into()))?;
+        for _ in 0..needed {
+            self.move_history_step(!redo)?;
+            let previous = current.undo;
+            current = self.boundary();
+            let step = if redo { current.undo.checked_add(1) } else { current.undo.checked_sub(1) };
+            if step != Some(previous) {
+                return Err(Error::Internal("reversing a native step did not move one position".into()));
+            }
+        }
+        self.settle()?;
+        let restored = self.boundary();
+        if (restored.key, restored.undo) != (start.key, start.undo) {
+            return Err(Error::Internal(format!("history recovery did not restore key {:?} at depth {}", start.key, start.undo)));
+        }
+        self.refresh_volumes();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_boundary_mismatch_replays_the_native_steps_back_to_the_start() {
+        let mut session = Session::new_part().unwrap();
+        let initial = session.native.read().head().key;
+        let snapshot = session.begin_tool_edit().unwrap();
+        session.param_set("width", &20.0.into()).unwrap();
+        session.param_set("width", &30.0.into()).unwrap();
+        session.finish_tool_edit(snapshot, true).unwrap();
+        let start = session.native.read().head().key;
+        let history = session.native.read().names();
+        // Force a boundary verification failure after the real native undo steps.
+        session.history.undo.back_mut().unwrap().before = start;
+        let error = session.undo().unwrap_err().to_string();
+        assert!(error.contains("undo was not completed; the document is unchanged"), "{error}");
+        assert_eq!(session.native.read().head().key, start);
+        assert_eq!(session.native.read().names(), history);
+        assert_eq!(session.params()[0].value, Some(30.0));
+        assert!(!session.history_is_broken());
+        session.history.undo.back_mut().unwrap().before = initial;
+        session.undo().unwrap();
+        assert!(session.params().is_empty());
     }
 }

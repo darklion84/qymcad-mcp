@@ -1,8 +1,7 @@
 //! Headless modelling engine facade for qymcad-mcp.
 //!
-//! QymCAD 0.2 port in progress (stage 1a): this crate has the public facade of the 0.1.1 engine (argument and response types, the
-//! `Session` method signatures) and no dependency on QymCAD. Every `Session` method is a stub (tagged in its source) that returns
-//! `Error::NotPorted` or an empty value. The 0.1.1 engine is kept as a reference in `legacy/engine-0.1.1`.
+//! The document, parameter and history path uses the QymCAD 0.2 session. Geometry authoring tools
+//! tagged PORT-STUB are pending the next port stages. The 0.1.1 engine is in `legacy/engine-0.1.1`.
 
 mod appearance;
 mod assembly;
@@ -13,6 +12,7 @@ mod dimensions;
 mod error;
 mod export;
 mod features;
+mod files;
 mod history;
 mod hole_sketch;
 mod import_tool;
@@ -30,6 +30,7 @@ mod primitive;
 mod rename;
 mod render;
 mod reorder;
+mod report;
 mod revolve;
 mod session;
 mod sketch;
@@ -74,7 +75,7 @@ pub use rename::{RenameResult, RenameTarget, RenamedTarget};
 pub use render::{Rendered, View, RENDER_BACKGROUND, RENDER_MAX_SIDE, RENDER_MIN_SIDE};
 pub use reorder::{RehostedSketch, ReorderResult, RewiredFeature};
 pub use revolve::Revolve;
-pub use session::{BodyInfo, NodeIssue, Rebuild, Session};
+pub use session::{bound_kernel_heaps, BodyInfo, NodeIssue, Rebuild, Session};
 pub use sketch::{
     Added, AddedPoint, ArcSpec, BaseName, BreakSpec, ConstrainSpec, Constrained, ConstraintInfo, ConstraintKind, ConstructionEdit,
     ConstructionState, ContourInfo, CornerSize, CornerSpec, CurvePickSpec, CurveQuery, DistAxis, EditedSketch, EllipseArcSpec, EllipseSpec,
@@ -114,3 +115,6 @@ mod version_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod stage1b_tests;

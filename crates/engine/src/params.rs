@@ -1,37 +1,121 @@
-//! Document parameters (`name = expression`), the global drivers of a parametric part.
+//! Document parameters, stored and evaluated by the native session.
 
-use crate::error::Error;
-use crate::error::Result;
-use crate::session::Rebuild;
-use crate::session::Session;
+use crate::error::{Error, Result};
+use crate::session::{words, Rebuild, Session};
 use crate::value::Num;
+use qymcad_doc::{AnyId, Id, ParamRec, ValueInput, ValueKey};
+use qymcad_ops::{NewParam, OpRequest, SetValue, ValueOp};
+use qymcad_phrase::Said;
+use qymcad_value::{Formula, Ident, IdentError};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ParamInfo {
     pub name: String,
     pub expr: String,
-    pub value: f64,
+    /// A faulty formula has no native evaluated number.
+    pub value: Option<f64>,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// Delete a parameter. Refused while an expression still uses it.
+    pub(crate) fn param_id(&self, name: &str) -> Option<Id<ParamRec>> {
+        self.native.read().doc().params().iter().find(|param| param.name.as_str() == name).map(|param| param.id)
+    }
+
+    /// Delete a parameter, refusing while a stored expression reads it.
     pub fn param_delete(&mut self, name: &str) -> Result<()> {
-        Err(Error::NotPorted("param_delete"))
+        let name = name.trim();
+        let read = self.native.read();
+        let doc = read.doc();
+        let param = doc.params().iter().find(|param| param.name.as_str() == name).ok_or_else(|| {
+            let hint = doc
+                .params()
+                .iter()
+                .find(|param| param.name.as_str().to_lowercase() == name.to_lowercase())
+                .map(|param| format!("; names are case-sensitive: did you mean `{}`?", param.name.as_str()))
+                .unwrap_or_default();
+            Error::NotFound(format!("parameter `{name}`{hint}"))
+        })?;
+        let id = param.id;
+        let users: std::collections::BTreeSet<_> = qymcad_doc::value_keys(&doc)
+            .filter(|entry| {
+                entry.key != ValueKey::Param(id)
+                    && matches!(entry.value.input(), ValueInput::Formula(formula) if formula.mentions(&param.name))
+            })
+            .map(|entry| match qymcad_doc::value_record(&entry.key) {
+                Some(AnyId::Param(id)) => format!("parameter `{}`", words().name(&qymcad_doc::display_name(&doc, AnyId::Param(id)))),
+                Some(AnyId::Node(id)) => format!("feature {} `{}`", id.raw(), self.native_node_name(id)),
+                Some(id) => format!("`{}`", words().name(&qymcad_doc::display_name(&doc, id))),
+                None => "another expression".into(),
+            })
+            .collect();
+        if !users.is_empty() {
+            return Err(Error::Invalid(format!(
+                "parameter `{name}` is used by {}; change those first",
+                users.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        self.edit(&OpRequest::Value(ValueOp::RemoveParam(id)), "param_delete", serde_json::json!({"name": name}))?;
+        self.refresh_volumes();
+        Ok(())
     }
 
-    // PORT-STUB
-    /// Create or change a parameter and rebuild everything that depends on it. Names are case-sensitive, as in
-    /// QymCAD 0.1.1; a new name that differs from an existing one only by case is refused (ADR 0021). The change
-    /// is rolled back if the model no longer rebuilds.
+    /// Create or change a case-sensitive parameter and rebuild its dependents.
     pub fn param_set(&mut self, name: &str, value: &Num) -> Result<Rebuild> {
-        Err(Error::NotPorted("param_set"))
+        let name = name.trim();
+        let ident = Ident::new(name).map_err(|error| {
+            Error::Invalid(match error {
+                IdentError::Constant { .. } => format!("`{name}` is a built-in constant in expressions; choose another parameter name"),
+                error => words().say(&error.phrase()),
+            })
+        })?;
+        let input = match value {
+            Num::Value(number) if number.is_finite() => ValueInput::Literal(*number),
+            Num::Value(number) => return Err(Error::Expr(format!("number {number} is not finite"))),
+            Num::Expr(text) => ValueInput::Formula(Formula::parse(text.trim()).map_err(|error| Error::Expr(words().say(&error.phrase())))?),
+        };
+        let request = match self.param_id(ident.as_str()) {
+            Some(id) => ValueOp::SetValue(SetValue { key: ValueKey::Param(id), input }),
+            None => {
+                let read = self.native.read();
+                let doc = read.doc();
+                if doc.names().given().iter().any(|given| given.name == ident) {
+                    return Err(Error::Invalid(format!(
+                        "`{name}` is a named dimension of a sketch, not a parameter; choose another name for the parameter"
+                    )));
+                }
+                let lower = name.to_lowercase();
+                if let Some(twin) = doc.params().iter().map(|param| param.name.as_str()).find(|twin| twin.to_lowercase() == lower) {
+                    return Err(Error::Invalid(format!(
+                        "parameter `{twin}` already exists and `{name}` differs from it only by letter case; names are case-sensitive, so use `{twin}` to change it, or choose a clearly different name"
+                    )));
+                }
+                if let Some(twin) = doc.names().given().iter().map(|given| given.name.as_str()).find(|twin| twin.to_lowercase() == lower) {
+                    return Err(Error::Invalid(format!(
+                        "named dimension `{twin}` already exists and `{name}` differs from it only by letter case; names are case-sensitive, so choose a clearly different name"
+                    )));
+                }
+                ValueOp::AddParam(NewParam { name: ident, value: input })
+            }
+        };
+        self.edit(&OpRequest::Value(request), "param_set", serde_json::json!({"name": name, "value": value}))?;
+        self.refresh_volumes();
+        Ok(self.current_rebuild())
     }
 
-    // PORT-STUB
     pub fn params(&self) -> Vec<ParamInfo> {
-        Vec::new()
+        let read = self.native.read();
+        read.doc()
+            .params()
+            .iter()
+            .map(|param| ParamInfo {
+                name: param.name.as_str().into(),
+                expr: match param.value.input() {
+                    ValueInput::Literal(number) => number.to_string(),
+                    ValueInput::Formula(formula) => formula.text().into(),
+                },
+                value: read.head().evaluation.number(&ValueKey::Param(param.id)).ok(),
+            })
+            .collect()
     }
 }

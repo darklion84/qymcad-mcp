@@ -97,13 +97,21 @@ fn run(tools: &[Tool], state: &mut State, arguments: Value) -> Result<Content, S
         Err(panic) => {
             // This boundary owns the snapshot: roll back here, then let `Registry::call` report and taint (ADR 0058).
             if let Ok(session) = state.doc() {
-                session.finish_tool_edit(snapshot, false);
+                if let Err(error) = session.finish_tool_edit(snapshot, false) {
+                    let cause = super::panic_text(&*panic);
+                    std::panic::resume_unwind(Box::new(qymcad_engine::Error::rollback_failed(cause, &error).to_string()));
+                }
             }
             std::panic::resume_unwind(panic);
         }
     };
     // No allowed handler replaces the Session; both success and failure close the same boundary.
-    state.doc()?.finish_tool_edit(snapshot, result.is_ok());
+    if let Err(error) = state.doc()?.finish_tool_edit(snapshot, result.is_ok()) {
+        return Err(match result {
+            Err(original) => qymcad_engine::Error::rollback_failed(original, &error).to_string(),
+            Ok(_) => error.to_string(),
+        });
+    }
     state.created_node = None;
     // A standalone no-op skips history. Batch keeps its existing one-entry policy, including
     // all-no-op batches; an individual no-op must never cancel earlier real changes.

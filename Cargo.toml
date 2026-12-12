@@ -14,6 +14,23 @@ qymcad-engine = { path = "crates/engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
+qymcad-session = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-ops = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-doc = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-rebuild = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-occt = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-kernel-port = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-jobs = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-threads = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-home = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-settings = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-view = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-value = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-math = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-phrase = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-words = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-notice = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-io = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 
 [workspace.lints.rust]
 # deny, not forbid: exactly one audited `#[allow(unsafe_code)]` exists (crates/mcp/src/main.rs, ADR 0005).
