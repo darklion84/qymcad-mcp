@@ -114,6 +114,7 @@ impl Session {
         session.association.lineage = session.first_body_feature();
         session.association.upgrade_source = upgraded.then_some(native_path);
         session.refresh_volumes();
+        session.observe_splits(false);
         let mut report = session.current_rebuild();
         if upgraded {
             report.warnings.extend(session.points_on_no_curve());
@@ -150,7 +151,7 @@ impl Session {
                     node: node.raw(),
                     name: self.native_node_name(node),
                     message: format!(
-                        "{loose} points of this sketch stand on no curve and are tied by nothing after the file was brought to the new format; in a file saved by QymCAD 0.1.0 these are the nodes of its splines: QymCAD 0.2 does not read the splines of a QymCAD 0.1.0 file and keeps only their points (F-075); draw them again with sketch_add spline, and save to a new path to keep the original file"
+                        "{loose} points of this sketch stand on no curve and are tied by nothing after the file was brought to the new format; a guess, not a finding: in a file saved by QymCAD 0.1.0 such points can be the nodes of its splines, since QymCAD 0.2 does not read the splines of a QymCAD 0.1.0 file and keeps only their points (F-075); if a spline is missing here, draw it again with sketch_add spline and save to a new path to keep the original file"
                     ),
                 })
             })
@@ -326,6 +327,11 @@ fn backup_path(target: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Publish a saved document at `target`, keeping the file it replaces as `.bak` and, on the first save of a 0.1.x
+/// file, the original as `.pre-0.2.bak`. Everything that can run out of space or cross volumes is done first, in a
+/// directory beside the target: the new file, the previous one and the original's copy. Only renames and one link in
+/// that directory are left, and a failed last rename puts `.bak` back and takes the new `.pre-0.2.bak` away, so a
+/// backup never changes without the document being written (round D3, D3-12).
 fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>) -> Result<()> {
     let metadata = ordinary_file(target)?;
     if metadata.is_some() != existing {
@@ -335,31 +341,72 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
         fs::set_permissions(staged, metadata.permissions()).map_err(|error| file_error(staged, error))?;
     }
     let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let backup_dir = if existing {
-        let backup = backup_path(target, ".bak");
-        ordinary_file(&backup)?;
-        let dir = Scratch::in_dir(parent)?;
+    let dir = Scratch::in_dir(parent)?;
+    let new = dir.path().join("document.qcad");
+    publish_staged(staged, &new, Some(&dir))?;
+    let mut backup = None;
+    let mut preserved = None;
+    if existing {
+        let bak = backup_path(target, ".bak");
+        ordinary_file(&bak)?;
         let previous = dir.path().join("previous.qcad");
         fs::copy(target, &previous).map_err(|error| file_error(target, error))?;
         if let Some(original) = original {
             if ordinary_file(original)?.is_none() {
-                let preserved = dir.path().join("pre-0.2.qcad");
-                fs::copy(&previous, &preserved).map_err(|error| file_error(original, error))?;
-                match fs::hard_link(preserved, original) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                        ordinary_file(original)?;
-                    }
-                    Err(error) => return Err(file_error(original, error)),
-                }
+                let copy = dir.path().join("pre-0.2.qcad");
+                fs::copy(&previous, &copy).map_err(|error| file_error(original, error))?;
+                preserved = Some((copy, original));
             }
         }
-        fs::rename(previous, &backup).map_err(|error| file_error(&backup, error))?;
-        Some(dir)
-    } else {
-        None
+        backup = Some((previous, bak));
+    }
+    // From here on only renames and a link inside one directory; each step is undone if a later one fails.
+    let mut linked = None;
+    let mut moved_aside = None;
+    let undo = |linked: Option<&Path>, moved_aside: Option<(&Path, &Path)>| {
+        if let Some((aside, bak)) = moved_aside {
+            let _ = fs::rename(aside, bak);
+        }
+        if let Some(original) = linked {
+            let _ = fs::remove_file(original);
+        }
     };
-    publish_staged(staged, target, backup_dir.as_ref())
+    if let Some((copy, original)) = preserved {
+        match fs::hard_link(copy, original) {
+            Ok(()) => linked = Some(original),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                ordinary_file(original)?;
+            }
+            Err(error) => return Err(file_error(original, error)),
+        }
+    }
+    if let Some((previous, bak)) = &backup {
+        let aside = dir.path().join("old.bak");
+        if ordinary_file(bak)?.is_some() {
+            if let Err(error) = fs::rename(bak, &aside) {
+                undo(linked, None);
+                return Err(file_error(bak, error));
+            }
+            moved_aside = Some((aside, bak.clone()));
+        }
+        if let Err(error) = fs::rename(previous, bak) {
+            undo(linked, moved_aside.as_ref().map(|(a, b)| (a.as_path(), b.as_path())));
+            return Err(file_error(bak, error));
+        }
+    }
+    if let Err(error) = fs::rename(&new, target) {
+        match &moved_aside {
+            Some((aside, bak)) => undo(linked, Some((aside, bak))),
+            None => {
+                if let Some((_, bak)) = &backup {
+                    let _ = fs::remove_file(bak);
+                }
+                undo(linked, None);
+            }
+        }
+        return Err(file_error(target, error));
+    }
+    Ok(())
 }
 
 pub(crate) fn publish_staged(staged: &Path, target: &Path, sibling_dir: Option<&Scratch>) -> Result<()> {
@@ -390,6 +437,43 @@ pub(crate) fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Round D3 (D3-12): a save that cannot write the document leaves the document, `.bak` and `.pre-0.2.bak` as they
+    /// were, and nothing beside them. A staged directory in place of the staged file makes the last rename onto the
+    /// document fail, after the backups are prepared (the old order had already replaced both by then); a missing
+    /// staged file fails before anything.
+    #[test]
+    fn a_save_that_fails_changes_no_backup() {
+        let root = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let target = root.path().join("part.qcad");
+        let bak = backup_path(&target, ".bak");
+        let original = backup_path(&target, ".pre-0.2.bak");
+        fs::write(&target, b"current").unwrap();
+        fs::write(&bak, b"older").unwrap();
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(root.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+        let elsewhere = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let not_a_file = elsewhere.path().join("staged.qcad");
+        fs::create_dir(&not_a_file).unwrap();
+        for staged in [elsewhere.path().join("never-staged.qcad"), not_a_file] {
+            assert!(publish(&staged, &target, true, Some(&original)).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"current");
+            assert_eq!(fs::read(&bak).unwrap(), b"older");
+            assert!(!original.exists(), "no .pre-0.2.bak without the document");
+            assert_eq!(listing(), before);
+        }
+        // The same save with the file staged writes all three.
+        let staged = root.path().join("staged.qcad");
+        fs::write(&staged, b"new").unwrap();
+        publish(&staged, &target, true, Some(&original)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&bak).unwrap(), b"current");
+        assert_eq!(fs::read(&original).unwrap(), b"current");
+    }
 
     #[test]
     fn scratch_sweep_is_limited_to_matching_directories_of_dead_processes() {

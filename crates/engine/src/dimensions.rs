@@ -386,7 +386,7 @@ impl Session {
             (FeatureKind::Draft(_), Angle) => {
                 crate::face_edits::draft_angle(evaluated)?;
             }
-            (FeatureKind::Thicken(spec), Thickness) if self.is_native_sheet(spec.source.into()) => {
+            (FeatureKind::Thicken(spec), Thickness) if self.thickens_a_sheet(spec) => {
                 crate::face_edits::sheet_thickness(evaluated)?;
             }
             (FeatureKind::Thicken(_), Thickness) => {
@@ -562,4 +562,35 @@ fn item_keys(rec: &SketchRec, raw: Id) -> Keys {
         }
     }
     keys
+}
+
+impl Session {
+    /// Whether a thicken's source is a sheet, by the record of the node that makes it: a source past the rollback
+    /// marker is not built, and its built body cannot say (round D3, D3-10). A kind that makes a sheet or a solid by
+    /// itself answers; another (a stitch, an import, a copy moved or mirrored) answers by its built body, and an
+    /// unbuilt one by the sheet's wider rule, which the call boundary narrows to the solid's once the source is built.
+    pub(crate) fn thickens_a_sheet(&self, spec: &qymcad_doc::ThickenFeature) -> bool {
+        let read = self.native.read();
+        let doc = read.doc();
+        match doc.timeline().node(spec.source.node).map(|node| &node.kind) {
+            Some(FeatureKind::FaceCopy(_) | FeatureKind::OffsetSurface(_) | FeatureKind::Patch(_) | FeatureKind::Trim(_)) => true,
+            Some(FeatureKind::Loft(loft)) => loft.result == qymcad_doc::LoftResult::Surface,
+            Some(
+                FeatureKind::Prism(_)
+                | FeatureKind::Revolve(_)
+                | FeatureKind::Sweep(_)
+                | FeatureKind::Primitive(_)
+                | FeatureKind::Fillet(_)
+                | FeatureKind::Chamfer(_)
+                | FeatureKind::Shell(_)
+                | FeatureKind::Draft(_)
+                | FeatureKind::Hole(_)
+                | FeatureKind::Thread(_)
+                | FeatureKind::PushFace(_)
+                | FeatureKind::Thicken(_)
+                | FeatureKind::BodyBoolean(_),
+            ) => false,
+            _ => read.derived().body(spec.source.into()).is_none_or(|body| body.sheet == qymcad_rebuild::Sheetness::Sheet),
+        }
+    }
 }

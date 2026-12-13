@@ -183,8 +183,9 @@ pub(crate) struct Health {
     cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Every timeline node.
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
-    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), and Split faces
-    /// nodes that split nothing ([`Session::split_face_faults`]).
+    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), Split faces
+    /// nodes that split nothing ([`Session::split_face_faults`]), revolve axes off their sketch plane
+    /// ([`Session::revolve_axis_faults`]) and sweep paths short of edges ([`Session::sweep_path_faults`]).
     /// Keyed by node and finding: an old fault whose counts change is not a new one (D2-15).
     ranges: crate::result_checks::Defects,
     /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
@@ -249,6 +250,8 @@ impl Session {
                 .into_iter()
                 .map(|(node, message)| ((node, "range"), message))
                 .chain(self.split_face_faults())
+                .chain(self.revolve_axis_faults().into_iter().map(|(node, message)| ((node, "revolve-axis"), message)))
+                .chain(self.sweep_path_faults().into_iter().map(|(node, message)| ((node, "sweep-path"), message)))
                 .collect(),
             splits: self.split_bounds(),
             array_sizes: self.array_copy_faults(),
@@ -404,7 +407,7 @@ impl Session {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
         }));
         problems.extend(self.pick_problems(&before.picks, &now.picks));
-        problems.extend(self.split_identity_changes(&before.splits, &now.splits));
+        problems.extend(self.split_identity_changes(&before.splits, &now.splits, &before.known));
         problems.extend(self.profile_problems(&before.profiles, &now.profiles));
         for (id, total) in now.array_sizes.iter().filter(|(id, count)| before.array_sizes.get(id) != Some(*count)) {
             if let Err(error) = crate::patterns::check_total(*total) {

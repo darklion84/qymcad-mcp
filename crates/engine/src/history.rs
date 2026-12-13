@@ -307,19 +307,29 @@ impl Session {
         Ok(())
     }
 
-    /// Stop before the native cap can evict history, reserving room for automatic projection steps.
+    /// Stop before the native cap can evict history, reserving room for automatic projection steps. After each step
+    /// of an edit QymCAD lays the projections of every sketch that has them again, one native step per sketch, all in
+    /// one `tick` the server cannot stop half way (`qymcad-session/src/lay.rs`): the reserve covers that worst case.
     pub(crate) fn check_native_step_budget(&self) -> Result<()> {
         let Some(start) = self.history.editing_from else { return Ok(()) };
         let depth = self.native.read().names().undo.len();
-        let limit = (NATIVE_UNDO_CAP as usize - NATIVE_STEP_RESERVE).saturating_sub(start);
+        let reserve = self.native_step_reserve();
+        let limit = (NATIVE_UNDO_CAP as usize).saturating_sub(reserve).saturating_sub(start);
         #[cfg(test)]
         let limit = self.history.step_limit.map_or(limit, |test_limit| test_limit.min(limit));
         if depth.saturating_sub(start) >= limit {
             return Err(Error::Invalid(format!(
-                "native history step budget exhausted ({limit}); split the edit into smaller calls or save and reopen the document"
+                "native history step budget exhausted ({limit}): QymCAD's undo history keeps {NATIVE_UNDO_CAP} steps, and after every step of this edit it may add one more for each of the {} sketches with projections; nothing was changed; save the document and open it again to start a fresh history, or split the edit into smaller calls",
+                reserve - 2
             )));
         }
         Ok(())
+    }
+
+    /// The native steps kept free under the cap: one run, one lay per sketch with projections, and one more.
+    pub(crate) fn native_step_reserve(&self) -> usize {
+        let projecting = self.native.read().doc().sketches().iter().filter(|sketch| !sketch.projections.is_empty()).count();
+        NATIVE_STEP_RESERVE.max(projecting + 2)
     }
 
     /// Begin a server call at a settled native history boundary.
@@ -369,6 +379,7 @@ impl Session {
         // A call that made no native step (the same projection again, and the like) takes no undo entry and keeps the
         // redo branch: undo after it takes back the last real edit. A batch keeps its one-entry policy.
         let unchanged = after.undo == snapshot.before.undo && after.key == snapshot.before.key;
+        self.observe_splits(!unchanged);
         if unchanged && snapshot.call.as_ref().is_none_or(|call| call.tool != "batch") {
             return Ok(());
         }
@@ -572,6 +583,7 @@ impl Session {
         }
         self.work_in(&context);
         self.refresh_volumes();
+        self.observe_splits(false);
         Ok(Undone { call, rebuild: self.current_rebuild() })
     }
 
@@ -609,6 +621,29 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D3-6 (R6-1): one step of an edit under a body that `n` sketches project makes 1 + n native steps in one call
+    /// (QymCAD lays each sketch's projections again as a step of its own, `qymcad-session/src/lay.rs`): the reserve the
+    /// budget keeps under the cap covers them, whatever their number.
+    #[test]
+    fn the_step_reserve_covers_the_projection_steps_of_one_edit() {
+        let mut s = Session::new_part().unwrap();
+        s.param_set("w", &10.0.into()).unwrap();
+        let base = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
+        s.sketch_rectangle(base, &serde_json::from_value(serde_json::json!({"w":"w","h":10})).unwrap()).unwrap();
+        let (body, _) = s.extrude(&serde_json::from_value(serde_json::json!({"sketch": base, "height": 5})).unwrap()).unwrap();
+        let edges = s.topology(Some(crate::BodyId::Node(body)), false).unwrap().edges;
+        let edge = edges.iter().find(|e| e.a[2] == 5.0 && e.b[2] == 5.0 && e.a[0] == e.b[0] && e.a[0] > 0.0).unwrap().id;
+        for _ in 0..3 {
+            let sketch = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
+            s.sketch_project(sketch, crate::BodyId::Node(body), &[crate::ProjSource::Edge(edge)]).unwrap();
+        }
+        assert_eq!(s.native_step_reserve(), NATIVE_STEP_RESERVE, "few sketches: the fixed reserve");
+        let depth = s.native.read().names().undo.len();
+        s.param_set("w", &12.0.into()).unwrap();
+        let steps = s.native.read().names().undo.len() - depth;
+        assert_eq!(steps, 1 + 3, "the value and one lay for each projecting sketch");
+    }
 
     #[test]
     fn undo_boundary_mismatch_replays_the_native_steps_back_to_the_start() {

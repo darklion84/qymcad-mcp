@@ -110,7 +110,8 @@ fn a_second_body_slot_is_an_object_on_input_and_output() {
     // QymCAD 0.2 finding: the native query also misses the top edge on the cut face, 3 of the 4 rim edges.
     assert_eq!(selected["count"], 3);
     assert!(selected["edges"].as_array().unwrap().iter().all(|e| e["mid"][0] != -1.0), "{selected}");
-    assert_eq!(selected["selection_storage"], "query");
+    // Round D3 (D3-9): a selection with `facing` is stored as the picks it found (was "query").
+    assert_eq!(selected["selection_storage"], "picks");
     let top = call(&mut r, "select", json!({"body":piece,"faces":{"facing":"+z"}}));
     assert_eq!((top["body"].clone(), top["count"].clone()), (piece.clone(), json!(1)));
     // A body name stays a literal string, even one that reads as JSON.

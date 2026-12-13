@@ -45,6 +45,21 @@ All notable changes to this project are documented here. The format follows
   `.mtl` files and beside a glTF only `.bin` buffers, one copy per name, and lists them in `side_files`; a 3MF whose
   nested components multiply vertices past three a triangle is refused. `import` and `import_mesh` pass on QymCAD's
   warning of products it did not read. `doc_info` `area_mm2` is described as measured on the display mesh.
+- Round D3. Sketch-pattern edits: a profile cut from a grid copy keeps its row and column (a vanished cell is
+  refused); an extrude made without `profiles` takes the rings a pattern gains or loses; contour losses are compared
+  by id; a kept id that now names a region of other copies is refused; a projection of a modifier's own edge is
+  refused when the modifier is suppressed (its body passes through without that edge).
+- Round D3. `split` pieces coming back from past the history marker or from suppression are checked against their
+  last pieces (refused: recreate the split); a plane moved through the body keeps its sides instead of a false
+  refusal. `facing` is always stored as the planar faces it found (picks).
+- Round D3. Refused at the call boundary: a revolve axis that leaves the sketch plane, a sweep path that loses
+  edges, a sketch pattern grown past 1000 by `param_set`, a depth formula on a standard thread. A sheet thickened
+  past the marker is judged as a sheet. The native-history reserve covers one projection step per sketch.
+- Round D3. `doc_save` prepares the document and both backups before publishing; a failed save changes no backup.
+  Tangency left out as held is measured as the angle between the selected curves; ellipses and splines say
+  "not verified". Texts: circular-array whole turn (within 0.001 deg), export of a hidden body, thread fit,
+  feature_suppress/feature_delete projections, split timeout, the 0.1.0 spline guess, the corner refusal.
+
 - `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
   every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
   manifold, one part). Names, colours, the Part tree, placements and units stay as QymCAD writes them; STL is

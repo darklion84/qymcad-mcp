@@ -42,7 +42,7 @@ pub struct ThreadOptions {
     pub root_r: Option<Num>,
     /// Custom profile included angle, strictly greater than 1 and less than 180 degrees; default 60.
     pub angle: Option<Num>,
-    /// Custom profile depth; zero takes the native default.
+    /// Custom profile depth; zero takes the native default. Other standards accept only the literal 0.
     pub depth: Option<Num>,
     /// Integral start count 1..=64, default 1.
     pub starts: Option<Num>,
@@ -236,7 +236,13 @@ fn check_profile_inputs(standard: ThreadStandard, options: &ThreadOptions, value
             "thread standard buttress is refused: native builds a symmetric 52 degree profile, not the 7/45 degree buttress".into(),
         ));
     }
-    if standard != ThreadStandard::Custom && (options.angle.is_some() || values["depth"] != 0.0) {
+    // A depth other than the literal 0 is refused even when it evaluates to 0 now: a standard profile stores no depth,
+    // so a formula would be dropped and later edits of its parameters would do nothing (round D3, D3-11).
+    let depth_given = match &options.depth {
+        Some(depth) => depth.input()?.plain_number() != Some(0.0),
+        None => false,
+    };
+    if standard != ThreadStandard::Custom && (options.angle.is_some() || depth_given || values["depth"] != 0.0) {
         return Err(Error::Invalid(format!(
             "thread angle and depth apply only to standard custom; native ignores angle {} and depth {} for this standard",
             values["angle"], values["depth"]

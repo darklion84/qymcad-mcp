@@ -82,7 +82,8 @@ fn mutations_undo_as_calls_and_readers_leave_history_untouched() {
     let doc = read.doc();
     let node = doc.timeline().nodes().iter().find(|node| node.id.raw() == fillet).unwrap();
     let FeatureKind::Fillet(feature) = &node.kind else { panic!("expected fillet") };
-    assert!(matches!(feature.edges.query, TopoQuery::Adjacent { .. }));
+    // Round D3 (D3-9): a selection with `facing` is stored as the picks it found (was the dynamic `Adjacent` query).
+    assert!(matches!(feature.edges.query, TopoQuery::Picks(_)));
     s.undo().unwrap();
     assert_eq!(s.native.read().head().key, key);
     s.undo().unwrap();

@@ -68,7 +68,7 @@ pub fn tools() -> Vec<Tool> {
              is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours \
              and imported exact face colours; STL/OBJ are colourless. visible_only defaults false, which refuses \
              export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
-             in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and \
+             in skipped_hidden. A bodies list writes only those; a hidden body named in it is refused, also with visible_only. STEP leaves out bodies without an exact shape and \
              lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
              (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",

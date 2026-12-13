@@ -88,6 +88,8 @@ pub struct Session {
     /// The new pieces each Split faces node cut when it was last built at a call's start: kept while the node is
     /// suppressed or past the rollback marker, so that building it again is judged against them (F-188, D2-3).
     pub(crate) split_cuts_seen: BTreeMap<qymcad_doc::Id<qymcad_doc::Node>, std::collections::BTreeSet<u64>>,
+    /// The pieces of the splits as last checked ([`crate::split::SplitMemo`]).
+    pub(crate) split_memo: crate::split::SplitMemo,
 }
 
 impl fmt::Debug for Session {
@@ -136,6 +138,7 @@ impl Session {
             volume_revision: None,
             measured_builds: BTreeMap::new(),
             split_cuts_seen: BTreeMap::new(),
+            split_memo: crate::split::SplitMemo::default(),
         };
         session.settle()?;
         Ok(session)
@@ -182,12 +185,26 @@ impl Session {
         let read = self.native.read();
         let before = read.head().key;
         let told = read.board().told();
-        let array_faults = matches!(request, OpRequest::Value(qymcad_ops::ValueOp::SetValue(_))).then(|| self.array_copy_faults());
+        let value_edit = matches!(request, OpRequest::Value(qymcad_ops::ValueOp::SetValue(_)));
+        let array_faults = value_edit.then(|| self.array_copy_faults());
+        let sketch_patterns = value_edit.then(|| self.sketch_pattern_sizes());
         let outcome = self.native.run(request);
         if let Some(before) = array_faults {
             for (id, total) in self.array_copy_faults() {
                 if before.get(&id) != Some(&total) {
                     crate::patterns::check_total(total)?;
+                }
+            }
+        }
+        if let Some(before) = sketch_patterns {
+            for (pattern, (sketch, total)) in self.sketch_pattern_sizes() {
+                if before.get(&pattern).is_none_or(|(_, was)| *was != total) {
+                    let error = crate::sketch::patterns::check_total(total).expect_err("listed past the limit");
+                    let sketch = self.sketch_node(sketch).map_or(sketch.raw(), |n| n.raw());
+                    return Err(Error::Invalid(format!(
+                        "sketch pattern {} of sketch {sketch}: {error}; edit refused atomically, the document is unchanged",
+                        pattern.raw()
+                    )));
                 }
             }
         }

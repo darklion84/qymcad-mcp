@@ -80,8 +80,15 @@ fn validate_blobs(archive: &BTreeMap<String, Vec<u8>>) {
     for (name, blob) in archive.iter().filter(|(name, _)| name.starts_with("cache/brep/")) {
         brep::check_sum(blob).unwrap_or_else(|why| panic!("archive entry {name}: {why}"));
     }
-    let Some(cache) = archive.get("cache/derived.bin") else { return };
+    // Round D3 (D3-15): an archive with exact shapes must carry the cache that names them; two archives that both
+    // lost `cache/derived.bin` are not "the same".
+    let shapes: Vec<&String> = archive.keys().filter(|name| name.starts_with("cache/brep/")).collect();
+    let Some(cache) = archive.get("cache/derived.bin") else {
+        assert!(shapes.is_empty(), "exact shapes {shapes:?} without cache/derived.bin");
+        return;
+    };
     let text = std::str::from_utf8(cache).expect("derived.bin is RON text");
+    let mut named = std::collections::BTreeSet::new();
     if let Some(bodies) = field(cache_body(text), "bodies") {
         for body in items(bodies.strip_prefix('[').and_then(|b| b.strip_suffix(']')).expect("cached body list")) {
             if field(body, "shape").expect("cached body shape") != "Exact" {
@@ -98,7 +105,11 @@ fn validate_blobs(archive: &BTreeMap<String, Vec<u8>>) {
             let slot = number(field(key, "slot").expect("key slot"), "index");
             let name = format!("cache/brep/{}.brep", (node << 16) | slot);
             assert!(archive.contains_key(&name), "missing exact body blob {name}");
+            named.insert(name);
         }
+    }
+    for shape in shapes {
+        assert!(named.contains(shape), "exact shape {shape} named by no exact body of cache/derived.bin");
     }
 }
 
@@ -564,6 +575,16 @@ fn rollback_comparison_refuses_a_missing_exact_blob_in_both_archives() {
     let derived = b"(rev:1,bodies:[(key:(node:1,slot:(index:0)),shape:Exact)],names:(faces:{},edges:{},vertices:{},absorbed:{}))";
     let invalid = BTreeMap::from([("cache/derived.bin".into(), derived.to_vec()), ("document.ron".into(), b"(next_id: 2)".to_vec())]);
     assert!(std::panic::catch_unwind(|| same_after_rollback(&invalid, &invalid)).is_err());
+}
+
+/// Round D3 (D3-15): both archives without `cache/derived.bin` while an exact shape is stored: refused, by both
+/// comparisons.
+#[test]
+fn archive_comparison_refuses_exact_shapes_without_the_cache_in_both() {
+    let shape = vec![0; 8];
+    let lost = BTreeMap::from([("document.ron".into(), b"(next_id: 2)".to_vec()), ("cache/brep/65536.brep".into(), shape)]);
+    assert!(std::panic::catch_unwind(|| same_after_rollback(&lost, &lost)).is_err());
+    assert!(std::panic::catch_unwind(|| same_but_revision(&lost, &lost)).is_err());
 }
 
 #[test]

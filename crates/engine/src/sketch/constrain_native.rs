@@ -242,6 +242,10 @@ impl Session {
         let laid = LaidCurves::from(derived.map(|d| &d.projected));
         let refs = spec.refs.iter().map(|arg| resolve_ref(self, rec, laid, arg)).collect::<Result<Vec<_>>>()?;
         let (before, tie) = make_tie(rec, spec, &refs)?;
+        // The radii of the round curves the call names, in order: a tangency is measured on these, not on another
+        // curve that shares a centre (round D3, D3-13).
+        let radii: Vec<f64> =
+            refs.iter().filter_map(|r| if let Ref::Entity(e) = r { rec.radius_of(e).map(|r| r.mm) } else { None }).collect();
         let first = held.constraints.len();
         let asked = tie.clone();
         self.edit_group("sketch_constrain", serde_json::json!({"sketch": sketch}), |s| {
@@ -272,7 +276,8 @@ impl Session {
             }
             let indices: Vec<_> = (first..held.constraints.len()).collect();
             let index = indices.last().copied();
-            if let Some(miss) = indices.is_empty().then(|| tangent_miss(held, &asked)).flatten().filter(|m| *m > qymcad_math::tol::TANGENT.to_radians()) {
+            let measured = indices.is_empty().then(|| tangent_miss(held, &asked, &radii)).flatten();
+            if let Some(miss) = measured.flatten().filter(|m| *m > qymcad_math::tol::TANGENT.to_radians()) {
                 return Err(Error::Invalid(format!(
                     "the curves are not tangent ({:.4} degrees off where they meet): QymCAD 0.2 judges this tangency held already and does not write it (F-041); nothing was changed; make them touch first (move an end, or draw the line from the touching point) and constrain again",
                     miss.to_degrees()
@@ -281,7 +286,11 @@ impl Session {
             Ok(Constrained {
                 index,
                 indices,
-                note: index.is_none().then(|| "the constraint already holds".into()),
+                note: index.is_none().then(|| match measured {
+                    // An ellipse or a spline: QymCAD left the tie out as held, and the server has no measure of it.
+                    Some(None) => "QymCAD 0.2 judges this tangency held already and wrote nothing; not verified: the server cannot measure the tangency of an ellipse or a spline, check the curves".into(),
+                    _ => "the constraint already holds".into(),
+                }),
                 dof: (freedom.free as i32, freedom.redundant as i32),
             })
         })
@@ -306,10 +315,10 @@ impl Session {
 
 /// How far a tangency the app left out as held already misses, as an angle (F-041): the app judges a tie held by the
 /// rank of its row at the solution, and a line ending on an arc's end adds no rank there while it still crosses the arc.
-/// A line and a round curve: the angle between the line and the circle where it cuts it (the line's distance from the
-/// centre against the radius); two round curves: the gap of their centres against the sum or difference of the radii,
-/// over the larger radius. `None` for a pair the sketch does not measure so (`TangentCurves`, a missing point).
-fn tangent_miss(sketch: &SketchRec, tie: &Tie) -> Option<f64> {
+/// The angle between the tangents of the two curves where they cross ([`round_pair_miss`], and for a line the angle
+/// at which it cuts the circle), on the radii of the curves the call names (`radii`, in order). `None` for a tie that
+/// is no tangency; `Some(None)` for a tangency the server cannot measure (an ellipse, a spline, a missing point).
+fn tangent_miss(sketch: &SketchRec, tie: &Tie, radii: &[f64]) -> Option<Option<f64>> {
     enum Side {
         Line(LinePoints),
         Round(qymcad_doc::Id<qymcad_doc::SketchPointRec>),
@@ -337,9 +346,33 @@ fn tangent_miss(sketch: &SketchRec, tie: &Tie) -> Option<f64> {
         let distance = ((q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x)).abs() / length;
         Some(if distance <= r { (distance / r).acos() } else { (distance - r) / r })
     };
+    let named = |k: usize, centre| radii.get(k).copied().or_else(|| radius(centre));
     let two_rounds = |first, second, touch: Option<qymcad_doc::Touch>| {
-        let (r1, r2) = (radius(first)?, radius(second)?);
+        let (r1, r2) = (named(0, first)?, named(1, second)?);
         let gap = sketch.point_at(first)?.distance(sketch.point_at(second)?);
+        Some(round_pair_miss(r1, r2, gap, touch))
+    };
+    Some(match tie {
+        Tie::Tangent { line, centre, fallback_radius } => line_and_round(*line, *centre, named(0, *centre).unwrap_or(fallback_radius.mm)),
+        Tie::CircleTangent { first_centre, second_centre, touch } => two_rounds(*first_centre, *second_centre, Some(*touch)),
+        Tie::TangentCurves { first, second, .. } => match (side(first), side(second)) {
+            (Some(Side::Line(line)), Some(Side::Round(centre))) | (Some(Side::Round(centre)), Some(Side::Line(line))) => {
+                named(0, centre).and_then(|r| line_and_round(line, centre, r))
+            }
+            (Some(Side::Round(a)), Some(Side::Round(b))) => two_rounds(a, b, None),
+            (Some(Side::Line(_)), Some(Side::Line(_))) => return None,
+            _ => None,
+        },
+        _ => return None,
+    })
+}
+
+/// The angle between the tangents of two circles of radii `r1`, `r2` whose centres are `gap` apart, where they cross:
+/// the angle between the radii to a crossing point (law of cosines), against a straight angle for circles touching
+/// outside and against zero for one inside the other (`touch`; `None`: the nearer). Circles that do not cross miss
+/// by their gap over the larger radius, as before.
+fn round_pair_miss(r1: f64, r2: f64, gap: f64, touch: Option<qymcad_doc::Touch>) -> f64 {
+    if gap > r1 + r2 || gap < (r1 - r2).abs() || r1 <= 0.0 || r2 <= 0.0 {
         let outside = (gap - (r1 + r2)).abs();
         let inside = (gap - (r1 - r2).abs()).abs();
         let miss = match touch {
@@ -347,18 +380,28 @@ fn tangent_miss(sketch: &SketchRec, tie: &Tie) -> Option<f64> {
             Some(_) => inside,
             None => outside.min(inside),
         };
-        Some(miss / r1.max(r2))
-    };
-    match tie {
-        Tie::Tangent { line, centre, fallback_radius } => line_and_round(*line, *centre, radius(*centre).unwrap_or(fallback_radius.mm)),
-        Tie::CircleTangent { first_centre, second_centre, touch } => two_rounds(*first_centre, *second_centre, Some(*touch)),
-        Tie::TangentCurves { first, second, .. } => match (side(first)?, side(second)?) {
-            (Side::Line(line), Side::Round(centre)) | (Side::Round(centre), Side::Line(line)) => {
-                line_and_round(line, centre, radius(centre)?)
-            }
-            (Side::Round(a), Side::Round(b)) => two_rounds(a, b, None),
-            (Side::Line(_), Side::Line(_)) => None,
-        },
-        _ => None,
+        return miss / r1.max(r2);
+    }
+    let between = ((r1 * r1 + r2 * r2 - gap * gap) / (2.0 * r1 * r2)).clamp(-1.0, 1.0).acos();
+    let (outside, inside) = (std::f64::consts::PI - between, between);
+    match touch {
+        Some(qymcad_doc::Touch::External) => outside,
+        Some(_) => inside,
+        None => outside.min(inside),
+    }
+}
+
+#[cfg(test)]
+mod tangent_tests {
+    /// Round D3 (D3-13): two arcs of radius 10 meeting at 179° (their tangents 1° apart) were judged by the relative
+    /// error of their centre distance, 7.6e-5, under the 1e-4 rad tolerance; the angle between the tangents is 1°.
+    #[test]
+    fn two_arcs_one_degree_apart_miss_by_one_degree() {
+        let gap = (200.0 - 200.0 * 179.0_f64.to_radians().cos()).sqrt();
+        assert!((20.0 - gap) / 10.0 < 1e-4, "the old measure let it pass");
+        let miss = super::round_pair_miss(10.0, 10.0, gap, Some(qymcad_doc::Touch::External));
+        assert!((miss.to_degrees() - 1.0).abs() < 1e-9, "{}", miss.to_degrees());
+        assert!(super::round_pair_miss(10.0, 10.0, 20.0, Some(qymcad_doc::Touch::External)) < 1e-6);
+        assert!(super::round_pair_miss(10.0, 4.0, 6.0, None) < 1e-6, "inside");
     }
 }

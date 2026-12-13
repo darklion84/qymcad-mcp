@@ -32,7 +32,7 @@ macro_rules! sel_help {
     {\"minus\": [a, b]}, {\"and\": [a, b, ...]} intersection of at least two selections. \
     {\"kind\": \"line\"|\"circle\"|\"arc\"|\"curve\"|\"other\"} edges; curve combines arc/other and excludes \
     full circles. {\"kind\": \"plane\"|\"cylinder\"|\"cone\"|\"sphere\"|\"other\"} faces. Kinds use topology's \
-    classification. Any selection containing a kind, along, or an edge extreme/largest freezes its whole resolved set \
+    classification. Any selection containing a facing, kind, along, or an edge extreme/largest freezes its whole resolved set \
     as persistent picks at creation; it does not rediscover elements after edits. Other descriptions stay dynamic native queries. Example, the top outline of a block: \
     {\"edges_of\": {\"facing\": \"+z\"}}."
     };

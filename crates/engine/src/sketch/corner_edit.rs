@@ -114,7 +114,7 @@ impl Session {
             let now = s.sketch_detail(sketch)?.summary.dof.1;
             if now > redundant {
                 return Err(Error::Invalid(format!(
-                    "the corner would leave the sketch with {} redundant constraints it did not have (QymCAD 0.2 lays the new centre or end on a point standing exactly there, F-090); edit refused atomically, the sketch is unchanged; choose another size, or move that point first",
+                    "the corner would leave the sketch with {} redundant constraints it did not have; edit refused atomically, the sketch is unchanged; a known cause is a point standing exactly where QymCAD 0.2 lays the new centre or end (F-090): choose another size, or move such a point first",
                     now - redundant
                 )));
             }

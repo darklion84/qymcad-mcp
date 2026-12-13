@@ -153,3 +153,45 @@ impl Session {
         Ok(RevolveAxis::Datum(self.axis_record(id, part)?))
     }
 }
+
+impl Session {
+    /// Revolves whose axis no longer lies in the plane of their sketch: the check of `revolve` made again at every call
+    /// boundary, so that an edit of the plane or of the axis (a datum plane's offset, a datum axis) cannot leave QymCAD
+    /// turning the profile about an axis off its plane, which the server refuses to create (round D3, D3-10). An axis
+    /// of the sketch (its X or Y, one of its lines) always lies in it.
+    pub(crate) fn revolve_axis_faults(&self) -> std::collections::BTreeSet<(qymcad_doc::Id<qymcad_doc::Node>, String)> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let derived = read.derived();
+        let mut out = std::collections::BTreeSet::new();
+        for node in doc.timeline().in_order() {
+            let FeatureKind::Revolve(spec) = &node.kind else { continue };
+            let Some(sketch) = spec.profiles.iter().find_map(|c| doc.sketch_of(qymcad_doc::AnyId::Contour(*c))) else { continue };
+            let Some(plane) = derived.sketch(sketch).map(|s| s.frame.plane()) else { continue };
+            let line = match &spec.axis {
+                RevolveAxis::Datum(axis) => match derived.datums().get(&qymcad_doc::AnyId::Axis(*axis)) {
+                    Some(DatumPlace::Axis(line)) => *line,
+                    _ => continue,
+                },
+                RevolveAxis::Body(AxisOnBody { body, axis: BodyAxis::Face(reference) }) => {
+                    let key = qymcad_rebuild::BodyKey::from(*body);
+                    let Some(name) = derived.resolve(reference, key).ok().and_then(|names| names.first().copied()) else { continue };
+                    match derived.body(key).and_then(|b| b.axes.get(&name)) {
+                        Some(line) => *line,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            // The creation check's 1e-7, loosened to 1e-6 for the noise of a rebuilt datum.
+            if plane.normal.get().dot(line.direction.get()).abs() > 1e-6 || plane.depth(line.origin).abs() > 1e-6 {
+                out.insert((
+                    node.id,
+                    "the revolve axis would no longer lie in the sketch plane (QymCAD would turn the profile about an axis off its plane, which revolve does not create); edit refused atomically, the document is unchanged; keep the plane and the axis together, or revolve again about an axis in the new plane"
+                        .to_string(),
+                ));
+            }
+        }
+        out
+    }
+}
