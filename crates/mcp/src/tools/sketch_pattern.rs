@@ -51,7 +51,7 @@ pub enum PatternKindArg {
 }
 
 pub(super) fn tools() -> Vec<Tool> {
-    vec![tool("sketch_pattern", "Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Results report native spacing and row directions; edit copies through their pattern.", |st, a: PatternArgs| {
+    vec![tool("sketch_pattern", "Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Results report native spacing and row directions; edit copies through their pattern. A count or step change lays the copies anew; operations on them follow by instance, and one left short of contours is refused.", |st, a: PatternArgs| {
         let s = st.doc()?;
         let sketch = a.sketch.resolve(s)?;
         let kind = match a.kind {

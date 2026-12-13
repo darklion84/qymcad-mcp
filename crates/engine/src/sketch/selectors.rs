@@ -16,7 +16,7 @@ pub struct TangentCircleSpec {
     pub curves: [EntityRef; 2],
     /// Driving radius in mm (at least 0.01, the native minimum), or its formula.
     pub radius: Num,
-    /// One-time centre-selection hint in sketch coordinates; tied solutions are refused.
+    /// One-time centre-selection hint in sketch coordinates: QymCAD takes the solution nearest it; of equally near ones it takes one without a word.
     pub near: [Num; 2],
     /// Construction geometry: excluded from profiles.
     #[serde(default)]
@@ -126,7 +126,8 @@ pub struct PointRoleSel {
 }
 
 impl Session {
-    /// Add the native touching-circle recipe and its driving radius, refusing missing or tied solutions.
+    /// Add the native touching-circle recipe and its driving radius, refusing missing solutions; QymCAD takes one of
+    /// equally near ones without a word (F-082; the candidates are not public).
     pub fn sketch_circle_tangent(&mut self, sketch: Id, spec: &TangentCircleSpec) -> Result<super::Added> {
         self.touching_circle(sketch, spec)
     }

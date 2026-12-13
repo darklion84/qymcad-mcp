@@ -219,9 +219,7 @@ impl Session {
                     .ok_or_else(|| Error::NotFound(format!("feature {feature}")))?;
                 Q::OfNode { node, roles: wanted.map_or(RoleFilter::Every, |r| RoleFilter::Only(role(r))) }
             }
-            Sel::Facing { dir, tol_deg } if el == Element::Faces => {
-                Q::Oriented { direction: unit(*dir)?, within: Angle::degrees(*tol_deg) }
-            }
+            Sel::Facing { dir, tol_deg } if el == Element::Faces => return self.facing_query(key, *dir, *tol_deg),
             Sel::Extreme { axis, max } if el == Element::Faces => Q::Extreme {
                 axis: match axis {
                     Axis::X => Axis3::X,
@@ -289,6 +287,22 @@ impl Session {
             _ => return Err(Error::Invalid("selection does not apply to this element type".into())),
         };
         Ok((query, false))
+    }
+
+    /// QymCAD 0.2 judges a face by the mean normal of its mesh (`qymcad-rebuild/src/resolve.rs:498-505`): a rounded rim
+    /// about the direction lands in it, a full cylinder or torus with a sign set by mesh noise. Keep the planar faces, as
+    /// 0.1.1 did in effect (round C, C10). While the app's query finds planes alone it stays a description; otherwise it
+    /// is narrowed to the planes and kept as picks, as a kind is. Out of line: a deep union recurses through here.
+    #[inline(never)]
+    fn facing_query(&mut self, key: BodyKey, dir: [f64; 3], tol_deg: f64) -> Result<(Q, bool)> {
+        let oriented = Q::Oriented { direction: unit(dir)?, within: Angle::degrees(tol_deg) };
+        let planes: BTreeSet<TopoId> = self.local_selection(key, Element::Faces, &Sel::Kind(SelectionKind::Plane))?.into_iter().collect();
+        let found = self.evaluate_selection(key, Element::Faces, &TopoRef { query: oriented.clone(), expect: Cardinality::Any })?;
+        if found.iter().all(|face| planes.contains(face)) {
+            Ok((oriented, false))
+        } else {
+            Ok((Q::Filter { from: Box::new(oriented), keep: Box::new(picks(planes)) }, true))
+        }
     }
 
     fn local_selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<Vec<TopoId>> {

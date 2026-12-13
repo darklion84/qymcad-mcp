@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::session::{words, Rebuild, Session};
+use crate::NodeIssue;
 use qymcad_doc::{FeatureCode, Id, IdAlloc, Node, Producer};
 use qymcad_phrase::{Said, Tone};
 use qymcad_session::{FileOutcome, FileRequest, UnsavedAnswer};
@@ -113,12 +114,46 @@ impl Session {
         session.association.upgrade_source = upgraded.then_some(native_path);
         session.refresh_volumes();
         let mut report = session.current_rebuild();
+        if upgraded {
+            report.warnings.extend(session.points_on_no_curve());
+        }
         for note in notes {
             if !report.notes.contains(&note) {
                 report.notes.push(note);
             }
         }
         Ok((session, report))
+    }
+
+    /// F-075: QymCAD 0.2 brings a QymCAD 0.1.0 file up without the splines of its old records and says only the
+    /// general format note; their nodes stay as points on no curve. Per sketch of an upgraded file, the drawn points
+    /// that stand on no curve and are tied by nothing, as the 0.1.1 server warned.
+    fn points_on_no_curve(&self) -> Vec<NodeIssue> {
+        let read = self.native.read();
+        let doc = read.doc();
+        doc.timeline()
+            .in_order()
+            .filter_map(|node| match node.kind {
+                qymcad_doc::FeatureKind::Sketch(id) => Some((node.id, doc.sketch(id)?)),
+                _ => None,
+            })
+            .filter_map(|(node, rec)| {
+                let loose = rec
+                    .points
+                    .iter()
+                    .filter(|point| point.made == qymcad_doc::PointMade::Drawn && !rec.frame.holds(point.id))
+                    .filter(|point| !rec.entities.iter().any(|entity| entity.kind.points().contains(&point.id)))
+                    .filter(|point| !rec.constraints.iter().any(|row| row.kind.ties_point(point.id)))
+                    .count();
+                (loose >= 2).then(|| NodeIssue {
+                    node: node.raw(),
+                    name: self.native_node_name(node),
+                    message: format!(
+                        "{loose} points of this sketch stand on no curve and are tied by nothing after the file was brought to the new format; in a file saved by QymCAD 0.1.0 these are the nodes of its splines: QymCAD 0.2 does not read the splines of a QymCAD 0.1.0 file and keeps only their points (F-075); draw them again with sketch_add spline, and save to a new path to keep the original file"
+                    ),
+                })
+            })
+            .collect()
     }
 
     pub fn path(&self) -> Option<&Path> {

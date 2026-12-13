@@ -123,7 +123,7 @@ pub struct FaceInfo {
     /// Outward unit normal; planes only (on curved faces an average normal is meaningless, F-011).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal: Option<[f64; 3]>,
-    /// mm²
+    /// mm²; a plane's exact area, a curved face's from its display mesh (a cylinder's a little under the exact one, F-058).
     pub area: f64,
     /// Cylinder/cone axis: a point on it and the unit direction. For cylinders the point is the
     /// face centroid projected onto the axis, at the face's axial position (not on its curved surface).

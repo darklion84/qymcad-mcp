@@ -1035,8 +1035,8 @@ fn f111_two_sided_down_after_a_parameter_edit() {
     for d in [-1., 1e-12] {
         out.push((d, s.param_set("d", &n(d)).map(|_| only(&s).bbox).map_err(|e| e.to_string())));
     }
-    // 0.2: lengths are signed: down −1 after an edit gives z 1..7 with no error (the server's instructions say down must
-    // stay positive on edits, but it does not hold it); 1e-12 is refused by the app ("zero is no value here").
+    // 0.2: lengths are signed: down −1 after an edit gives z 1..7 with no error, as the server's instructions say
+    // (both lengths stay signed on later edits); 1e-12 is refused by the app ("zero is no value here").
     assert_eq!(out[1].1.as_ref().unwrap(), &[-5., -3., 1., 5., 3., 7.]);
     assert!(out[2].1.as_ref().unwrap_err().contains("zero is no value here"));
 }

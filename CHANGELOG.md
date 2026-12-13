@@ -34,13 +34,26 @@ All notable changes to this project are documented here. The format follows
   zero is refused and rolled back; QymCAD 0.1.1 accepted both. A formula coordinate that would change sign is
   refused as before. A 0.1.1 file that holds a formula dimension of zero size opens with that dimension left out
   and a warning that says so: the parameter no longer drives that point.
-- **Incompatible:** a sketch edit that takes away a contour an operation is built from (for example making an island
-  construction) is no longer refused (0.1.1 F-168). QymCAD 0.2 builds the operation from the contours left, as the app
-  does, and its warning ("N of the M contours of this operation lost their curves …") is in the tool result's
-  `rebuild.warnings` and in `doc_info.warnings`.
-- **Incompatible:** changing the copy count of a sketch pattern (`param_set` on the count formula, `sketch_pattern`
-  update) lays the copies again under new contour ids; an extrusion made earlier keeps only the source contour, as in
-  the QymCAD 0.2 app, with the same warning. 0.1.1 re-bound the extrusion to the new copies.
+- A change of a sketch pattern's count or step (`param_set`, `dimension_set`, `sketch_pattern` update, also in a
+  batch) keeps the operations built on it whole, as 0.1.1 did: QymCAD 0.2 lays the copies again under new contour ids
+  and an operation would keep the source contour alone, so the server takes each profile up again in the same call
+  and undo step, by pattern instance. An operation that held every contour of the pattern holds every contour of the
+  new count; a picked copy follows its instance.
+- An edit after which an operation would lose contours of its profile (an instance a picked copy no longer has, a
+  removed curve, an island made construction: 0.1.1 F-168) or a projection would lose the edges it follows (F-140, a
+  removed edge) is refused atomically with what happened and what to do. A document opened with such losses is
+  reported, not refused; an edit that does not add to them passes.
+- `facing` selects planar faces only, as 0.1.1 did in effect: QymCAD 0.2 judges a face by its mean mesh normal, so a
+  rounded rim (mean normal along the axis) or a full cylinder or torus (sign set by mesh noise) could land in `+z`.
+  While the app's query finds planes alone it is stored as a description; otherwise as the picked planes.
+- `sketch_constrain` tangent that QymCAD 0.2 judges held already while the curves still cross (a line ending on an
+  arc's end, F-041) is refused atomically instead of answered "the constraint already holds".
+- A sketch corner (`sketch_edit` op corner) that would add redundant constraints (the new centre on a point standing
+  there, F-090) is refused atomically; 0.1.1 set such a point aside by 1 µm.
+- Opening a file brought from an earlier format warns per sketch of drawn points on no curve and tied by nothing: in
+  a QymCAD 0.1.0 file they are the nodes of splines QymCAD 0.2 does not read (F-075), as 0.1.1 warned.
+- `part_place` warns when other Parts hold projections from the placed Part: they keep their place until it rebuilds
+  (F-109).
 - **Incompatible:** `feature_delete` refuses while a surviving parameter or formula reads a named dimension of a
   feature it would delete ("named dimension `x` is used by parameter `y`; change those first"): QymCAD 0.2 takes the
   names off with the feature. 0.1.1 deleted and kept the stale name.

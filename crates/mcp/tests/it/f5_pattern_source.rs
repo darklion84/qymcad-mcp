@@ -101,12 +101,15 @@ fn archive(server: &mut Server, path: &std::path::Path) -> BTreeMap<String, Vec<
 }
 
 /// The QymCAD 0.2 warning that two of the three contours of the extrusion `hexes` were left out, in a batch's
-/// {name, node, message} list or doc_info's "name (node): message" lines.
+/// {name, node, message} list or doc_info's "name (node): message" lines (any "contours" warning counts, so its
+/// absence is checked broadly).
 fn lost_warning(warnings: &Value) -> bool {
-    let text = "2 of the 3 contours of this operation lost their curves in the sketch and were left out";
-    warnings.as_array().unwrap().iter().any(|w| match w.as_str() {
-        Some(line) => line.starts_with("hexes (") && line.contains(text),
-        None => w["name"] == "hexes" && w["message"].as_str().unwrap().contains(text),
+    let text = "contours of this operation lost their curves in the sketch and were left out";
+    warnings.as_array().is_some_and(|all| {
+        all.iter().any(|w| match w.as_str() {
+            Some(line) => line.contains(text),
+            None => w["message"].as_str().unwrap().contains(text),
+        })
     })
 }
 
@@ -186,18 +189,18 @@ fn stdio_four_edit_batch_matches_singles_with_final_source_and_brep() {
     let batched = batch.geometry();
     // margin=span/5=10; centre=(10+8/2,50/2)=(14,25); pitch=8+4=12.
     // Four centres: (14,25),(14,37),(14,49),(14,61).
-    // QymCAD 0.2 lays the four copies again under new contour ids: the extrusion keeps the source contour alone, as
-    // in the app, and the app's warning names it and the two copies it lost.
-    assert_hex_geometry(&batched.0, &batched.1, 14.0, 25.0, 8.0, 4, 1);
-    assert!(lost_warning(&result["warnings"]), "{result}");
-    assert!(lost_warning(&batched.1["warnings"]), "{}", batched.1);
+    // QymCAD 0.2 lays the four copies again under new contour ids; the server takes the extrusion's profile up again
+    // by pattern instance (as 0.1.1 did), so the body has all four hexagons and no contour is lost.
+    assert_hex_geometry(&batched.0, &batched.1, 14.0, 25.0, 8.0, 4, 4);
+    assert!(!lost_warning(&result["warnings"]), "{result}");
+    assert!(!lost_warning(&batched.1["warnings"]), "{}", batched.1);
     let mut single = Server::minimal();
     for step in edits() {
         single.call(step["tool"].as_str().unwrap(), step["args"].clone());
     }
     let singles = single.geometry();
-    assert_hex_geometry(&singles.0, &singles.1, 14.0, 25.0, 8.0, 4, 1);
-    assert!(lost_warning(&singles.1["warnings"]), "{}", singles.1);
+    assert_hex_geometry(&singles.0, &singles.1, 14.0, 25.0, 8.0, 4, 4);
+    assert!(!lost_warning(&singles.1["warnings"]), "{}", singles.1);
     assert_eq!(entity_geometry(&batched.0), entity_geometry(&singles.0));
     assert_eq!(batched.1["bodies"], singles.1["bodies"]);
     assert_eq!(batch.call("undo", json!({}))["undone"]["tool"], "batch");

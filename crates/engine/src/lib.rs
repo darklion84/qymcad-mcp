@@ -38,6 +38,7 @@ mod params;
 mod part_delete;
 mod patterns;
 mod primitive;
+mod profile_rebind;
 mod rename;
 mod render;
 mod reorder;

@@ -243,6 +243,7 @@ impl Session {
         let refs = spec.refs.iter().map(|arg| resolve_ref(self, rec, laid, arg)).collect::<Result<Vec<_>>>()?;
         let (before, tie) = make_tie(rec, spec, &refs)?;
         let first = held.constraints.len();
+        let asked = tie.clone();
         self.edit_group("sketch_constrain", serde_json::json!({"sketch": sketch}), |s| {
             if let Some(kind) = before {
                 s.sketch_op(SketchOp::Constrain(AddConstraint { sketch: id, kind, if_held: HeldTie::LeftOut }), "sketch_constrain")?;
@@ -271,6 +272,12 @@ impl Session {
             }
             let indices: Vec<_> = (first..held.constraints.len()).collect();
             let index = indices.last().copied();
+            if let Some(miss) = indices.is_empty().then(|| tangent_miss(held, &asked)).flatten().filter(|m| *m > qymcad_math::tol::TANGENT.to_radians()) {
+                return Err(Error::Invalid(format!(
+                    "the curves are not tangent ({:.4} degrees off where they meet): QymCAD 0.2 judges this tangency held already and does not write it (F-041); nothing was changed; make them touch first (move an end, or draw the line from the touching point) and constrain again",
+                    miss.to_degrees()
+                )));
+            }
             Ok(Constrained {
                 index,
                 indices,
@@ -294,5 +301,64 @@ impl Session {
         let shape = qymcad_ops::Shape::Circle(qymcad_ops::CircleBy::Touching { curves, near, radius: spec.radius.input()? });
         let made = self.draw(id, shape, spec.construction)?;
         Ok(self.added(id, &made))
+    }
+}
+
+/// How far a tangency the app left out as held already misses, as an angle (F-041): the app judges a tie held by the
+/// rank of its row at the solution, and a line ending on an arc's end adds no rank there while it still crosses the arc.
+/// A line and a round curve: the angle between the line and the circle where it cuts it (the line's distance from the
+/// centre against the radius); two round curves: the gap of their centres against the sum or difference of the radii,
+/// over the larger radius. `None` for a pair the sketch does not measure so (`TangentCurves`, a missing point).
+fn tangent_miss(sketch: &SketchRec, tie: &Tie) -> Option<f64> {
+    enum Side {
+        Line(LinePoints),
+        Round(qymcad_doc::Id<qymcad_doc::SketchPointRec>),
+    }
+    let side = |curve: &CurveRef| match curve {
+        CurveRef::Line(line) => Some(Side::Line(*line)),
+        CurveRef::Round { centre } => Some(Side::Round(*centre)),
+        CurveRef::Arc(arc) => Some(Side::Round(arc.centre)),
+        _ => None,
+    };
+    let radius = |centre| {
+        let round = sketch.entities.iter().find(|e| match &e.kind {
+            EntityKind::Circle { centre: at, .. } => *at == centre,
+            EntityKind::Arc(arc) => arc.centre == centre,
+            _ => false,
+        })?;
+        sketch.radius_of(round).map(|r| r.mm)
+    };
+    let line_and_round = |line: LinePoints, centre, r: f64| {
+        let (p, q, c) = (sketch.point_at(line.start)?, sketch.point_at(line.end)?, sketch.point_at(centre)?);
+        let length = p.distance(q);
+        if length <= 0.0 || r <= 0.0 {
+            return None;
+        }
+        let distance = ((q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x)).abs() / length;
+        Some(if distance <= r { (distance / r).acos() } else { (distance - r) / r })
+    };
+    let two_rounds = |first, second, touch: Option<qymcad_doc::Touch>| {
+        let (r1, r2) = (radius(first)?, radius(second)?);
+        let gap = sketch.point_at(first)?.distance(sketch.point_at(second)?);
+        let outside = (gap - (r1 + r2)).abs();
+        let inside = (gap - (r1 - r2).abs()).abs();
+        let miss = match touch {
+            Some(qymcad_doc::Touch::External) => outside,
+            Some(_) => inside,
+            None => outside.min(inside),
+        };
+        Some(miss / r1.max(r2))
+    };
+    match tie {
+        Tie::Tangent { line, centre, fallback_radius } => line_and_round(*line, *centre, radius(*centre).unwrap_or(fallback_radius.mm)),
+        Tie::CircleTangent { first_centre, second_centre, touch } => two_rounds(*first_centre, *second_centre, Some(*touch)),
+        Tie::TangentCurves { first, second, .. } => match (side(first)?, side(second)?) {
+            (Side::Line(line), Side::Round(centre)) | (Side::Round(centre), Side::Line(line)) => {
+                line_and_round(line, centre, radius(centre)?)
+            }
+            (Side::Round(a), Side::Round(b)) => two_rounds(a, b, None),
+            (Side::Line(_), Side::Line(_)) => None,
+        },
+        _ => None,
     }
 }

@@ -47,8 +47,8 @@ fn construction_is_strict_batchable_undoable_and_reports_states() {
     assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"}))["contours"], before["contours"]);
 }
 
-/// F-168 under QymCAD 0.2 over the registry: an island that a two-profile extrude holds is left out as in the app,
-/// and the app's warning reaches the tool result and doc_info; a hole may become construction.
+/// F-168 under QymCAD 0.2 over the registry: making an island that a two-profile extrude holds construction would leave
+/// it out of the body (the app warns); the server refuses it atomically. A hole may become construction.
 #[test]
 fn an_island_under_a_feature_is_left_out_with_the_app_warning_and_a_hole_is_followed() {
     let mut r = Registry::new();
@@ -63,25 +63,19 @@ fn an_island_under_a_feature_is_left_out_with_the_app_warning_and_a_hole_is_foll
     let body = call(&mut r, "extrude", json!({"sketch":"two","height":5,"op":"new_body"}));
     let volume = |v: &Value| v["rebuild"]["bodies"][0]["volume_mm3"].as_f64().unwrap();
     assert!((volume(&body) - (500.0 + std::f64::consts::PI * 125.0)).abs() < 1e-3, "{body}");
-    // QymCAD 0.2 builds from the contour that is left and warns; 0.1.1 refused (F-168).
-    let lost = "1 of the 2 contours of this operation lost their curves in the sketch and were left out";
-    let edited = call(&mut r, "sketch_edit", json!({"sketch":"two","op":"construction","entities":[disc],"to":true}));
-    assert_eq!(edited["construction"], json!([{"id":disc,"construction":true}]));
-    let warned = |warnings: &Value| warnings.as_array().unwrap().iter().any(|w| w.to_string().contains(lost));
-    assert!(warned(&edited["rebuild"]["warnings"]), "the tool result carries the app warning: {edited}");
-    assert_eq!(edited["rebuild"]["bodies"].as_array().unwrap().len(), 1, "{edited}");
-    assert!((volume(&edited) - 500.0).abs() < 1e-3, "built from the square alone: {edited}");
+    // QymCAD 0.2 would build from the contour that is left and warn; the server refuses the edit atomically, as 0.1.1
+    // did (F-168), and says why.
+    let before = call(&mut r, "doc_info", json!({}));
+    let refused = r.call("sketch_edit", json!({"sketch":"two","op":"construction","entities":[disc],"to":true})).unwrap().unwrap_err();
+    assert!(refused.contains("1 of the 2 contours of this operation would lose their curves in the sketch"), "{refused}");
+    assert!(refused.contains("edit refused atomically, the document is unchanged"), "{refused}");
     let info = call(&mut r, "doc_info", json!({}));
-    assert!(warned(&info["warnings"]), "doc_info carries the app warning: {info}");
+    assert_eq!(info, before, "nothing changed");
     assert_eq!(info["errors"], json!([]), "{info}");
     let island = info["bodies"].as_array().unwrap().iter().find(|b| b["id"] == body["body"]).unwrap();
-    assert!((island["volume_mm3"].as_f64().unwrap() - 500.0).abs() < 1e-3, "{info}");
-    // One undo brings the disc and its volume back.
-    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "sketch_edit");
-    let info = call(&mut r, "doc_info", json!({}));
-    assert!(!warned(&info["warnings"]), "{info}");
-    let restored = info["bodies"].as_array().unwrap().iter().find(|b| b["id"] == body["body"]).unwrap()["volume_mm3"].as_f64().unwrap();
-    assert!((restored - (500.0 + std::f64::consts::PI * 125.0)).abs() < 1e-3, "{info}");
+    assert!((island["volume_mm3"].as_f64().unwrap() - (500.0 + std::f64::consts::PI * 125.0)).abs() < 1e-3, "{info}");
+    // The refusal left no history entry: undo takes back the extrusion.
+    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "extrude");
     call(&mut r, "sketch_create", json!({"plane":"XY","name":"plate"}));
     let added = call(&mut r, "sketch_add", json!({"sketch":"plate","entities":[{"type":"rect","w":20,"h":10},{"type":"circle","d":4}]}));
     let hole = added["created"][1]["circle"].as_u64().unwrap();

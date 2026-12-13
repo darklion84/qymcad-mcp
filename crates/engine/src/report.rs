@@ -194,6 +194,8 @@ pub(crate) struct Health {
     /// shows such a joint and leaves it; the server refuses an edit that makes one, as the 0.1.1 server refused a
     /// violated joint.
     conflicts: std::collections::BTreeSet<qymcad_doc::Id<qymcad_doc::JointRec>>,
+    /// Profiles of operations and driven projections ([`Session::profile_health`]).
+    pub(crate) profiles: crate::profile_rebind::ProfileHealth,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -224,6 +226,7 @@ impl Session {
             array_sizes: self.array_copy_faults(),
             cuts: self.split_face_cuts(),
             conflicts: self.joint_conflicts(),
+            profiles: self.profile_health(),
         }
     }
 
@@ -317,6 +320,7 @@ impl Session {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
         }));
         problems.extend(self.split_identity_changes(&before.splits, &now.splits));
+        problems.extend(self.profile_problems(&before.profiles, &now.profiles));
         for (id, total) in now.array_sizes.iter().filter(|(id, count)| before.array_sizes.get(id) != Some(*count)) {
             if let Err(error) = crate::patterns::check_total(*total) {
                 problems.push(format!("{} ({id}): {error}", self.node_name(*id)));

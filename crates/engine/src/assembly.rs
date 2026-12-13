@@ -166,10 +166,45 @@ impl Session {
             return Ok(self.part_result(id, false));
         }
         let args = json!({"part": part, "translation_mm": translation_mm, "rotation": rotation});
+        let waiting = self.projections_of_part_elsewhere(id);
         self.edit_group("part_place", args, |s| {
             s.assembly_run(&OpRequest::Assembly(AssemblyOp::Place(PlaceComponent { component: id, placement })))?;
-            Ok(s.part_result(id, true))
+            let mut result = s.part_result(id, true);
+            if !waiting.is_empty() {
+                // F-109: QymCAD 0.2 carries a projection through the Parts' placements when its source rebuilds, not
+                // when the source Part is only placed again.
+                let name = s.part_head(id)["name"].as_str().unwrap_or_default().to_owned();
+                result["warnings"] = json!([format!(
+                    "the projected curves of {} keep the place they had until Part {name} rebuilds (QymCAD 0.2 carries a projection from another Part through the placements when its source rebuilds, not when the source Part is placed again); an edit of a parameter or feature of Part {name} lays them again",
+                    waiting.join(", ")
+                )]);
+            }
+            Ok(result)
         })
+    }
+
+    /// The sketches of other Parts with an associative projection from a body of Part `id`: "name (sketch id)".
+    fn projections_of_part_elsewhere(&self, id: NativeId<ComponentRec>) -> Vec<String> {
+        let read = self.native.read();
+        let doc = read.doc();
+        doc.timeline()
+            .in_order()
+            .filter(|node| node.part != id)
+            .filter_map(|node| match node.kind {
+                qymcad_doc::FeatureKind::Sketch(sketch) => Some((node, doc.sketch(sketch)?)),
+                _ => None,
+            })
+            .filter(|(_, sketch)| {
+                sketch.projections.iter().any(|projection| {
+                    let body = match projection.source {
+                        qymcad_doc::ProjectionSource::Edge { body, .. } | qymcad_doc::ProjectionSource::Face { body, .. } => body,
+                    };
+                    projection.follow == qymcad_doc::ProjectionFollow::Associative
+                        && doc.node(body.node).is_some_and(|source| source.part == id)
+                })
+            })
+            .map(|(node, _)| format!("{} ({})", self.native_node_name(node.id), node.id.raw()))
+            .collect()
     }
 
     /// The app's ground switch (`AssemblyOp::Ground`): any Part may be fixed or freed (`qymcad-ops/src/assembly/tree.rs:390`).

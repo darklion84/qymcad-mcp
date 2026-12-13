@@ -16,7 +16,7 @@ macro_rules! sel_help {
     () => {
         "Selection grammar (faces or edges). Explicit ids from `topology` (decimal strings): [id, ...] or a single id \
     (valid only for the body they were read from, after the latest feature). Or a description, re-evaluated by \
-    QymCAD: {\"facing\": \"+z\"} faces whose outward normal points that way (\"+x\" ... \"-z\" or [x,y,z]; \
+    QymCAD: {\"facing\": \"+z\"} planar faces whose outward normal points that way (\"+x\" ... \"-z\" or [x,y,z]; \
     optional \"tol_deg\", default 5); {\"along\": \"z\"} edges running along a direction (either sense); \
     {\"concave\": true} / {\"convex\": true} inward/outward corners between two distinct faces, including curved \
     junctions (e.g. boss/plate and hole rims); seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle) are excluded; \
@@ -586,7 +586,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             "topology",
-            "List a body's native localised body_name and its part-local faces and edges with persistent ids as decimal strings (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (with QymCAD 0.1.1 areas were observed below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, not a guaranteed bound and not re-measured on 0.2; use analytic dimensions for exact areas), axis for cylinders/cones, radius for cylinders, centre and radius for spheres) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.",
+            "List a body's native localised body_name and its part-local faces and edges with persistent ids as decimal strings (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (with QymCAD 0.1.1 areas were observed below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, not a guaranteed bound; on 0.2 a cylinder r5 h10 side reads 0.085% low; use analytic dimensions for exact areas), axis for cylinders/cones, radius for cylinders, centre and radius for spheres) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.",
             |st, a: TopologyArgs| {
                 let s = st.doc()?;
                 let body = body_of(s, &a.body)?;

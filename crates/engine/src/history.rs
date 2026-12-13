@@ -464,6 +464,7 @@ impl Session {
         self.edit_group(tool, arguments, |s| {
             let health = s.health();
             let made = s.run(request)?;
+            s.rebind_profiles(&health.profiles)?;
             s.check_health(&health)?;
             Ok(made)
         })

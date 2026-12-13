@@ -104,13 +104,23 @@ impl Session {
             CornerSize::TwoDist { first, second } => CornerTool::Chamfer { first: first.input()?, second: second.input()? },
             CornerSize::DistAngle { first, second } => CornerTool::ChamferAngle { leg: first.input()?, angle: second.input()? },
         };
-        self.report_sketch_edit(sketch, |s, sketch| {
-            let before = s.sketch_record(sketch);
+        let redundant = self.sketch_detail(sketch)?.summary.dof.1;
+        self.report_sketch_edit(sketch, |s, sketch_id| {
+            let before = s.sketch_record(sketch_id);
             let corners = CornerSet::Pair { first, second, near };
-            s.sketch_op(SketchOp::Corner(CornerCut { sketch, corners, tool }), "sketch_edit")?;
+            s.sketch_op(SketchOp::Corner(CornerCut { sketch: sketch_id, corners, tool }), "sketch_edit")?;
+            // QymCAD 0.2 lays a fillet's centre on a point standing exactly there and ties both (F-090): the sketch
+            // gains redundant constraints. The 0.1.1 server set such a point aside by 1 um; this one refuses.
+            let now = s.sketch_detail(sketch)?.summary.dof.1;
+            if now > redundant {
+                return Err(Error::Invalid(format!(
+                    "the corner would leave the sketch with {} redundant constraints it did not have (QymCAD 0.2 lays the new centre or end on a point standing exactly there, F-090); edit refused atomically, the sketch is unchanged; choose another size, or move that point first",
+                    now - redundant
+                )));
+            }
             // The app lays the sizes in the order of its tool: the radius, chord, arc or cut; the first leg, then the
             // second leg or the angle.
-            let dimensions = Self::new_driving_dimensions(&before, &s.sketch_record(sketch));
+            let dimensions = Self::new_driving_dimensions(&before, &s.sketch_record(sketch_id));
             if dimensions.len() != sizes.len() {
                 return Err(Error::Invalid("native corner driving dimension is missing or ambiguous".into()));
             }

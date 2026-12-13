@@ -1237,8 +1237,9 @@ fn sketch_import_batch_extrude_and_undo_over_stdio() {
 
 #[test]
 /// QymCAD 0.2 does not release a projection whose source edge is gone: the record stays associative and the curve
-/// keeps its stored points, absent from the rebuild's laid curves (`SketchDerived::projected`). sketch_info reports that
-/// as "unknown" (0.1.1 detached it: "detached", driven false).
+/// keeps its stored points, absent from the rebuild's laid curves (`SketchDerived::projected`). The server refuses an
+/// edit that takes the edge away (round C, C1); a source switched off leaves the curve unlaid too, and sketch_info
+/// reports that as "unknown" (0.1.1 detached it: "detached", driven false).
 fn sketch_info_reports_a_lost_hole_edge_as_unknown_over_stdio() {
     let mut c = Client::start();
     c.init();
@@ -1254,7 +1255,15 @@ fn sketch_info_reports_a_lost_hole_edge_as_unknown_over_stdio() {
     let attached = c.ok("sketch_info", json!({"sketch":"projection"}));
     assert_eq!(attached["entities"][0]["projection_state"], "attached");
     assert_eq!(attached["entities"][0]["driven"], true);
-    c.ok("sketch_remove", json!({"sketch":"profile","entity":added["created"][1]["circle"]}));
+    let before = c.ok("doc_info", json!({}));
+    let (refused, error) = c.tool("sketch_remove", json!({"sketch":"profile","entity":added["created"][1]["circle"]}));
+    assert!(refused, "{error}");
+    let error = error.as_str().unwrap();
+    assert!(error.contains("1 projected curves would lose the body edges they follow and stay where they were"), "{error}");
+    assert!(error.contains("edit refused atomically, the document is unchanged"), "{error}");
+    assert_eq!(c.ok("doc_info", json!({})), before);
+    assert_eq!(c.ok("sketch_info", json!({"sketch":"projection"})), attached);
+    c.ok("feature_suppress", json!({"feature":"body","suppressed":true}));
     let info = c.ok("sketch_info", json!({"sketch":"projection"}));
     let entities = info["entities"].as_array().unwrap();
     assert_eq!(entities.len(), 1);

@@ -114,6 +114,13 @@ fn f041_a_dimensioned_slot_is_fully_defined_and_a_contact_tangent_counts() {
     assert_eq!(detail.summary.dof, (0, 0), "{:?}", detail.constraints);
     let tangents = detail.constraints.iter().filter(|c| c.kind == "tangent").count();
     assert_eq!(tangents, 4, "the slot keeps its four native tangencies: {:?}", detail.constraints);
+    // A tangency that holds, asked again: left out by the app and reported so (C2 measures it and lets it pass).
+    let slot_curves: Vec<_> = detail.entities.iter().filter(|c| c.kind == "line" || c.kind == "arc").collect();
+    let side = slot_curves.iter().find(|c| c.kind == "line" && !c.construction).unwrap().id;
+    let cap = slot_curves.iter().find(|c| c.kind == "arc").unwrap().id;
+    let again = spec(ConstraintKind::Tangent, vec![SketchRef::Id(side), SketchRef::Id(cap)], None, DistAxis::Aligned, false);
+    let made = s.sketch_constrain(sk, &again).unwrap();
+    assert_eq!(made.note.as_deref(), Some("the constraint already holds"));
 
     // A line ending on an arc end, made tangent there: one freedom goes, nothing redundant.
     let sk = s.sketch_create(&xy(), None).unwrap();
@@ -129,11 +136,15 @@ fn f041_a_dimensioned_slot_is_fully_defined_and_a_contact_tangent_counts() {
     let tangent =
         spec(ConstraintKind::Tangent, vec![SketchRef::Id(tip.entities[0]), SketchRef::Id(arc.entities[0])], None, DistAxis::Aligned, false);
     let rows = s.sketch_detail(sk).unwrap().constraints.len();
-    let made = s.sketch_constrain(sk, &tangent).unwrap();
-    // QymCAD 0.2 judges this contact tangency held already (rank, `HeldTie::LeftOut`): nothing is written, the freedom
-    // stays, and the server says "the constraint already holds" although the line still crosses the arc.
-    assert_eq!(made.note.as_deref(), Some("the constraint already holds"));
-    assert_eq!((made.dof, s.sketch_detail(sk).unwrap().constraints.len()), (before, rows));
+    let unchanged = state(&s, sk);
+    let error = s.sketch_constrain(sk, &tangent).unwrap_err().to_string();
+    // QymCAD 0.2 judges this contact tangency held already (rank, `HeldTie::LeftOut`) and writes nothing although the
+    // line still crosses the arc. The server answered "the constraint already holds"; since round C (C2) it measures
+    // the tie the app left out and refuses it, the sketch as it was.
+    assert!(error.contains("are not tangent"), "{error}");
+    assert!(error.contains("judges this tangency held already and does not write it"), "{error}");
+    assert_eq!(state(&s, sk), unchanged);
+    assert_eq!((s.sketch_detail(sk).unwrap().summary.dof, s.sketch_detail(sk).unwrap().constraints.len()), (before, rows));
     let end = point(&s, sk, tip.points[1]);
     let (dx, dy) = (end.x - start.x, end.y - start.y);
     let along_tangent = (dx * -start.y + dy * start.x).abs() / (dx.hypot(dy) * 10.0);
@@ -304,12 +315,17 @@ fn f075_a_0_1_0_spline_document_opens() {
             let sketches: Vec<_> = info.sketches.iter().map(|k| s.sketch_detail(k.id).unwrap()).collect();
             let splines: usize = sketches.iter().map(|d| d.entities.iter().filter(|c| c.kind == "spline").count()).sum();
             let points: usize = sketches.iter().map(|d| d.points.len()).sum();
-            // QymCAD 0.2 (compat v2 -> v3) still drops the spline: its 4 points stay, the curve is gone, and only the
-            // general format note is said; the old server's per-sketch warning was not ported.
+            // QymCAD 0.2 (compat v2 -> v3) still drops the spline: its 4 points stay, the curve is gone, and the app
+            // says only the general format note. Since round C (C3) the server warns per sketch, as 0.1.1 did, from what
+            // it reads: points of an upgraded file that stand on no curve and are tied by nothing.
             assert_eq!(splines, 0, "the 0.1.0 spline is still lost in QymCAD 0.2");
             assert_eq!(points, 8);
-            let said = format!("{:?} {:?} {:?}", report.warnings, report.notes, info.warnings).to_lowercase();
-            assert!(!said.contains("spline") && said.contains("format 2"), "{said}");
+            let said = format!("{:?} {:?}", report.warnings, report.notes);
+            assert!(said.contains("format 2"), "{said}");
+            assert_eq!(report.warnings.len(), 1, "{said}");
+            let warning = &report.warnings[0].message;
+            assert!(warning.starts_with("4 points of this sketch stand on no curve"), "{warning}");
+            assert!(warning.contains("QymCAD 0.2 does not read the splines of a QymCAD 0.1.0 file"), "{warning}");
         }
         Err(error) => panic!("F-075 0.2 refuses the 0.1.0 file: {error}"),
     }
@@ -495,21 +511,25 @@ fn f090_a_fillet_centre_on_the_source_corner_of_an_offset() {
     let meeting: Vec<Id> =
         out.created_entities.iter().copied().filter(|id| d.entities.iter().any(|c| c.id == *id && c.points.contains(&corner))).collect();
     assert_eq!(meeting.len(), 2);
-    let cut = s.sketch_corner(
-        sk,
-        &CornerSpec {
-            curves: [EntityRef::Id(meeting[0]), EntityRef::Id(meeting[1])],
-            point: PointSel::Id(corner),
-            size: CornerSize::Radius { value: n(2.0) },
-        },
-    );
-    let cut = cut.unwrap();
-    let d = s.sketch_detail(sk).unwrap();
-    let arc = d.entities.iter().find(|c| c.kind == "arc" && cut.created_entities.contains(&c.id)).unwrap();
-    // QymCAD 0.2 lays the fillet centre on the source corner standing there and the sketch becomes redundant by two;
-    // the server's 1 um set-aside of 0.1.1 was not ported, so the edit is taken as it is.
-    assert_eq!(arc.points[0], source_corner, "the fillet centre is the source corner");
-    assert_eq!(cut.dof, (0, 2));
+    let before = state(&s, sk);
+    let corner_spec = CornerSpec {
+        curves: [EntityRef::Id(meeting[0]), EntityRef::Id(meeting[1])],
+        point: PointSel::Id(corner),
+        size: CornerSize::Radius { value: n(2.0) },
+    };
+    let error = s.sketch_corner(sk, &corner_spec).unwrap_err().to_string();
+    // QymCAD 0.2 lays the fillet centre on the source corner standing there (that point is the arc's centre) and the
+    // sketch becomes redundant by two; the 0.1.1 set-aside is not ported. Since round C (C6) the server refuses a corner
+    // that adds redundant constraints, the sketch as it was.
+    assert!(error.contains("2 redundant constraints"), "{error}");
+    assert!(error.contains("edit refused atomically, the sketch is unchanged"), "{error}");
+    assert_eq!(state(&s, sk), before);
+    assert_eq!(s.sketch_detail(sk).unwrap().summary.dof, (0, 0));
+    assert!(d.points.iter().any(|p| p.id == source_corner));
+    // A radius that puts the centre elsewhere passes.
+    let other = CornerSpec { size: CornerSize::Radius { value: n(1.0) }, ..corner_spec };
+    let cut = s.sketch_corner(sk, &other).unwrap();
+    assert_eq!(cut.dof.1, 0);
 }
 
 fn text(s: &mut Session, sketch: Id, label: &str, height: f64, font: Option<TextFont>) -> Result<Id> {
@@ -693,7 +713,7 @@ fn f112_free_points_survive_an_offset_relay() {
 }
 
 /// 0.1.1 (both entries): a count edit recreated the copies and left the extrusion's stored contours stale (the body
-/// fell back to the source); the server rebound the profiles.
+/// fell back to the source); the server rebound the profiles. So does this server since round C.
 #[test]
 fn f123_a_count_edit_leaves_the_extrusion_with_the_source_and_says_so() {
     let mut s = Session::new_part().unwrap();
@@ -711,11 +731,14 @@ fn f123_a_count_edit_leaves_the_extrusion_with_the_source_and_says_so() {
     let r = s.param_set("cnt", &n(4.0)).unwrap();
     assert!(r.errors.is_empty(), "{r:?}");
     assert_eq!(s.sketch_detail(sk).unwrap().summary.contours.len(), 4, "the sketch holds four rectangles");
-    // QymCAD 0.2 keeps only the source contour and says so (`NodeNote::ContoursLost`); there is no rebinding.
-    close(volume(&s, body), 120.0, 1e-6, "only the source prism");
-    let said = format!("{:?}", r.warnings);
-    assert!(said.contains("contours") && said.contains("left out"), "{said}");
-    assert!(s.info().warnings.iter().any(|w| w.contains("left out")), "doc_info repeats it");
+    // QymCAD 0.2 alone would keep only the source contour (`NodeNote::ContoursLost`, 120 mm³); the server takes the
+    // profile up again by pattern instance in the same call, as 0.1.1 did (round C, C1): four prisms, no warning.
+    close(volume(&s, body), 4.0 * 120.0, 1e-6, "four prisms");
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(s.info().warnings.is_empty(), "{:?}", s.info().warnings);
+    let r = s.param_set("cnt", &n(2.0)).unwrap();
+    assert!(r.errors.is_empty() && r.warnings.is_empty(), "{r:?}");
+    close(volume(&s, body), 2.0 * 120.0, 1e-6, "the whole pattern drops the third copy");
 }
 
 /// 0.1.1: recreating pattern copies released a later projection of their body's edges (curves left at the old place,
@@ -748,15 +771,18 @@ fn f140_a_count_edit_under_a_projection_of_a_copy() {
     s.sketch_project(b, a_body, &copy_edges).unwrap();
     let (b_body, _) = extrude(&mut s, b, json!({}));
     close(volume(&s, b_body), 8.0, 1e-6, "B: one 2 x 2 x 2 prism over copy 1");
-    let r = s.param_set("cnt", &n(4.0)).unwrap();
-    // QymCAD 0.2: A keeps only its source contour (F-123) and warns about A; the edges B projected are gone, its
-    // projection stays "unknown" (not released) and B is built on at the old place with no word about B.
-    assert!(r.errors.is_empty());
-    assert_eq!(r.warnings.len(), 1);
-    assert!(r.warnings[0].message.contains("left out"), "{:?}", r.warnings);
-    close(volume(&s, a_body), 8.0, 1e-6, "A: only the source");
+    let before = format!("{:?} {:?}", s.sketch_detail(b).unwrap(), s.result_bodies());
+    let error = s.param_set("cnt", &n(4.0)).unwrap_err().to_string();
+    // QymCAD 0.2 alone: A kept only its source contour (F-123); the edges B projected were gone, its projection stayed
+    // "unknown" (not released) and B was built on at the old place with no word about B. The server rebinds A, but
+    // B's projection cannot be taken up again: the edit is refused (round C, C1), as 0.1.1 refused it.
+    assert!(error.contains("4 projected curves would lose the body edges they follow"), "{error}");
+    assert!(error.contains("edit refused atomically, the document is unchanged"), "{error}");
+    assert_eq!(format!("{:?} {:?}", s.sketch_detail(b).unwrap(), s.result_bodies()), before);
+    close(volume(&s, a_body), 3.0 * 8.0, 1e-6, "A: three prisms");
     let states: Vec<_> = s.sketch_detail(b).unwrap().entities.iter().map(|c| c.projection_state).collect();
-    assert_eq!(states, [Some("unknown"); 4]);
+    assert_eq!(states, [Some("attached"); 4]);
     let b_box = s.result_bodies().into_iter().find(|x| x.id == b_body).unwrap().bbox;
     assert_eq!(b_box, [12.0, -1.0, 0.0, 14.0, 1.0, 2.0]);
+    assert_eq!(s.undo().unwrap().call.unwrap().tool, "extrude", "the refusal left no history entry");
 }

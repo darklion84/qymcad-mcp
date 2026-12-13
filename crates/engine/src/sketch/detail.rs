@@ -53,7 +53,7 @@ pub struct EntityInfo {
     pub projection_state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection_body: Option<crate::BodyId>,
-    /// Associated projection reads another part's local coordinates and ignores its placement.
+    /// Associated projection from another part, carried through the placements when its source rebuilds (F-109).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cross_part: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
