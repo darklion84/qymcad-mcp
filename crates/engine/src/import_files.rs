@@ -77,49 +77,27 @@ fn open_final(path: &Path) -> std::io::Result<std::fs::File> {
 const STEP_EXTERNAL_REFERENCES: [&str; 4] =
     ["APPLIED_DOCUMENT_REFERENCE", "APDCRF", "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS", "PDWAD"];
 
-/// The first entity type of the STEP text `bytes` through which the app's reader would open another file, if any. The
-/// keywords of the exchange structure are read outside its strings and comments; the geometry is not.
+/// The first entity type name in the STEP text `bytes` through which the app's reader would open another file, if any.
+/// Fails closed: the name counts wherever it stands as a whole word, also inside a string or a comment. The reader's
+/// own rules for where a string or a comment ends differ from any second reading of them, and a difference would let
+/// a reference through; a file that only mentions such a name is refused with it.
 pub(crate) fn step_external_reference(bytes: &[u8]) -> Option<&'static str> {
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\'' => {
-                // A string; '' inside it is one quote.
-                at += 1;
-                while at < bytes.len() {
-                    if bytes[at] == b'\'' {
-                        if bytes.get(at + 1) == Some(&b'\'') {
-                            at += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    at += 1;
-                }
-                at += 1;
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut first: Option<(usize, &'static str)> = None;
+    for kind in STEP_EXTERNAL_REFERENCES {
+        let name = kind.as_bytes();
+        let found = bytes.windows(name.len()).enumerate().find(|(at, window)| {
+            window.eq_ignore_ascii_case(name)
+                && (*at == 0 || !(bytes[at - 1].is_ascii_alphabetic() || bytes[at - 1] == b'_'))
+                && bytes.get(at + name.len()).is_none_or(|next| !word(*next))
+        });
+        if let Some((at, _)) = found {
+            if first.is_none_or(|(best, _)| at < best) {
+                first = Some((at, kind));
             }
-            b'"' => at += bytes[at + 1..].iter().position(|&b| b == b'"').map_or(bytes.len(), |end| end + 2),
-            b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                at += bytes[at + 2..].windows(2).position(|pair| pair == b"*/").map_or(bytes.len(), |end| end + 4);
-            }
-            byte if byte.is_ascii_alphabetic() => {
-                let start = at;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-                // An enumeration (`.MILLI.`) or the exponent of a number (`1.E-07`) is no keyword.
-                let keyword = start == 0 || !matches!(bytes[start - 1], b'.' | b'0'..=b'9');
-                if keyword {
-                    let word = &bytes[start..at];
-                    if let Some(kind) = STEP_EXTERNAL_REFERENCES.iter().find(|kind| kind.as_bytes().eq_ignore_ascii_case(word)) {
-                        return Some(kind);
-                    }
-                }
-            }
-            _ => at += 1,
         }
     }
-    None
+    first.map(|(_, kind)| kind)
 }
 
 /// Refuses a STEP file holding external references before the app reads it: QymCAD 0.2 offers no switch that keeps
@@ -128,7 +106,7 @@ pub(crate) fn refuse_step_external_references(bytes: &[u8], what: &str, exit: &s
     match step_external_reference(bytes) {
         None => Ok(()),
         Some(kind) => Err(Error::Invalid(format!(
-            "{what} holds external references ({kind}); external references are not read: QymCAD 0.2 would open the files they name itself, past the checked path, its folder and the byte limit; nothing was read, {exit}"
+            "{what} holds external references ({kind}, counted wherever the name stands, a string or a comment too); external references are not read: QymCAD 0.2 would open the files they name itself, past the checked path, its folder and the byte limit; nothing was read, {exit}"
         ))),
     }
 }
@@ -405,8 +383,9 @@ mod tests {
         assert!(super::open_final(&link).is_err(), "a link put in the file's place is not followed");
     }
 
-    /// D2-1: the keywords through which the reader opens another file are found in any spelling it takes; the same
-    /// words inside a string, a comment, or other entity types are not.
+    /// D2-1: the names through which the reader opens another file are found in any spelling it takes and wherever
+    /// they stand as whole words, strings and comments included (a second reading of where those end could be told
+    /// apart from the reader's); longer names that only begin with them are not.
     #[test]
     fn external_references_are_told_by_the_entity_types_the_reader_follows() {
         let found = |text: &str| step_external_reference(text.as_bytes());
@@ -421,9 +400,16 @@ mod tests {
         );
         assert_eq!(found("#9 = pdwad('1','',#70,#75,(#76));"), Some("PDWAD"));
         assert_eq!(found("#9 = APDCRF(#68,'',(#31));"), Some("APDCRF"));
-        assert_eq!(found("#7 = PRODUCT('APPLIED_DOCUMENT_REFERENCE','it''s PDWAD','',(#8));"), None);
-        assert_eq!(found("/* APPLIED_DOCUMENT_REFERENCE */ #3 = DOCUMENT_FILE('x.stp','',$,#77,'',$);"), None);
-        assert_eq!(found("#24 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) ); #1 = X(1.E-07, \"0PDWAD\");"), None);
+        assert_eq!(found("#7 = PRODUCT('APPLIED_DOCUMENT_REFERENCE','it''s PDWAD','',(#8));"), Some("APPLIED_DOCUMENT_REFERENCE"));
+        assert_eq!(
+            found("/* APPLIED_DOCUMENT_REFERENCE */ #3 = DOCUMENT_FILE('x.stp','',$,#77,'',$);"),
+            Some("APPLIED_DOCUMENT_REFERENCE")
+        );
+        assert_eq!(found("#24 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) ); #1 = X(1.E-07, \"0PDWAD\");"), Some("PDWAD"));
+        // A string the reader ends where a second reading would not, and a stray double quote before the name.
+        assert_eq!(found("#1 = X('a'',#2); #9 = APDCRF(#68,'',(#31)); #3 = X('b');"), Some("APDCRF"));
+        assert_eq!(found("#1 = X(\"); #9 = PDWAD('1','',#70,#75,(#76));"), Some("PDWAD"));
+        assert_eq!(found("#24 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) ); #1 = X(1.E-07);"), None);
         assert_eq!(found("#1 = EXTERNAL_SOURCE(IDENTIFIER('a.stp')); #2 = APPLIED_DOCUMENT_REFERENCE_X(#1);"), None);
     }
 }
