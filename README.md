@@ -208,8 +208,8 @@ See [ADR 0018](docs/adr/0018-call-log.md).
 ## Development
 See [AGENTS.md](AGENTS.md) (rules, build, test), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/FINDINGS.md](docs/FINDINGS.md) (QymCAD behaviour we rely on), [docs/adr/](docs/adr/) (decisions),
-[docs/UPGRADING.md](docs/UPGRADING.md) and [docs/BACKLOG.md](docs/BACKLOG.md). How changes are reviewed:
-[docs/reviews/](docs/reviews/).
+[docs/UPGRADING.md](docs/UPGRADING.md), [docs/COVERAGE.md](docs/COVERAGE.md) (what the tools do not expose) and
+[docs/BACKLOG.md](docs/BACKLOG.md). How changes are reviewed: [docs/reviews/](docs/reviews/).
 
 ## License
 AGPL-3.0-or-later, the same as QymCAD, whose code this server links.
