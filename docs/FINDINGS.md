@@ -4177,11 +4177,21 @@ The same gap applies to a pattern whose source is a projection: the source moves
 - **Evidence:** test: `history::the_step_reserve_covers_the_projection_steps_of_one_edit` (unit test in `crates/engine/src/history.rs`); `review_tests` in the same crate use a lowered limit.
 - **Upstream:** not filed. Candidate question for the authors: a history cap inside one tick's automatic steps.
 
+## F-223 A parameter that resizes a sketch pattern's source and lowers its count in one edit is refused
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded.** The refusal is the app's own and atomic; nothing changes. The server has no rule to add: the way out is the user's (see below).
+- **What:** once the copies of a sketch pattern were laid, each copy holds a size dimension written as a number, with the formula it follows kept aside, next to an equal-size constraint to the source (`crates/qymcad-ops/src/sketch/solve/back.rs` writes the number after a solve). An edit that changes the source's size and lowers the pattern's count together is refused: "The sketch cannot reach this value: the geometry gives way before it." The same size change with the same count, or with more copies, is accepted, and so is the count change alone. Read from the code, not measured: the copy that leaves the pattern is solved as an ordinary curve, its old number now drives and contradicts the constraint to the resized source. 0.1.1 accepts the edit.
+- **Reproduce** (server tools): `doc_new`; `param_set r=4`; `sketch_create` XY; `sketch_add` circle (cx 0, cy 0, d `2*r`); `sketch_pattern` linear (count `floor(12/r)`, dx 0, dy 20); `param_set r=5` is refused. `r=3.9` and `r=3` are accepted.
+- **How we handle it:** the server passes the app's refusal on. Ways out for the user: change the size and the count in two edits where the model allows it, or remove the size dimensions of the copies (`sketch_remove`), after which the edit goes through. The state is in the file: a save and reopen does not clear it.
+- **Evidence:** observed: the steps above on 0.2 (refused) and on the 0.1.1 server (accepted), 2026-12-13. No test yet.
+- **Upstream:** not filed.
+
 ## Summary on QymCAD 0.2
 
-Status of every entry on v0.2.0-dev.20261211 (222 numbers; F-123 has two entries under one number). The status words are the ones defined at the top of this file; the entry has the detail, the basis and the test.
+Status of every entry on v0.2.0-dev.20261211 (223 numbers; F-123 has two entries under one number). The status words are the ones defined at the top of this file; the entry has the detail, the basis and the test.
 
-Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 6; property, unchanged 25; not applicable in 0.2 44; not rechecked 38.
+Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 7; property, unchanged 25; not applicable in 0.2 44; not rechecked 38.
 
 | F | Entry | Status on 0.2 | Upstream |
 |---|---|---|---|
@@ -4407,3 +4417,4 @@ Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 
 | F-220 | Pasting a Part copies its operations and ignores the rollback marker | live in 0.2, server guards |  |
 | F-221 | A sketch coordinate or distance formula cannot be zero on 0.2 | live in 0.2, server guards |  |
 | F-222 | One edit can add many native history steps: the undo history is capped | live in 0.2, server guards |  |
+| F-223 | A parameter that resizes a sketch pattern's source and lowers its count in one edit is refused | live in 0.2, not guarded |  |

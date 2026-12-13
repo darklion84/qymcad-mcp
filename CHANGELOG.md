@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## Unreleased
 
 - `docs/FINDINGS.md` is rewritten for QymCAD 0.2: every entry has a status on v0.2.0-dev.20261211 (fixed, live and
-  guarded, live and not guarded, property, not applicable, not rechecked), F-207 to F-222 are new, and a table of all
+  guarded, live and not guarded, property, not applicable, not rechecked), F-207 to F-223 are new, and a table of all
   statuses closes the file.
 - Round D1 (review R5, assemblies). `export` refuses a file holding a clone of a several-body Part together with its
   source: QymCAD 0.2 writes every body of such a clone as the source's first body. `part_delete` refuses while other
