@@ -4166,7 +4166,7 @@ The same gap applies to a pattern whose source is a projection: the source moves
 - **Reproduce** (server tools): `sketch_add` with a coordinate formula that evaluates to 0, or `param_set` that takes such a formula to 0.
 - **How we handle it:** the server refuses the same, atomically, and names the formula; pass the number 0 instead. The opening warning is the app's.
 - **Evidence:** test: `stage2_fixes::a_formula_coordinate_cannot_be_zero_or_cross_zero`.
-- **Upstream:** not filed. Question for the authors: whether a formula distance of zero should be allowed again.
+- **Upstream:** QymIs-Tech/QymCAD#420.
 
 ## F-222 One edit can add many native history steps: the undo history is capped
 
@@ -4415,6 +4415,6 @@ Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 
 | F-218 | The edges on the cut face of a through-cut piece cannot be picked | live in 0.2, server guards |  |
 | F-219 | An as-built Slider is read in B's frame, while the app's handle drags along A | live in 0.2, server guards |  |
 | F-220 | Pasting a Part copies its operations and ignores the rollback marker | live in 0.2, server guards |  |
-| F-221 | A sketch coordinate or distance formula cannot be zero on 0.2 | live in 0.2, server guards |  |
+| F-221 | A sketch coordinate or distance formula cannot be zero on 0.2 | live in 0.2, server guards | #420 |
 | F-222 | One edit can add many native history steps: the undo history is capped | live in 0.2, server guards |  |
 | F-223 | A parameter that resizes a sketch pattern's source and lowers its count in one edit is refused | live in 0.2, not guarded | #421 |
