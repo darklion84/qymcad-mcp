@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
@@ -139,30 +139,10 @@ fn suppression(
     assert_eq!(info["bodies"], result["rebuild"]["bodies"]);
     result
 }
-fn archive(c: &mut Client, path: &Path) -> BTreeMap<String, Vec<u8>> {
+/// The archive as saved, for `crate::archive` comparisons.
+fn saved(c: &mut Client, path: &Path) -> BTreeMap<String, Vec<u8>> {
     c.ok("doc_save", json!({"path":path}));
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..zip.len())
-        .map(|i| {
-            let mut entry = zip.by_index(i).unwrap();
-            let name = entry.name().to_owned();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            // ADR 0020 permits only the monotonic allocator to advance after failure.
-            let bytes = if name == "document.ron" {
-                std::str::from_utf8(&bytes)
-                    .unwrap()
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with("next_id:"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .into_bytes()
-            } else {
-                bytes
-            };
-            (name, bytes)
-        })
-        .collect()
+    crate::archive::entries(path)
 }
 
 #[test]
@@ -279,24 +259,39 @@ fn e56_stdio_lost_cut_rim_pick_refuses_and_restores_every_archive_entry() {
     let loss = std::f64::consts::PI * (2.0 * r * f * f + 5.0 / 3.0 * f.powi(3) - std::f64::consts::PI / 2.0 * (r + f) * f * f);
     volume(&c.ok("doc_info", json!({}))["bodies"][0], 10.0 * 20.0 * 20.0 - std::f64::consts::PI * r * r * 20.0 - loss);
     let path = crate::scratch::path("e56-lost-pick.qcad");
-    let before_archive = archive(&mut c, &path);
+    let before_archive = saved(&mut c, &path);
     let before = c.snapshot();
     let error = c.tool("feature_suppress", json!({"feature":cut,"suppressed":true})).expect_err("lost native rim pick must be refused");
     assert!(error.contains("edge") || error.contains("Edge"), "{error}");
     assert_eq!(c.snapshot(), before);
-    assert_eq!(archive(&mut c, &path), before_archive, "recipe, diagnostics and every live B-rep archive entry restore exactly");
+    let after_path = crate::scratch::path("e56-lost-pick-after.qcad");
+    let after_archive = saved(&mut c, &after_path);
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "fillet", "refusal added no history");
     assert_eq!(c.ok("doc_info", json!({}))["bodies"][0]["id"], cut);
     assert_ne!(fillet, cut);
     volume(&c.ok("doc_info", json!({}))["bodies"][0], 10.0 * 20.0 * 20.0 - std::f64::consts::PI * 2.0_f64.powi(2) * 20.0);
-    std::fs::remove_file(path).unwrap();
+    // 0.1.1: the archive after the refusal was byte-identical to the one before (but next_id). In QymCAD 0.2 the
+    // take-back rebuilds the fillet, and OCCT writes a fillet it rebuilds with other pcurve parameters (1e-16 noise)
+    // than the one it built at creation: any rebuild the app makes of this document - a marker round trip, in this
+    // session or another - gives those same bytes (probed in stage 5). So the reference is the document as before, as
+    // the app rebuilds it, and every entry must match it but the fields `same_after_rollback` names.
+    c.ok("doc_open", json!({"path":path}));
+    c.ok("history_rollback", json!({"after":base}));
+    c.ok("history_rollback", json!({"position":"end"}));
+    let rebuilt_path = crate::scratch::path("e56-lost-pick-rebuilt.qcad");
+    let rebuilt = saved(&mut c, &rebuilt_path);
+    assert_eq!(rebuilt["document.ron"], before_archive["document.ron"], "the reference is the document as before");
+    crate::archive::same_after_rollback(&after_archive, &rebuilt);
+    for path in [path, after_path, rebuilt_path] {
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
 fn e56_stdio_batch_suppression_failure_restores_and_success_is_one_undo() {
     let Fixture { mut client, sketch, cut, .. } = fixture();
     let path = crate::scratch::path("e56-batch.qcad");
-    let before_archive = archive(&mut client, &path);
+    let before_archive = saved(&mut client, &path);
     let before = client.snapshot();
     let error = client
         .tool(
@@ -309,7 +304,8 @@ fn e56_stdio_batch_suppression_failure_restores_and_success_is_one_undo() {
         .expect_err("second step must fail after suppression");
     assert!(error.contains("step 2") && error.contains("extrude"), "{error}");
     assert_eq!(client.snapshot(), before);
-    assert_eq!(archive(&mut client, &path), before_archive);
+    // 0.1.1: byte-identical but next_id; 0.2: the fields `same_after_rollback` names.
+    crate::archive::same_after_rollback(&saved(&mut client, &path), &before_archive);
     let batch = client.ok(
         "batch",
         json!({"verbose":true,"steps":[
@@ -330,4 +326,23 @@ fn e56_stdio_batch_suppression_failure_restores_and_success_is_one_undo() {
     assert_eq!(client.ok("undo", json!({}))["undone"]["tool"], "batch");
     assert_eq!(client.snapshot(), before);
     std::fs::remove_file(path).unwrap();
+}
+
+/// F-185 in QymCAD 0.2: a primitive made while the Part's last body is switched off is united with it by the app and
+/// comes out empty with no error (probed in stage 5). The server refuses any new node the switch leaves unbuilt, in
+/// the app's words, and the document stays as it was.
+#[test]
+fn e56_stdio_primitive_over_a_suppressed_body_is_refused() {
+    let mut c = Client::start();
+    c.ok("doc_new", json!({}));
+    let block = c.ok("primitive", json!({"kind":"box","dx":10,"dy":10,"dz":10}))["body"].clone();
+    c.ok("feature_suppress", json!({"feature":block,"suppressed":true}));
+    // No body is built, so the snapshot is doc_info alone (topology has no body to read).
+    let before = c.ok("doc_info", json!({}));
+    let refused = c.tool("primitive", json!({"kind":"sphere","r":4})).expect_err("F-185 must be refused");
+    assert!(refused.contains("is suppressed") && refused.contains("rolled back"), "{refused}");
+    assert_eq!(c.ok("doc_info", json!({})), before);
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "feature_suppress", "the refusal took no undo step");
+    let sphere = c.ok("primitive", json!({"kind":"sphere","r":4}));
+    assert_eq!(sphere["rebuild"]["bodies"].as_array().unwrap().len(), 1, "built once the box is on again: {sphere}");
 }

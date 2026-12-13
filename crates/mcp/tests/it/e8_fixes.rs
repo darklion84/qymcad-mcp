@@ -109,13 +109,24 @@ fn e8_stdio_multi_piece_cut_refuses_before_mutation() {
         assert!((piece["volume_mm3"].as_f64().unwrap() - expected).abs() < 1e-6);
     }
     let before = c.snapshot();
-    let error = c.tool("feature_suppress", json!({"feature":feature,"suppressed":true})).expect_err("multi-output must be refused");
-    assert!(error.contains("separating cut"), "{error}");
-    assert!(
-        error.contains("pinned") && (error.contains("stale") || error.contains("overlapping") || error.contains("identity guard")),
-        "{error}"
-    );
-    assert_eq!(c.snapshot(), before, "refusal must preserve full doc_info and every result topology");
+    // 0.1.1 refused to suppress a multi-output feature (its pinned body identities would go stale). QymCAD 0.2 switches
+    // it off natively: the cut passes its stock through under its own key, and switching it back on gives both pieces
+    // back with the same ids and topology - the full snapshot is the check.
+    let suppressed = c.ok("feature_suppress", json!({"feature":feature,"suppressed":true}));
+    assert_eq!(suppressed["changed"], true);
+    assert_eq!(suppressed["unbuilt"], json!([]));
+    clean_rebuild(&suppressed);
+    let whole = suppressed["rebuild"]["bodies"].as_array().unwrap();
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0]["id"], feature);
+    assert!((whole[0]["volume_mm3"].as_f64().unwrap() - 10.0 * 20.0 * 20.0).abs() < 1e-6, "{suppressed}");
+    let enabled = c.ok("feature_suppress", json!({"feature":feature,"suppressed":false}));
+    assert_eq!(enabled["changed"], true);
+    clean_rebuild(&enabled);
+    assert_eq!(c.snapshot(), before, "both pieces come back exactly");
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "feature_suppress");
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "feature_suppress");
+    assert_eq!(c.snapshot(), before, "two switches, two undo steps");
 }
 
 #[test]
@@ -134,7 +145,9 @@ fn e8_stdio_rollback_reports_lost_body_metadata_and_keeps_lineage_colour() {
     assert_eq!(noop["lost_body_metadata"], json!([]));
     let rollback = c.ok("history_rollback", json!({"after":base}));
     assert_eq!(rollback["changed"], true);
-    assert_eq!(rollback["lost_body_metadata"], json!([{"body":moved,"body_name":"custom-body","visible":false}]));
+    // QymCAD 0.2 keeps a body's name and visibility in the document by body, not in the rebuilt body record, so a body
+    // the marker puts aside loses nothing (0.1.1 reported custom-body/hidden as lost and the resume gave Body 1/visible).
+    assert_eq!(rollback["lost_body_metadata"], json!([]));
     clean_rebuild(&rollback);
     assert_eq!(rollback["rebuild"]["bodies"].as_array().unwrap().len(), 1);
     assert_prism(&rollback["rebuild"]["bodies"][0], &base, 0.0);
@@ -145,9 +158,9 @@ fn e8_stdio_rollback_reports_lost_body_metadata_and_keeps_lineage_colour() {
     assert_eq!(resumed["rebuild"]["bodies"].as_array().unwrap().len(), 1);
     assert_prism(&resumed["rebuild"]["bodies"][0], &moved, 5.0);
     let body = &resumed["rebuild"]["bodies"][0];
-    // Native regenerated body records use Body 1/default visibility; lineage colour lives separately.
-    assert_eq!(body["body_name"], "Body 1");
-    assert_eq!(body["visible"], true);
+    // The rebuilt body takes its kept name, visibility and lineage colour back.
+    assert_eq!(body["body_name"], "custom-body");
+    assert_eq!(body["visible"], false);
     assert_eq!(body["color_rgb"], json!([12, 34, 56]));
     assert_eq!(body["color_source"], "manual");
 }
@@ -164,7 +177,8 @@ fn e8_stdio_suppression_reports_lost_body_metadata_and_plain_empty_list() {
     assert_eq!(suppressed["feature"], json!({"id":base,"name":"stock"}));
     assert_eq!(suppressed["suppressed"], true);
     assert_eq!(suppressed["unbuilt"], json!([base, moved]));
-    assert_eq!(suppressed["lost_body_metadata"], json!([{"body":moved,"body_name":"custom-body","visible":false}]));
+    // QymCAD 0.2 keeps the body's name and visibility across the switch (0.1.1 reported them as lost).
+    assert_eq!(suppressed["lost_body_metadata"], json!([]));
     clean_rebuild(&suppressed);
     assert_eq!(suppressed["rebuild"]["bodies"], json!([]));
     let noop = c.ok("feature_suppress", json!({"feature":base,"suppressed":true}));
@@ -179,11 +193,11 @@ fn e8_stdio_suppression_reports_lost_body_metadata_and_plain_empty_list() {
     assert_eq!(enabled["rebuild"]["bodies"].as_array().unwrap().len(), 1);
     assert_prism(&enabled["rebuild"]["bodies"][0], &moved, 5.0);
     let body = &enabled["rebuild"]["bodies"][0];
-    assert_eq!(body["body_name"], "Body 1");
-    assert_eq!(body["visible"], true);
+    assert_eq!(body["body_name"], "custom-body");
+    assert_eq!(body["visible"], false);
     assert_eq!(body["color_rgb"], json!([12, 34, 56]));
     assert_eq!(body["color_source"], "manual");
-    // With native defaults only, removing these records has no non-default metadata to report.
+    // Switching off again loses nothing either.
     let plain = c.ok("feature_suppress", json!({"feature":base,"suppressed":true}));
     assert_eq!(plain["lost_body_metadata"], json!([]));
     assert_eq!(plain["rebuild"]["bodies"], json!([]));

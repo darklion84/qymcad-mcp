@@ -106,6 +106,21 @@ All notable changes to this project are documented here. The format follows
   has a value (0.1.1 refused circle–plane, line–circle and similar pairs); circle pairs read the gap of the rims
   (`circle_rims`) and cylinder pairs the gap of the walls (`cylinder_walls`), never negative (0.1.1: centre distance
   and signed axis clearance).
+- Port `history_rollback`, `feature_suppress` and `feature_reorder` to QymCAD 0.2's native rollback bar, switch and
+  reorder; `feature_delete` and `batch` keep their contracts (one undo step, whole-batch rollback).
+- **Incompatible:** `history_rollback` moves the rollback marker of the active Part (QymCAD 0.2 keeps one per Part);
+  the reply and `doc_info.rollback` name it in `part{id,name}`, and its counts are of that Part. A marker after a sketch
+  or datum is refused with the nearest allowed positions: sketches and datums are outside the 0.2 history and always
+  built, so `position:"start"` keeps them active. A node made under the marker goes in at it, sketches and datums
+  included, so the timeline order differs from 0.1.1.
+- **Incompatible:** body names and visibility survive a rollback and a suppression: `lost_body_metadata` is always
+  `[]` (0.1.1 listed them and restored native defaults).
+- **Incompatible:** `feature_suppress` and `feature_reorder` accept multi-output features (0.1.1 refused them): the
+  switch passes the source through and gives every piece back. Suppressing a body a datum point or axis stands on is
+  still refused (F-169); `feature_delete` counts such datums as dependents. A new feature over a switched-off body is
+  refused (F-185) instead of coming out empty.
+- **Incompatible:** a hole whose face was given by a description keeps the description; moving it where the
+  description matches several faces is refused (pick the face by id).
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

@@ -360,9 +360,13 @@ fn final_warnings_include_live_topology_naming_diagnostics() {
     call(&mut r, "doc_open", json!({"path":path}));
     let result = call(&mut r, "batch", json!({"steps":[step("param_set",json!({"name":"unused","value":1}))],"verbose":true}));
     let warnings = &result["warnings"];
+    // 0.1.1 gave this cone two blend rims of one name, warned as `ambiguous`. QymCAD 0.2 names every piece of a split
+    // face apart (`qymcad-occt/src/naming/pieces.rs:1-4`; `round_i::duplicate_face_…` pins it on this fixture), so the
+    // live diagnostic the step did not make is the one the document carries since its migration: the final warnings
+    // must still hold it, as the step's rebuild does.
     assert!(
-        warnings.as_array().unwrap().iter().any(|w| w["message"].as_str().unwrap().contains("ambiguous")),
-        "final batch diagnostics must include naming warnings: {warnings}"
+        warnings.as_array().unwrap().iter().any(|w| w["message"].as_str().unwrap().contains("brought to format 3")),
+        "final batch diagnostics must include the document's live warnings: {warnings}"
     );
     assert_eq!(warnings, &result["steps"][0]["result"]["rebuild"]["warnings"]);
 }
@@ -420,4 +424,44 @@ fn deferred_step_metrics_never_reach_a_report() {
     failing.push(step("extrude", json!({"sketch":"missing", "height":1})));
     error(&mut r, json!({"steps":failing}));
     assert_eq!(call(&mut r, "doc_info", json!({}))["bodies"], measured);
+}
+
+/// STAGE0 P4 over the server: extrude, a fillet on the edges the extrusion made, and a third step that fails. The whole
+/// batch is taken back: doc_info, every archive entry (but the fields `crate::archive::same_after_rollback` names) and
+/// the depth of the undo history are as before, and the error names step 3 and its cause.
+#[test]
+fn failure_at_step_three_after_extrude_and_fillet_leaves_the_document_unchanged() {
+    let mut r = fresh();
+    call(&mut r, "sketch_create", json!({"plane":"XY","name":"profile"}));
+    call(&mut r, "sketch_add", json!({"sketch":"profile","entities":[{"type":"rect","w":20,"h":20}]}));
+    let dir = crate::scratch::path("qymcad-batch-step-three");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (before_path, after_path) = (dir.join("before.qcad"), dir.join("after.qcad"));
+    call(&mut r, "doc_save", json!({"path":before_path}));
+    let before = call(&mut r, "doc_info", json!({}));
+    let steps = json!({"steps":[
+        step("extrude", json!({"sketch":"profile","height":10,"name":"box"})),
+        step("fillet", json!({"body":"box","edges":{"along":"z"},"radius":2,"name":"rounded"})),
+        step("fillet", json!({"body":"rounded","edges":{"along":"z"},"radius":100})),
+    ],"verbose":true});
+    let message = error(&mut r, steps.clone());
+    assert!(message.contains("step 3") && message.contains("fillet") && message.contains("nothing was changed"), "{message}");
+    assert_eq!(call(&mut r, "doc_info", json!({})), before);
+    call(&mut r, "doc_save", json!({"path":after_path}));
+    crate::archive::same_after_rollback(&crate::archive::entries(&after_path), &crate::archive::entries(&before_path));
+    // The two steps before the failure did build: 20·20·10 = 4000 mm³, less the four R2 corners 4·(4 − π)·10.
+    let built = call(&mut r, "batch", json!({"steps":steps["steps"].as_array().unwrap()[..2],"verbose":true}));
+    let volume = built["bodies"][0]["volume_mm3"].as_f64().unwrap();
+    assert!((volume - (4000.0 - 40.0 * (4.0 - std::f64::consts::PI))).abs() < 1e-3, "{volume}");
+    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "batch");
+    let mut undone = call(&mut r, "doc_info", json!({}));
+    assert!(undone["path"].as_str().unwrap().ends_with("after.qcad"), "saved since");
+    undone["path"] = before["path"].clone();
+    assert_eq!(undone, before);
+    // The history holds exactly the two sketch steps it held before the failed batch.
+    for tool in ["sketch_add", "sketch_create"] {
+        assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], tool);
+    }
+    assert!(r.call("undo", json!({})).unwrap().unwrap_err().contains("nothing to undo"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

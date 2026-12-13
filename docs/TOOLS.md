@@ -7581,7 +7581,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
 
 ## feature_reorder
 
-Move a single-output B-rep timeline feature up or down across its same-parent body-feature neighbour, using the app's native reorder and chain rewrite. Consumed, suppressed and rollback-tail feature ids remain addressable. Sketch/datum targets, mesh-born target/neighbour and multi-output target/neighbour are refused. Returns feature{id,name}, direction, changed, from_index/to_index (zero-based diagnostics), complete order, rewired body inputs, rehosted_sketches, canonical rollback, lost_body_metadata and rebuild{bodies,warnings,errors}. Rebuilds and checks all timeline bodies atomically. A boundary no-op returns changed:false without a rebuild. Re-read topology after a changed move. A feature whose face was picked by a query is rebuilt against the new source: a query that no longer matches exactly one face there refuses the move, so pick that face by id if the move must work.
+Move a B-rep timeline feature up or down across its same-parent body-feature neighbour, using the app's native reorder and chain rewrite. Consumed, suppressed and rollback-tail feature ids remain addressable. Sketch/datum targets (outside the 0.2 history) and mesh-born target/neighbour are refused. Returns feature{id,name}, direction, changed, from_index/to_index (zero-based diagnostics), complete order, rewired body inputs, rehosted_sketches, canonical rollback, lost_body_metadata and rebuild{bodies,warnings,errors}. Rebuilds and checks all timeline bodies atomically. A boundary no-op returns changed:false without a rebuild. Re-read topology after a changed move. A feature whose face was picked by a query is rebuilt against the new source: a query that no longer matches exactly one face there refuses the move, so pick that face by id if the move must work.
 
 ```json
 {
@@ -7615,7 +7615,7 @@ Move a single-output B-rep timeline feature up or down across its same-parent bo
 
 ## history_rollback
 
-Move the native history rollback marker with exactly one selector: after keeps that timeline node active, position:start activates no nodes, position:end activates the entire timeline. Sketches and datums count as timeline nodes. After the last node normalizes to end. Returns position, after{id,name} or null, next_feature{id,name} or null, active_nodes, total_nodes, changed, lost_body_metadata[{body,body_name,visible}] and rebuild{bodies,warnings,errors}. lost_body_metadata lists removed body records with non-default names or visible:false, otherwise []; resuming uses native defaults while lineage colour survives. Creation inserts at the marker and advances it. Save preserves the marker. Inspection/export/render/measure use only active results. Same-position requests return changed:false.
+Move the active Part's native rollback marker with exactly one selector: after keeps that operation active, position:start puts every operation aside, position:end activates all. Sketches/datums stay built and are refused as positions; the error names the nearest. After the last operation normalizes to end. Returns part{id,name}, position, after{id,name} or null, next_feature{id,name} or null, active_nodes, total_nodes (of that Part), changed, lost_body_metadata ([] in 0.2: names, visibility, colour survive) and rebuild{bodies,warnings,errors}. Creation inserts at the marker and advances it. Save preserves the marker. Inspection/export/render/measure use only active results. Same-position requests return changed:false.
 
 ```json
 {
@@ -7645,7 +7645,7 @@ Move the native history rollback marker with exactly one selector: after keeps t
 
 ## feature_suppress
 
-Suppress or enable a body-producing timeline feature through native checked regeneration. A suppressed modifier keeps its output id as an identity pass-through; a suppressed base and its dependents become intentionally unbuilt. Returns feature{id,name}, suppressed, changed, unbuilt body ids, lost_body_metadata[{body,body_name,visible}] and rebuild{bodies,warnings,errors}. lost_body_metadata lists removed body records with non-default names or visible:false, otherwise []; enabling uses native defaults while lineage colour survives. Multi-output targets and changes removing/recreating downstream multi-output pieces are refused. Native errors (including lost downstream picks) refuse and restore the state. Mesh-born Moves, sketches and datums are refused. An unchanged flag returns changed:false.
+Suppress or enable a body-producing timeline feature through native checked regeneration. A suppressed modifier keeps its output id as an identity pass-through; a suppressed base and its dependents become intentionally unbuilt. Returns feature{id,name}, suppressed, changed, unbuilt body ids, lost_body_metadata ([] in 0.2: names, visibility, colour survive) and rebuild{bodies,warnings,errors}. A body a datum point/axis stands on is refused (F-169). Native errors (including lost downstream picks) refuse and restore the state. Mesh-born Moves, sketches and datums are refused. An unchanged flag returns changed:false.
 
 ```json
 {

@@ -5,23 +5,49 @@ fn call(r: &mut Registry, name: &str, args: Value) -> Value {
     let content = r.call(name, args).unwrap().unwrap();
     serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
 }
+/// 0.1.1 gave this cone two blend rims split into two patches of one name each: four faces flagged `ambiguous_id`, a
+/// warning, and a select by such an id refused. QymCAD 0.2 names every piece of a split face apart - one keeps the name
+/// of the whole, every other is named after what cut it off (`qymcad-occt/src/naming/pieces.rs:1-4`) - so no face id is
+/// shared: on this fixture and on a top face a slot splits in two, every face has its own id, none is flagged, no
+/// warning is given, and each face selects alone by its id. Should a shared id come back, this test fails and the
+/// refusal path is to be checked again.
 #[test]
 fn duplicate_face_warning_and_flags_survive_protocol_formatting() {
     let mut r = Registry::new();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/fixtures/cone_negative_chamfer.qcad");
     call(&mut r, "doc_open", json!({"path":path}));
-    let topology = call(&mut r, "topology", json!({}));
-    assert!(topology["warnings"][0].as_str().unwrap().contains("ambiguous"));
-    let faces = topology["faces"].as_array().unwrap();
-    let duplicated: Vec<_> = faces.iter().filter(|f| f["ambiguous_id"] == true).collect();
-    assert_eq!(duplicated.len(), 2 * 2, "two blend rims split into two patches each");
-    assert!(faces.iter().all(|f| f["kind"] != "sphere"));
-    for f in duplicated {
-        let error = r.call("select", json!({"faces":f["id"]})).unwrap().unwrap_err();
-        assert!(error.contains("ambiguous") && error.contains("reverse"), "{error}");
-    }
-    // Unique stock planes still select normally; the solid is usable after refusal.
+    let distinct = |r: &mut Registry, body: &Value| {
+        let topology = call(r, "topology", json!({"body":body}));
+        assert!(topology.get("warnings").is_none_or(Value::is_null), "{topology}");
+        let faces = topology["faces"].as_array().unwrap().clone();
+        let ids: std::collections::BTreeSet<_> = faces.iter().map(|f| f["id"].to_string()).collect();
+        assert_eq!(ids.len(), faces.len(), "every face has its own id");
+        for f in &faces {
+            assert_ne!(f["ambiguous_id"], true, "{f}");
+            assert_eq!(call(r, "select", json!({"body":body,"faces":f["id"]}))["count"], 1, "{f}");
+        }
+        faces.len()
+    };
+    let cone = call(&mut r, "doc_info", json!({}))["bodies"][0]["id"].clone();
+    assert!(distinct(&mut r, &cone) > 1);
+    assert!(call(&mut r, "topology", json!({}))["faces"].as_array().unwrap().iter().all(|f| f["kind"] != "sphere"));
+    // Unique stock planes still select normally.
     assert_eq!(call(&mut r, "select", json!({"faces":{"facing":"+z"}}))["count"], 1);
+    // A slot 5 deep across the top of a 10×20×20 block splits the top in two pieces: 6 − 1 + 2 + 3 = 10 faces.
+    call(&mut r, "doc_new", json!({}));
+    call(&mut r, "sketch_create", json!({"plane":"XY","name":"p"}));
+    call(&mut r, "sketch_add", json!({"sketch":"p","entities":[{"type":"rect","w":10,"h":20}]}));
+    let block = call(&mut r, "extrude", json!({"sketch":"p","height":20}))["body"].clone();
+    call(&mut r, "plane_offset", json!({"base":"XY","dist":20,"name":"top"}));
+    call(&mut r, "sketch_create", json!({"plane":{"plane":"top"},"name":"s"}));
+    call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"rect","w":2,"h":30}]}));
+    let slotted = call(&mut r, "extrude", json!({"sketch":"s","height":5,"op":"cut","target":block,"direction":"reverse"}))["body"].clone();
+    assert_eq!(distinct(&mut r, &slotted), 10);
+    assert_eq!(
+        call(&mut r, "select", json!({"body":slotted,"faces":{"facing":"+z"}}))["count"],
+        3,
+        "the two top pieces and the floor of the slot"
+    );
 }
 
 #[test]

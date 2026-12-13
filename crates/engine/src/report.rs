@@ -178,6 +178,12 @@ pub(crate) struct Health {
     pieces: BTreeMap<qymcad_doc::Id<Node>, usize>,
     /// The edge or face each datum axis on a body stands on now ([`Session::axis_sources`]).
     axes: BTreeMap<qymcad_doc::Id<Node>, crate::datum_axis::AxisSource>,
+    /// Nodes unbuilt by a switch, as the app leaves them ([`Session::suppressed_cascade`]): no rebuild error for a node
+    /// that was in the timeline before the edit. A node the edit makes over a switched-off body builds nothing, which the
+    /// app does not call an error (F-185: a primitive united with it is silently empty), so that is refused.
+    cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
+    /// Every timeline node.
+    known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -201,7 +207,31 @@ impl Session {
             boreless: self.boreless_hole_sites(),
             pieces: self.boolean_pieces(),
             axes: self.axis_sources(),
+            cascade: self.suppressed_cascade(),
+            known: read.doc().timeline().order().iter().copied().collect(),
         }
+    }
+
+    /// The nodes a switched-off node leaves unbuilt: itself when it has no source to pass through, and every node whose
+    /// input is unbuilt by such a node, directly or down a chain. QymCAD shows them as switched off or "input
+    /// suppressed"/"input not built" (`qymcad-rebuild/src/pass.rs:339-351`); the person asked for it, so it is no error.
+    pub(crate) fn suppressed_cascade(&self) -> std::collections::BTreeSet<qymcad_doc::Id<Node>> {
+        let read = self.native.read();
+        let derived = read.derived();
+        let mut cascade = std::collections::BTreeSet::new();
+        for node in read.doc().timeline().in_order() {
+            let Some(built) = derived.nodes().get(&node.id) else { continue };
+            let off = match &built.outcome {
+                NodeOutcome::Suppressed => built.outputs.is_empty(),
+                NodeOutcome::Unbuilt { cause: UnbuiltCause::InputSuppressed { .. } } => true,
+                NodeOutcome::Unbuilt { cause: UnbuiltCause::InputNotBuilt { maker } } => cascade.contains(maker),
+                _ => false,
+            };
+            if off {
+                cascade.insert(node.id);
+            }
+        }
+        cascade
     }
 
     pub(crate) fn check_health(&self, before: &Health) -> Result<()> {
@@ -216,6 +246,7 @@ impl Session {
             now.nodes
                 .iter()
                 .filter(|(id, outcome)| before.nodes.get(id) != Some(outcome))
+                .filter(|(id, _)| !(now.cascade.contains(*id) && before.known.contains(*id)))
                 .filter(|(id, _)| {
                     !now.faults.iter().any(|row| {
                         aborts_edit(row.notice.tone) && row.source == FaultSource::Node { node: **id } && !before.faults.contains(row)
@@ -291,7 +322,7 @@ impl Session {
             }
         }
         // A node deliberately downstream of a suppressed input stays unbuilt by design.
-        for (id, outcome) in &health.nodes {
+        for (id, outcome) in health.nodes.iter().filter(|(id, _)| !health.cascade.contains(*id)) {
             if matches!(outcome, NodeOutcome::Unbuilt { cause: UnbuiltCause::InputNotBuilt { .. } | UnbuiltCause::Stopped }) {
                 errors.extend(self.node_issue(*id, outcome));
             }

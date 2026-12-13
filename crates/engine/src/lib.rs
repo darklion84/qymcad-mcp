@@ -38,12 +38,14 @@ mod render;
 mod reorder;
 mod report;
 mod revolve;
+mod rollback;
 mod selection;
 mod session;
 mod sketch;
 mod sketch_import;
 mod split;
 mod split_face;
+mod suppress;
 mod surfaces;
 mod sweep;
 #[cfg(test)]

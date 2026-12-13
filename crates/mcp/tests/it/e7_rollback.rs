@@ -75,6 +75,12 @@ impl Drop for Client {
     }
 }
 
+/// The saved archive as written: for comparing across a refused call, whose take-back may leave only the fields
+/// `crate::archive::same_after_rollback` names.
+fn saved(c: &mut Client, path: &Path) -> BTreeMap<String, Vec<u8>> {
+    c.ok("doc_save", json!({"path":path}));
+    crate::archive::entries(path)
+}
 fn archive(c: &mut Client, path: &Path) -> BTreeMap<String, Vec<u8>> {
     c.ok("doc_save", json!({"path":path}));
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
@@ -107,6 +113,10 @@ struct Fixture {
     m1: Value,
     m2: Value,
 }
+thread_local! {
+    /// The Part whose marker the fixture's calls read: `{id, name}` of the active Part (QymCAD 0.2 keeps one per Part).
+    static PART: std::cell::RefCell<Value> = const { std::cell::RefCell::new(Value::Null) };
+}
 fn fixture() -> Fixture {
     let mut c = Client::start();
     c.ok("doc_new", json!({}));
@@ -117,10 +127,16 @@ fn fixture() -> Fixture {
     let m1 = c.ok("extrude", json!({"sketch":sketch,"height":20,"name":"M1"}))["body"].clone();
     c.ok("appearance", json!({"body":m1,"color":[10,20,30]}));
     let m2 = c.ok("move", json!({"body":m1,"dy":7,"name":"M2"}))["body"].clone();
+    let info = c.ok("doc_info", json!({}));
+    let part = info["active_component"].clone();
+    let name = info["components"].as_array().unwrap().iter().find(|p| p["id"] == part).unwrap()["name"].clone();
+    PART.with(|p| *p.borrow_mut() = json!({"id":part,"name":name}));
     Fixture { c, sketch, m1, m2 }
 }
 fn marker(position: &str, after: Value, next: Value, active: usize, total: usize) -> Value {
-    json!({"position":position,"after":after,"next_feature":next,"active_nodes":active,"total_nodes":total})
+    let part = PART.with(|p| p.borrow().clone());
+    assert!(part["id"].is_u64(), "the marker names its Part");
+    json!({"part":part,"position":position,"after":after,"next_feature":next,"active_nodes":active,"total_nodes":total})
 }
 fn named(id: &Value, name: &str) -> Value {
     json!({"id":id,"name":name})
@@ -173,7 +189,7 @@ fn path(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn e7_stdio_selectors_exact_json_prefix_export_and_last_node_normalization() {
-    let Fixture { mut c, sketch, m1, m2 } = fixture();
+    let Fixture { mut c, m1, m2, .. } = fixture();
     let listed = c.request("tools/list", json!({}));
     let schema =
         &listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "history_rollback").unwrap()["inputSchema"];
@@ -214,7 +230,9 @@ fn e7_stdio_selectors_exact_json_prefix_export_and_last_node_normalization() {
         &[(m2.clone(), "M2", [5.0, 7.0], 20.0)],
     );
     rollback(&mut c, json!({"after":m2}), marker("end", Value::Null, Value::Null, 3, 3), false, &[(m2, "M2", [5.0, 7.0], 20.0)]);
-    rollback(&mut c, json!({"position":"start"}), marker("start", Value::Null, named(&sketch, "profile"), 0, 3), true, &[]);
+    // QymCAD 0.2: the sketch stands outside the history and stays built at the start, so it is the one active node
+    // and the first node put aside is M1 (0.1.1: 0 active, next the sketch).
+    rollback(&mut c, json!({"position":"start"}), marker("start", Value::Null, named(&m1, "M1"), 1, 3), true, &[]);
     assert_eq!(c.ok("doc_info", json!({}))["errors"], json!([]));
     // The prefix is empty, so topology cannot be part of a successful snapshot; use every
     // archive entry instead, including live B-reps, as well as the complete document info.
@@ -251,16 +269,22 @@ fn e7_stdio_noop_undo_and_sketch_node_marker() {
     assert_eq!(c.snapshot(), marked);
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "history_rollback");
     assert_eq!(c.snapshot(), original, "no-op must not consume the undo entry");
-    // Native markers count every timeline node; a sketch is a valid predecessor.
+    // QymCAD 0.2 never stands the marker on a sketch (0.1.1 did): refused, naming the nearest positions around it, and
+    // the session snapshot and its history stay as they were (the archive is checked by the refusals test).
     let m1 = original["doc"]["timeline"][1]["id"].clone();
-    rollback(&mut c, json!({"after":sketch}), marker("after", named(&sketch, "profile"), named(&m1, "M1"), 1, 3), true, &[]);
+    let refused = c.refuse_unchanged("history_rollback", json!({"after":sketch}));
+    assert!(refused.contains(&format!("sketch `profile` ({sketch})")), "{refused}");
+    assert!(refused.contains("position:\"start\"") && refused.contains(&format!("after `M1` ({m1})")), "{refused}");
+    // The position before the sketch is the start: one marker step, one undo.
+    rollback(&mut c, json!({"position":"start"}), marker("start", Value::Null, named(&m1, "M1"), 1, 3), true, &[]);
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "history_rollback");
     assert_eq!(c.snapshot(), original);
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "move", "the refusal took no undo step");
 }
 
 #[test]
 fn e7_stdio_refusals_preserve_document_topology_and_archive() {
-    let Fixture { mut c, m1, m2, .. } = fixture();
+    let Fixture { mut c, sketch, m1, m2 } = fixture();
     // Require successful setup through the new tool before testing its refusal branches.
     rollback(&mut c, json!({"position":"end"}), marker("end", Value::Null, Value::Null, 3, 3), false, &[(m2, "M2", [5.0, 7.0], 20.0)]);
     let save = path("refusals.qcad");
@@ -275,6 +299,8 @@ fn e7_stdio_refusals_preserve_document_topology_and_archive() {
         json!({"after":m1,"position":null}),
         json!({"after":null}),
         json!({"position":null}),
+        // QymCAD 0.2: the marker never stands on a sketch.
+        json!({"after":sketch}),
     ] {
         let before_archive = archive(&mut c, &save);
         c.refuse_unchanged("history_rollback", args);
@@ -303,25 +329,32 @@ fn e7_stdio_native_insert_persistence_suppress_tail_and_batch_atomicity() {
     assert_eq!(suppression["changed"], true);
     assert_eq!(suppression["rebuild"]["bodies"], before_tail);
     c.ok("feature_suppress", json!({"feature":m2,"suppressed":false}));
-    let m3 = c.ok("move", json!({"body":m1,"dx":3,"name":"M3"}))["body"].clone();
+    // 0.1.1 inserted a second Move of M1 here. QymCAD 0.2 adds a move of M1 to M1's existing move node (M2, past the
+    // marker; `qymcad-ops/src/feature/body.rs:131-157`), so the node inserted at the marker is an added extrusion that
+    // makes M1 30 high: M2 must then read it, which the height of M2 shows.
+    let tall = c.ok("sketch_create", json!({"plane":"XY","name":"tall"}))["sketch"].clone();
+    c.ok("sketch_add", json!({"sketch":tall,"entities":[{"type":"rect","w":10,"h":20,"cx":5}]}));
+    let m3 = c.ok("extrude", json!({"sketch":tall,"height":30,"op":"add","target":m1,"name":"M3"}))["body"].clone();
     let info = c.ok("doc_info", json!({}));
-    assert_eq!(info["rollback"], marker("after", named(&m3, "M3"), named(&m2, "M2"), 3, 4));
+    // The sketch and M3 go in at the marker, each at its place (a sketch stands outside the history, M3 right after M1);
+    // the marker follows M3, and the sketch past it is still built: 4 active of 5.
+    assert_eq!(info["rollback"], marker("after", named(&m3, "M3"), named(&m2, "M2"), 4, 5));
     assert_eq!(
         info["timeline"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["profile", "M1", "M3", "M2"]
+        ["profile", "M1", "M3", "tall", "M2"]
     );
-    body(&info["bodies"][0], &m3, [8.0, 0.0], 20.0);
+    body(&info["bodies"][0], &m3, [5.0, 0.0], 30.0);
     let saved = path("insert.qcad");
     c.ok("doc_save", json!({"path":saved}));
     assert_eq!(c.ok("doc_open", json!({"path":saved}))["doc"]["rollback"], info["rollback"]);
     rollback(
         &mut c,
         json!({"position":"end"}),
-        marker("end", Value::Null, Value::Null, 4, 4),
+        marker("end", Value::Null, Value::Null, 5, 5),
         true,
-        &[(m2.clone(), "M2", [8.0, 7.0], 20.0)],
+        &[(m2.clone(), "M2", [5.0, 7.0], 30.0)],
     );
-    let before_archive = archive(&mut c, &saved);
+    let before_archive = self::saved(&mut c, &saved);
     let before = c.snapshot();
     let failure = c
         .tool(
@@ -331,24 +364,24 @@ fn e7_stdio_native_insert_persistence_suppress_tail_and_batch_atomicity() {
         .unwrap_err();
     assert!(failure.contains("step 2") && failure.contains("positive"), "{failure}");
     assert_eq!(c.snapshot(), before);
-    assert_eq!(archive(&mut c, &saved), before_archive);
+    crate::archive::same_after_rollback(&self::saved(&mut c, &saved), &before_archive);
     // A failed batch must leave the preceding successful resume as the next undo entry.
     let undone = c.ok("undo", json!({}));
     assert_eq!(undone["undone"]["tool"], "history_rollback");
-    body(&undone["bodies"][0], &m3, [8.0, 0.0], 20.0);
+    body(&undone["bodies"][0], &m3, [5.0, 0.0], 30.0);
     rollback(
         &mut c,
         json!({"position":"end"}),
-        marker("end", Value::Null, Value::Null, 4, 4),
+        marker("end", Value::Null, Value::Null, 5, 5),
         true,
-        &[(m2.clone(), "M2", [8.0, 7.0], 20.0)],
+        &[(m2.clone(), "M2", [5.0, 7.0], 30.0)],
     );
     assert_eq!(c.snapshot(), before);
     let result = c.ok("batch",json!({"verbose":true,"steps":[{"tool":"history_rollback","args":{"after":m1}},{"tool":"extrude","args":{"sketch":sketch,"height":2,"op":"new_body","name":"inserted stock"}}]}));
     let added = result["steps"][1]["result"]["body"].clone();
     assert!(added.is_u64());
     let info = c.ok("doc_info", json!({}));
-    assert_eq!(info["rollback"], marker("after", named(&added, "inserted stock"), named(&m3, "M3"), 3, 5));
+    assert_eq!(info["rollback"], marker("after", named(&added, "inserted stock"), named(&m3, "M3"), 4, 6));
     assert_eq!(info["timeline"][2]["id"], added);
     let bodies = info["bodies"].as_array().unwrap();
     assert_eq!(bodies.len(), 2);
@@ -377,9 +410,11 @@ fn e7_stdio_cut_creation_inserts_and_remaps_tail() {
     assert!(cut.is_u64());
     let info = c.ok("doc_info", json!({}));
     assert_eq!(info["rollback"], marker("after", named(&cut, "C"), named(&m2, "M2"), 5, 6));
+    // QymCAD 0.2 puts each new node in at the marker (`NodePlace::AtBar`), and the marker never stands on the datum or
+    // the sketch: each of them and then C goes in right after M1 (0.1.1: top, cut profile, C in creation order).
     assert_eq!(
         info["timeline"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["profile", "M1", "top", "cut profile", "C", "M2"]
+        ["profile", "M1", "C", "cut profile", "top", "M2"]
     );
     let check_cut = |bodies: &Value, id: &Value, y: f64| {
         assert_eq!(bodies.as_array().unwrap().len(), 1);

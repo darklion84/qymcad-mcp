@@ -1,6 +1,5 @@
 //! `DocInfo`: a compact picture of the whole document for the agent.
 
-use crate::history::RollbackInfo;
 use crate::params::ParamInfo;
 use crate::session::BodyInfo;
 use crate::session::NodeIssue;
@@ -85,9 +84,7 @@ pub struct DocInfo {
 
 use crate::error::{Error, Result};
 use crate::session::words;
-use qymcad_doc::{
-    AnyId, Combine, ComponentKind, FeatureCode, FeatureKind, Grounding, Node, NodeState, Placements, PrimitiveShape, RollbackBar,
-};
+use qymcad_doc::{AnyId, Combine, ComponentKind, FeatureCode, FeatureKind, Grounding, Node, NodeState, Placements, PrimitiveShape};
 use qymcad_math::Placement;
 use std::collections::BTreeSet;
 
@@ -147,14 +144,8 @@ impl Session {
                 .collect(),
             datums,
             params: self.params(),
-            // PORT-STUB: 0.2 has a bar per part; the old shape represents a single document-wide bar.
-            rollback: doc.timeline().bars().all(|bar| bar.bar == RollbackBar::AtEnd).then_some(RollbackInfo {
-                position: "end",
-                after: None,
-                next_feature: None,
-                active_nodes: timeline.len(),
-                total_nodes: timeline.len(),
-            }),
+            // 0.2 has a marker per Part: the active Part's, with the Part named.
+            rollback: self.rollback_info(),
             timeline,
             bodies,
             errors,

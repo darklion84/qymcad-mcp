@@ -71,7 +71,7 @@ pub struct SuppressedFeature {
 /// Non-default native metadata discarded when a body record is removed by history.
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct LostBodyMetadata {
-    pub body: Id,
+    pub body: crate::BodyId,
     pub body_name: String,
     pub visible: bool,
 }
@@ -90,6 +90,8 @@ pub struct SuppressResult {
 /// A timeline boundary, expressed without unstable numeric indexes.
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct RollbackInfo {
+    /// The Part whose marker this is: QymCAD 0.2 keeps one per Part.
+    pub part: SuppressedFeature,
     pub position: &'static str,
     pub after: Option<SuppressedFeature>,
     pub next_feature: Option<SuppressedFeature>,
@@ -135,7 +137,6 @@ impl Snapshot {
     }
 }
 
-#[allow(unused_variables)]
 impl Session {
     /// Delete a timeline node; cascade explicitly deletes its transitive dependents first.
     /// The native operation cleanup restores the consumed source body as the current result.
@@ -153,8 +154,18 @@ impl Session {
         let reads = qymcad_doc::NodeReads::of(doc, &holders);
         let mut gone = std::collections::BTreeSet::from([node.id]);
         let mut visit = vec![node.id];
+        // A datum on a face, edge or vertex holds the element's topological name, not its maker's id, so the native
+        // read graph does not list it as a reader (F-169: it would stand where it last stood). Count it as one.
+        let named = self.datum_name_reads();
+        let mut by_name = Vec::new();
         while let Some(node) = visit.pop() {
             visit.extend(reads.readers_of(node).filter(|reader| gone.insert(*reader)));
+            for (datum, makers) in &named {
+                if makers.contains(&node) && gone.insert(*datum) {
+                    by_name.push(*datum);
+                    visit.push(*datum);
+                }
+            }
         }
         let projecting: Vec<_> = doc
             .sketches()
@@ -217,28 +228,54 @@ impl Session {
                 readers.join("; ")
             )));
         }
-        let op = qymcad_ops::TimelineOp::Delete(qymcad_ops::DeleteNode {
-            node: node.id,
-            dependents: if cascade { qymcad_ops::Cascade::WithDependents } else { qymcad_ops::Cascade::Alone },
-        });
-        self.edit(&OpRequest::Timeline(op), "feature_delete", serde_json::json!({"feature":feature,"cascade":cascade}))?;
-        self.refresh_volumes();
-        Ok(self.current_rebuild())
+        let root = node.id;
+        let arguments = serde_json::json!({"feature":feature,"cascade":cascade});
+        let delete = |node, dependents| OpRequest::Timeline(qymcad_ops::TimelineOp::Delete(qymcad_ops::DeleteNode { node, dependents }));
+        let order: Vec<_> = doc.timeline().order().to_vec();
+        self.edit_group("feature_delete", arguments, |s| {
+            // The datums found by name go first, latest first, each with what reads it: the native cascade does not
+            // reach them. All in one server undo step.
+            for datum in order.iter().rev().filter(|id| by_name.contains(id)) {
+                if s.native.read().doc().timeline().node(*datum).is_some() {
+                    s.edit(&delete(*datum, qymcad_ops::Cascade::WithDependents), "feature_delete", serde_json::Value::Null)?;
+                }
+            }
+            let dependents = if cascade { qymcad_ops::Cascade::WithDependents } else { qymcad_ops::Cascade::Alone };
+            s.edit(&delete(root, dependents), "feature_delete", serde_json::Value::Null)?;
+            s.refresh_volumes();
+            Ok(s.current_rebuild())
+        })
     }
 
-    // PORT-STUB
-    /// Set a body-producing feature's native suppression flag. A successful modifier bypass keeps
-    /// its output id; base suppression deliberately leaves its dependent bodies unbuilt.
-    pub fn feature_suppress(&mut self, feature: Id, suppressed: bool) -> Result<SuppressResult> {
-        Err(Error::NotPorted("feature_suppress"))
-    }
-
-    // PORT-STUB
-    /// Move the native history marker after a timeline node, or to start/end. A changed marker
-    /// owns one undo boundary unless called inside a tool/batch. Every rebuild error refuses the
-    /// move, restoring the original recipe, live B-reps and diagnostics without a repair rebuild.
-    pub fn history_rollback(&mut self, after: Option<Id>, position: Option<&str>) -> Result<RollbackResult> {
-        Err(Error::NotPorted("history_rollback"))
+    /// Each datum that stands on an element of a body by its topological name, with the nodes that made that element:
+    /// the first node of its Part making a body that holds the name (`qymcad-ops/src/feature/datum_reads.rs:42-75`).
+    fn datum_name_reads(&self) -> Vec<(qymcad_doc::Id<qymcad_doc::Node>, Vec<qymcad_doc::Id<qymcad_doc::Node>>)> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let derived = read.derived();
+        let timeline = doc.timeline();
+        let mut reads = Vec::new();
+        for node in timeline.in_order() {
+            let Some(datum) = qymcad_doc::DatumRec::held_by(&node.kind) else { continue };
+            let refs = qymcad_doc::held_refs(doc, datum.id());
+            let makers: Vec<_> = refs
+                .names()
+                .iter()
+                .filter_map(|name| {
+                    timeline
+                        .in_order()
+                        .filter(|maker| maker.part == node.part && maker.kind.code().makes_body())
+                        .map(|maker| maker.id)
+                        .find(|maker| {
+                            derived.seen_place(qymcad_rebuild::BodyKey { node: *maker, slot: qymcad_doc::BodySlot::OWN }, *name).is_some()
+                        })
+                })
+                .collect();
+            if !makers.is_empty() {
+                reads.push((node.id, makers));
+            }
+        }
+        reads
     }
 }
 

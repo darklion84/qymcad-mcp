@@ -176,17 +176,33 @@ fn t_stdio_reorder_strict_schema_refusals_and_ambiguous_names() {
         format!("invalid request: several objects are named `duplicate` ({ids:?}); use the id")
     );
 }
-/// A described hole face is stored as the app's pick (`Ref::one`, 2026-11-09), so it is not re-resolved on the new
-/// source: `facing +z` would match both array tops there, yet the move succeeds exactly as with an id pick.
+/// QymCAD 0.2: a described hole face is stored as the description (a query, stage 4a), re-resolved on the source the
+/// hole reads. Moved below the array, `facing +z` matches both array tops, so the app refuses the move and the
+/// document stays as it was; the same hole on an id pick moves and drills only the original copy. (0.1.1 stored the
+/// description as the app's pick, `Ref::one`, 2026-11-09, and the described hole moved like the picked one.)
 #[test]
 fn t_stdio_hole_face_given_by_a_description_moves_like_a_pick() {
     let mut c = Client::start();
-    c.ok("doc_new", json!({}));
-    let sketch = c.ok("sketch_create", json!({"plane":"XY"}))["sketch"].clone();
-    c.ok("sketch_add", json!({"sketch":sketch,"entities":[{"type":"rect","w":10,"h":10}]}));
-    let stock = c.ok("extrude", json!({"sketch":sketch,"height":10}))["body"].clone();
-    let hole = c.ok("hole", json!({"body":stock,"face":{"facing":"+z"},"at":[0,0,10],"diameter":2,"through":true}))["body"].clone();
-    c.ok("linear_array", json!({"body":hole,"dx":20,"count":2}));
+    let drilled = |c: &mut Client, face: Value| {
+        c.ok("doc_new", json!({}));
+        let sketch = c.ok("sketch_create", json!({"plane":"XY"}))["sketch"].clone();
+        c.ok("sketch_add", json!({"sketch":sketch,"entities":[{"type":"rect","w":10,"h":10}]}));
+        let stock = c.ok("extrude", json!({"sketch":sketch,"height":10}))["body"].clone();
+        let face = if face.is_null() {
+            let topology = c.ok("topology", json!({"body":stock}));
+            topology["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap()["id"].clone()
+        } else {
+            face
+        };
+        let hole = c.ok("hole", json!({"body":stock,"face":face,"at":[0,0,10],"diameter":2,"through":true}))["body"].clone();
+        c.ok("linear_array", json!({"body":hole,"dx":20,"count":2}));
+        hole
+    };
+    let hole = drilled(&mut c, json!({"facing":"+z"}));
+    let refused = c.refuse_unchanged("feature_reorder", json!({"feature":hole,"direction":"down"}));
+    assert!(refused.contains("2 elements were found instead of one"), "{refused}");
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "linear_array", "the refusal took no undo step");
+    let hole = drilled(&mut c, Value::Null);
     let moved = c.ok("feature_reorder", json!({"feature":hole,"direction":"down"}));
     assert_eq!(moved["changed"], true);
     let bodies = moved["rebuild"]["bodies"].as_array().unwrap();
@@ -259,7 +275,18 @@ fn t_stdio_batch_direction_prevalidation_and_later_failure_restore_all_bytes() {
     let error = c.tool("batch", invalid).unwrap_err();
     assert_eq!(error,format!("batch step 2 (`feature_reorder`): invalid request: cannot move feature {array} up across feature {stock}: native QymCAD refuses this order or chain rewrite; nothing was changed"));
     assert_eq!(c.snapshot(), before);
-    assert_eq!(archive(&mut c, &save), bytes);
+    // Step 1 moved the array and was taken back. 0.1.1 left every byte as it was but next_id. QymCAD 0.2 keeps in its
+    // derived cache the names and witnesses it minted for the bodies rebuilt in the moved order ("the table only grows
+    // while a rebuild runs") - its own reorder and undo leave the same (probed in stage 5). So: the document as it was
+    // but next_id, and every byte of the archive as the app's own reorder and undo leave it but the revision stamp.
+    assert_eq!(archive(&mut c, &save)["document.ron"], bytes["document.ron"]);
+    let after_failure = crate::archive::entries(&save);
+    c.ok("feature_reorder", json!({"feature":array,"direction":"up"}));
+    assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "feature_reorder");
+    assert_eq!(c.snapshot(), before);
+    let reference = path("reorder-undone");
+    c.ok("doc_save", json!({"path":reference}));
+    crate::archive::same_but_revision(&after_failure, &crate::archive::entries(&reference));
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "linear_array", "failure adds no history");
 }
 #[test]
