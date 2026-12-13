@@ -2,7 +2,7 @@
 
 use super::common::{checked_path, err, round, BodyArg, ObjRef};
 use super::{tool, tool_content, Tool};
-use qymcad_engine::{ExportFormat, Id, Quality, Session, View};
+use qymcad_engine::{BodyId, ExportFormat, Quality, Session, View};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,7 +18,7 @@ pub struct ExportArgs {
     /// max 0.005 mm. Ignored for step.
     #[serde(default)]
     pub quality: Quality,
-    /// Bodies to write (ids, `{"node","slot"}`, native piece names or feature names). Default: every shown current result body. QymCAD 0.2 writes the shown set only: a list that differs from it is refused.
+    /// Bodies to write (ids, `{"node","slot"}`, native piece names or feature names). Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).
     #[serde(default)]
     pub bodies: Option<Vec<BodyArg>>,
     /// Skip hidden current bodies and list them in skipped_hidden. Default false: QymCAD 0.2 cannot write hidden bodies, so export is refused while any current body is hidden.
@@ -43,7 +43,7 @@ pub struct RenderArgs {
     /// Bodies to draw (ids or names). Default: every current result body.
     #[serde(default)]
     pub bodies: Option<Vec<ObjRef>>,
-    /// Only visible current bodies (default false, includes hidden bodies). Omitted bodies selects all visible results and reports skipped_hidden; an explicitly listed hidden body is refused.
+    /// Skip hidden current bodies (default false: refused while any is hidden). Omitted bodies selects all visible results and reports skipped_hidden; a listed hidden body is refused.
     #[serde(default)]
     pub visible_only: bool,
 }
@@ -56,8 +56,8 @@ fn default_height() -> u32 {
     384
 }
 
-fn resolve_bodies(s: &Session, bodies: &Option<Vec<ObjRef>>) -> Result<Option<Vec<Id>>, String> {
-    bodies.as_ref().map(|v| v.iter().map(|b| b.resolve(s)).collect()).transpose()
+fn resolve_bodies(s: &Session, bodies: &Option<Vec<ObjRef>>) -> Result<Option<Vec<BodyId>>, String> {
+    bodies.as_ref().map(|v| v.iter().map(|b| b.resolve_body(s)).collect()).transpose()
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -68,7 +68,7 @@ pub fn tools() -> Vec<Tool> {
              is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours \
              and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses \
              export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
-             in skipped_hidden. An explicit bodies list must equal the shown set. STEP leaves out bodies without an exact shape and \
+             in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and \
              lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
              (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
@@ -93,8 +93,8 @@ pub fn tools() -> Vec<Tool> {
             "render",
             "Look at the model: a shaded orthographic PNG of the result bodies with dark edges on a light background, fitted \
              to the frame (not to scale between calls). The caption's bbox coordinates are rounded to 0.01 mm for display. \
-             visible_only defaults false (includes hidden current bodies); true filters omitted bodies and refuses \
-             explicitly listed hidden bodies. The caption lists skipped_hidden. Returns current document warnings with the image. A sheet seen from behind is not drawn (back faces are culled). Refuses rendering if \
+             visible_only defaults false, which refuses while any current body is hidden (QymCAD 0.2 draws shown bodies \
+             only); true skips them. The caption lists skipped_hidden. Returns current document warnings with the image. A sheet seen from behind is not drawn (back faces are culled). Refuses rendering if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
             |st, a: RenderArgs| {
                 let s = st.doc()?;
@@ -102,10 +102,10 @@ pub fn tools() -> Vec<Tool> {
                 let r = s.render_visible(a.view, a.width, a.height, ids.as_deref(), a.visible_only).map_err(err)?;
                 let b = r.bbox.map(|v| round(v, 2));
                 let mut text = format!(
-                    "{} view, {}: bodies {:?}, bbox x {}..{} y {}..{} z {}..{} mm",
+                    "{} view, {}: bodies [{}], bbox x {}..{} y {}..{} z {}..{} mm",
                     format!("{:?}", a.view).to_lowercase(),
                     a.view.describe(),
-                    r.bodies,
+                    listed(&r.bodies),
                     b[0],
                     b[3],
                     b[1],
@@ -113,7 +113,7 @@ pub fn tools() -> Vec<Tool> {
                     b[2],
                     b[5]
                 );
-                text.push_str(&format!("\nskipped_hidden: {:?}", r.skipped_hidden));
+                text.push_str(&format!("\nskipped_hidden: [{}]", listed(&r.skipped_hidden)));
                 for warning in s.warnings() {
                     text.push_str(&format!("\nWarning: {warning}"));
                 }
@@ -124,6 +124,11 @@ pub fn tools() -> Vec<Tool> {
             },
         ),
     ]
+}
+
+/// Body ids as on the wire, comma-separated: `5, {"node":5,"slot":1}`.
+fn listed(bodies: &[BodyId]) -> String {
+    bodies.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// Standard base64 with padding (RFC 4648 §4).

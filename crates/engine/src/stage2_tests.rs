@@ -117,7 +117,7 @@ fn native_step_import_round_trips_volume_to_one_millionth() {
 }
 
 #[test]
-fn export_refuses_hidden_bodies_and_foreign_lists_and_writes_only_the_shown_set() {
+fn export_refuses_hidden_bodies_and_writes_a_listed_piece_or_the_shown_set() {
     let mut s = Session::new_part().unwrap();
     make_box(&mut s, 20.0);
     let cutter = s.sketch_create(&PlaneRef::Base(BaseName::XY), None).unwrap();
@@ -129,14 +129,23 @@ fn export_refuses_hidden_bodies_and_foreign_lists_and_writes_only_the_shown_set(
     assert!(matches!(piece, BodyId::Piece { slot: 1, .. }), "{piece:?}");
     let path = test_scratch::path("stage2-export-shown.step");
     let _ = std::fs::remove_file(&path);
-    // After the split: both pieces, in one file; a list of one piece differs from the shown set and is refused.
+    // After the split: both pieces, in one file; a list of one piece writes that piece alone (the other is hidden for
+    // the write and the step taken back: the document key, the undo steps and the visibility are as before).
     let both = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, None, false).unwrap();
     assert_eq!(both.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), vec![first, piece]);
     assert!(both.skipped_hidden.is_empty() && both.left_out.is_empty());
+    let whole = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    let error = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, Some(&[piece]), false).unwrap_err().to_string();
-    assert!(error.contains("specific list of bodies is not available in QymCAD 0.2"), "{error}");
-    assert!(!path.exists());
+    let (key, undo) = (s.native.read().head().key, s.native.read().names().undo.len());
+    let one = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, Some(&[piece]), false).unwrap();
+    assert_eq!(one.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), vec![piece]);
+    assert!(one.skipped_hidden.is_empty() && one.left_out.is_empty());
+    let single = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(single.matches("MANIFOLD_SOLID_BREP").count(), 1, "one solid in the file");
+    assert_eq!(whole.matches("MANIFOLD_SOLID_BREP").count(), 2, "two solids in the file");
+    assert_eq!((s.native.read().head().key, s.native.read().names().undo.len()), (key, undo));
+    assert!(s.result_bodies().iter().all(|b| b.visible));
+    std::fs::remove_file(&path).unwrap();
     let listed = s.export_bodies(ExportFormat::Stl, &path.with_extension("stl"), Quality::Standard, Some(&[piece, first]), false).unwrap();
     assert_eq!(listed.bodies.len(), 2);
     std::fs::remove_file(path.with_extension("stl")).unwrap();
@@ -153,7 +162,10 @@ fn export_refuses_hidden_bodies_and_foreign_lists_and_writes_only_the_shown_set(
     assert!(error.contains("exporting hidden bodies is not available in QymCAD 0.2"), "{error}");
     assert!(!path.exists());
     let error = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, Some(&[first, piece]), true).unwrap_err().to_string();
-    assert!(error.contains("specific list of bodies"), "{error}");
+    assert!(error.contains("is hidden; show it first"), "{error}");
+    let error = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, Some(&[first, piece]), false).unwrap_err().to_string();
+    assert!(error.contains("exporting hidden bodies is not available in QymCAD 0.2"), "{error}");
+    assert!(!path.exists());
     let shown = s.export_bodies(ExportFormat::Step, &path, Quality::Standard, None, true).unwrap();
     assert_eq!(shown.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), vec![first]);
     assert_eq!(shown.skipped_hidden, vec![piece]);

@@ -190,8 +190,9 @@ impl Session {
         Ok(MoveBy { shift: XyzValues { x: sx, y: sy, z: sz }, turn: XyzValues { x: tx, y: ty, z: tz } })
     }
 
-    /// Add a translation to a Move's shift numbers through the value door, keeping the full text of every formula:
-    /// `(previous) + (delta)`. The app's own accumulation adds the evaluated delta, so a formula step would become a
+    /// Add a translation to a Move's shift numbers through the value door: a number plus a number is stored as their
+    /// sum, as the app stores it; otherwise the full text of every formula is kept, `(previous) + (delta)`. The app's
+    /// own accumulation adds the evaluated delta, so a formula step would become a
     /// number (`qymcad-ops/src/feature/body.rs:173-273`, `with_change`).
     fn accumulate_translation(&mut self, node: qymcad_doc::Id<qymcad_doc::Node>, translation: &[Num; 3]) -> Result<()> {
         for (axis, delta) in AXES.into_iter().zip(translation) {

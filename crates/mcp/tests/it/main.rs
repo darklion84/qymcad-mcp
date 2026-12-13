@@ -53,6 +53,7 @@ mod scratch;
 mod sketch_edits_2;
 mod solids_3;
 mod stage2_fixes;
+mod stage4b_fixes;
 mod stage_a1;
 mod stage_a2;
 mod stage_a3;

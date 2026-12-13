@@ -32,6 +32,9 @@ qymcad-words = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev
 qymcad-notice = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-io = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-curve2 = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-raster = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-scene = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-scheme = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 
 [workspace.lints.rust]
 # deny, not forbid: exactly one audited `#[allow(unsafe_code)]` exists (crates/mcp/src/main.rs, ADR 0005).

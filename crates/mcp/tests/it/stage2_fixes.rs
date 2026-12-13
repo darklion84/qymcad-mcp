@@ -154,15 +154,50 @@ fn undo_after_sketch_add_and_after_extrude_restores_the_document() {
     assert!(r.call("topology", json!({})).unwrap().is_err(), "no body after the undo");
 }
 
+/// The vertices of a binary STL file (80-byte header, triangle count, 50 bytes a triangle), checked against the
+/// reported triangle count.
+fn stl_vertices(path: &std::path::Path, report: &Value) -> Vec<[f32; 3]> {
+    let bytes = std::fs::read(path).unwrap();
+    let triangles = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), 84 + 50 * triangles);
+    assert_eq!(json!(triangles), report["triangles"], "{report}");
+    bytes[84..]
+        .chunks(50)
+        .flat_map(|t| (0..3).map(move |v| std::array::from_fn(|k| f32::from_le_bytes(t[12 + 12 * v + 4 * k..][..4].try_into().unwrap()))))
+        .collect()
+}
+
+fn vertex_box(vertices: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+    vertices.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+    })
+}
+
 #[test]
-fn export_after_a_split_writes_both_pieces_and_refuses_a_partial_list() {
+fn export_after_a_split_writes_both_pieces_or_only_the_listed_piece() {
     let mut r = Registry::new();
     let (first, piece) = split(&mut r);
     let path = crate::scratch::path("stage2-fixes-split.stl");
     let _ = std::fs::remove_file(&path);
-    let e = refused(&mut r, "export", json!({"format":"stl","path":path,"bodies":[piece]}));
-    assert!(e.contains("exporting a specific list of bodies is not available in QymCAD 0.2"), "{e}");
-    assert!(!path.exists(), "a refused export writes nothing");
+    // Step 4b fixes, item 3: a partial list writes only the listed piece (QymCAD 0.2 writes the shown set; the server
+    // hides the rest for the write and takes that step back). Was: refused, "exporting a specific list of bodies is
+    // not available in QymCAD 0.2".
+    let before = call(&mut r, "doc_info", json!({}));
+    let one = call(&mut r, "export", json!({"format":"stl","path":path,"bodies":[piece]}));
+    let ids: Vec<_> = one["bodies"].as_array().unwrap().iter().map(|b| b["id"].clone()).collect();
+    assert_eq!(ids, vec![piece.clone()]);
+    assert_eq!(one["skipped_hidden"], json!([]));
+    assert!((one["bodies"][0]["mesh_volume_mm3"].as_f64().unwrap() - 1800.0).abs() < 1e-3, "{one}");
+    let (lo, hi) = vertex_box(&stl_vertices(&path, &one));
+    let side = if hi[0] > 0.0 { 1.0 } else { -1.0 };
+    let (near, far) = (side, side * 10.0);
+    assert_eq!(
+        (lo, hi),
+        if side > 0.0 { ([near, -10.0, 0.0], [far, 10.0, 10.0]) } else { ([far, -10.0, 0.0], [near, 10.0, 10.0]) },
+        "one piece's box only"
+    );
+    assert_eq!(call(&mut r, "doc_info", json!({})), before, "the export leaves bodies and visibility as they were");
+    std::fs::remove_file(&path).unwrap();
     let all = call(&mut r, "export", json!({"format":"stl","path":path,"bodies":[first, piece]}));
     let ids: Vec<_> = all["bodies"].as_array().unwrap().iter().map(|b| b["id"].clone()).collect();
     assert_eq!(ids, vec![first.clone(), piece.clone()]);
@@ -172,20 +207,10 @@ fn export_after_a_split_writes_both_pieces_and_refuses_a_partial_list() {
         assert!((b["mesh_volume_mm3"].as_f64().unwrap() - 1800.0).abs() < 1e-3, "{b}");
     }
     assert!(path.metadata().unwrap().len() > 84);
-    // The file itself (binary STL: 80-byte header, triangle count, 50 bytes a triangle) holds both pieces: the
-    // reported triangles, the block's box, vertices on both sides of the 2 mm slot and none inside it.
-    let bytes = std::fs::read(&path).unwrap();
-    let triangles = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
-    assert_eq!(bytes.len(), 84 + 50 * triangles);
-    assert_eq!(json!(triangles), all["triangles"], "{all}");
-    let vertices: Vec<[f32; 3]> = bytes[84..]
-        .chunks(50)
-        .flat_map(|t| (0..3).map(move |v| std::array::from_fn(|k| f32::from_le_bytes(t[12 + 12 * v + 4 * k..][..4].try_into().unwrap()))))
-        .collect();
-    let (lo, hi) = vertices.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
-        (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
-    });
-    assert_eq!((lo, hi), ([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0]), "the block's box");
+    // The file itself holds both pieces: the reported triangles, the block's box, vertices on both sides of the 2 mm
+    // slot and none inside it.
+    let vertices = stl_vertices(&path, &all);
+    assert_eq!(vertex_box(&vertices), ([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0]), "the block's box");
     assert!(vertices.iter().any(|p| p[0] == -10.0) && vertices.iter().any(|p| p[0] == 10.0), "both pieces");
     assert!(vertices.iter().all(|p| p[0].abs() >= 1.0 - 1e-5), "nothing inside the slot");
     std::fs::remove_file(&path).unwrap();

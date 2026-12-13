@@ -34,10 +34,12 @@ fn dependent_deletion_is_refused_unless_cascade_is_set() {
     assert!(call(&mut r, "doc_info", json!({}))["bodies"].as_array().unwrap().is_empty());
 }
 
-fn saved_breps(path: &std::path::Path) -> Vec<(u64, Vec<u8>)> {
-    let (s, report) = qymcad_engine::Session::open(path).unwrap();
+/// The saved archive at `path`, after checking that it opens without rebuild errors. QymCAD 0.2 has no public read
+/// of a body's shape bytes; they are the archive's `cache/brep/<body>.brep` entries, compared by `crate::archive`.
+fn saved_archive(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let (_, report) = qymcad_engine::Session::open(path).unwrap();
     assert!(report.errors.is_empty());
-    s.result_bodies().iter().map(|b| (b.id, s.brep_bytes(b.id).unwrap())).collect()
+    crate::archive::entries(path)
 }
 
 #[test]
@@ -50,7 +52,7 @@ fn modelling_tools_undo_exact_breps_after_failed_read_and_save_calls() {
         let path = dir.join(format!("{operation}.qcad"));
         call(&mut r, "doc_save", json!({"path":path}));
         let before = call(&mut r, "doc_info", json!({}));
-        let before_breps = saved_breps(&path);
+        let before_archive = saved_archive(&path);
         let (args, volume) = match operation {
             "extrude" => (json!({"sketch":"profile", "height":22}), 20.0 * 20.0 * 22.0),
             // Four vertical corners: remove 4*(square-quarter circle)*height.
@@ -72,6 +74,8 @@ fn modelling_tools_undo_exact_breps_after_failed_read_and_save_calls() {
         call(&mut r, "undo", json!({}));
         assert_eq!(call(&mut r, "doc_info", json!({})), before, "{operation}: undo restores the modelling call");
         call(&mut r, "doc_save", json!({}));
-        assert_eq!(saved_breps(&path), before_breps, "{operation}: exact B-rep bytes after MCP undo");
+        // Every archive entry, the B-reps included, as before the call; only the fields a step taken back may leave
+        // (`archive::same_after_rollback`) may differ.
+        crate::archive::same_after_rollback(&saved_archive(&path), &before_archive);
     }
 }

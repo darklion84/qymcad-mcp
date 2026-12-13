@@ -121,6 +121,18 @@ All notable changes to this project are documented here. The format follows
   refused (F-185) instead of coming out empty.
 - **Incompatible:** a hole whose face was given by a description keeps the description; moving it where the
   description matches several faces is refused (pick the face by id).
+- `render` draws with QymCAD 0.2's own CPU renderer (`qymcad-raster`: the app's scene, camera, light, edges and
+  Part colours, the light palette's 3D-view background); the PNG is 8-bit RGBA. Views, sizes and the caption are as
+  before.
+- **Incompatible:** `render` cannot draw a hidden body in QymCAD 0.2: with hidden current bodies it is refused unless
+  `visible_only` is true (as `export`); a listed hidden body is refused. The `bottom` view shows −X to the right and
+  +Y up (QymCAD's bottom view; the old caption said +X right, −Y up).
+- `export` with a `bodies` list that is not the whole shown set writes just those bodies (for example one piece of a
+  `split`): the other shown bodies are hidden for the write by the app's visibility request, and that step is taken
+  back afterwards, on success or failure. The document, its undo history and every body's visibility are as before
+  (engine `redo` steps, which MCP does not expose, are dropped).
+- A repeated numeric `move` stores the sum as a number, as the app's own accumulation does; a formula step keeps
+  `(previous) + (step)`.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

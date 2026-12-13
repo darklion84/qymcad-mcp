@@ -112,13 +112,14 @@ fn equivalence_realistic_part_compact_and_verbose() {
     }
 }
 
-fn loaded(path: &std::path::Path) -> (Value, Vec<(u64, Vec<u8>)>) {
+/// The document at `path` as a fresh session loads it (path aside), and its archive entries. QymCAD 0.2 has no
+/// public read of a body's shape bytes; they are the archive's `cache/brep/<body>.brep` entries.
+fn loaded(path: &std::path::Path) -> (Value, std::collections::BTreeMap<String, Vec<u8>>) {
     let (s, rebuild) = qymcad_engine::Session::open(path).unwrap();
     assert!(rebuild.errors.is_empty());
     let mut info = serde_json::to_value(s.info()).unwrap();
     info["path"] = Value::Null;
-    let breps = s.result_bodies().iter().map(|b| (b.id, s.brep_bytes(b.id).unwrap())).collect();
-    (info, breps)
+    (info, crate::archive::entries(path))
 }
 
 #[test]
@@ -157,7 +158,10 @@ fn failure_step_seven_restores_loaded_state_exact_breps_and_history() {
         }
         assert_eq!(call(&mut r, "doc_info", json!({})), before);
         call(&mut r, "doc_save", json!({"path":after_path}));
-        assert_eq!(loaded(&after_path), saved, "loaded document and exact B-rep bytes");
+        let (info, archive) = loaded(&after_path);
+        assert_eq!(info, saved.0, "loaded document");
+        // Every archive entry, the B-reps included; only the fields a step taken back may leave may differ.
+        crate::archive::same_after_rollback(&archive, &saved.1);
         assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "extrude", "failed batch consumes no undo entry");
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -142,9 +142,13 @@ fn next_id(bytes: &[u8]) -> (String, u64) {
 
 #[test]
 fn e3_stdio_set_reset_manual_palette_and_doc_info_exact() {
-    let Fixture { mut client, body, .. } = fixture();
+    let Fixture { mut client, body, source, .. } = fixture();
     // QymCAD 0.2 colours Parts: the colour's owner is the body's Part (STAGE4B), not the lineage root body.
-    let part = client.ok("doc_info", json!({}))["active_component"].clone();
+    let info = client.ok("doc_info", json!({}));
+    let part = info["active_component"].clone();
+    // The owner is the Part itself, neither body (the old check that lineage_root is not the body, kept).
+    assert!(info["components"].as_array().unwrap().iter().any(|c| c["id"] == part && c["kind"] == "part"), "{info}");
+    assert!(part != source && part != body, "{part} {source} {body}");
     let original = identity(&mut client, &body);
     assert_eq!(original["name"], "B");
     assert_appearance(

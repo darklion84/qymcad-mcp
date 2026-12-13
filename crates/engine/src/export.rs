@@ -152,11 +152,14 @@ pub struct ExportedBody {
 
 use crate::files::{file_error, ordinary_file, publish_staged, Scratch};
 use crate::session::words;
+use crate::session::NATIVE_UNDO_CAP;
+use qymcad_doc::{BodyRef, UndoOutcome, Visibility};
 use qymcad_io::FormatId;
 use qymcad_kernel_port::{Answer, Question};
 use qymcad_math::Length;
+use qymcad_ops::VisibilityTarget;
 use qymcad_phrase::{Said, Tone};
-use qymcad_rebuild::{export_set, ExportShape, ExportTarget};
+use qymcad_rebuild::{export_set, BodyKey, ExportShape, ExportTarget};
 use qymcad_session::{ExportAsk, FileOutcome, FileRequest, MeshDeflection, MeshDetail, ShownNames};
 
 impl Session {
@@ -184,28 +187,50 @@ impl Session {
         if !format.extensions().contains(&ext.as_str()) {
             return Err(Error::Invalid(format!("a {format:?} file must end in .{}", format.extensions().join(" or ."))));
         }
-        let final_path = path.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", path.display())))?;
+        path.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", path.display())))?;
         ordinary_file(path)?;
         let errors = self.diagnostics().errors;
         if !errors.is_empty() {
             return Err(Error::Rebuild(errors.iter().map(ToString::to_string).collect()));
         }
+        let (eligible, skipped_hidden) = {
+            let read = self.native.read();
+            let set = export_set(&read.doc(), read.derived(), ExportTarget::Everything);
+            let eligible: Vec<BodyKey> = set.items.iter().map(|item| item.body).collect();
+            let skipped: Vec<_> =
+                self.result_bodies().iter().map(|b| b.body_id()).filter(|id| !eligible.iter().any(|k| BodyId::from(*k) == *id)).collect();
+            (eligible, skipped)
+        };
+        let Some(bodies) = bodies else {
+            if !visible_only && !skipped_hidden.is_empty() {
+                return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
+            }
+            return self.export_shown(format, path, quality, skipped_hidden);
+        };
+        let mut listed = Vec::new();
+        for id in bodies {
+            let key = self.require_current_body(*id)?;
+            if !eligible.contains(&key) {
+                if !visible_only {
+                    return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
+                }
+                return Err(Error::Invalid(format!("body {} (`{}`) is hidden; show it first", BodyId::from(key), self.body_name(key))));
+            }
+            listed.push(key);
+        }
+        // QymCAD 0.2 writes the shown set (`export_set`): the shown bodies left out of the list are hidden for the write
+        // by the tree's own visibility request and the step is taken back after it, whatever the write did.
+        let others: Vec<BodyKey> = eligible.into_iter().filter(|key| !listed.contains(key)).collect();
+        self.with_bodies_hidden(&others, |s| s.export_shown(format, path, quality, skipped_hidden))
+    }
+
+    /// Write the shown bodies: QymCAD's export of the whole document, staged and published.
+    fn export_shown(&mut self, format: ExportFormat, path: &Path, quality: Quality, skipped_hidden: Vec<BodyId>) -> Result<ExportReport> {
+        let final_path = path.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", path.display())))?;
         let read = self.native.read();
         let target = ExportTarget::Everything;
         let set = export_set(&read.doc(), read.derived(), target);
         let all = self.result_bodies();
-        let eligible: Vec<_> = set.items.iter().map(|item| BodyId::from(item.body)).collect();
-        let skipped_hidden: Vec<_> = all.iter().map(|b| b.body_id()).filter(|id| !eligible.contains(id)).collect();
-        if let Some(bodies) = bodies {
-            for id in bodies {
-                self.require_current_body(*id)?;
-            }
-            if eligible.iter().any(|id| !bodies.contains(id)) || bodies.iter().any(|id| !eligible.contains(id)) {
-                return Err(Error::Invalid("exporting a specific list of bodies is not available in QymCAD 0.2".into()));
-            }
-        } else if !visible_only && !skipped_hidden.is_empty() {
-            return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
-        }
         let names = ShownNames::of(&read.doc(), &|name| words().name(name));
         let told = read.board().told();
         let stage = Scratch::in_dir(self.scratch.path())?;
@@ -309,6 +334,53 @@ impl Session {
         ordinary_file(path)?;
         publish_staged(&staged, path, None)?;
         Ok(report)
+    }
+}
+
+impl Session {
+    /// Run `action` with `bodies` hidden by one native visibility step, then take that step back and forget it, on
+    /// success and on failure alike: the document key, the undo steps and every body's visibility are as before. The
+    /// native redo steps are dropped by the step (a server `redo` then answers that the call is no longer reachable;
+    /// MCP has no redo).
+    fn with_bodies_hidden<T>(&mut self, bodies: &[BodyKey], action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.settle()?;
+        let (key, undo, request) = {
+            let read = self.native.read();
+            if read.sketch_scope().is_some() || read.names().gesture.is_some() {
+                return Err(Error::Internal("cannot hide bodies while a native sketch scope or gesture is open".into()));
+            }
+            let undo = read.names().undo.len();
+            if undo + 1 >= NATIVE_UNDO_CAP as usize {
+                return Err(Error::Invalid(
+                    "the native undo history is full; save and reopen the document to export a list of bodies".into(),
+                ));
+            }
+            let targets: Vec<_> = bodies.iter().map(|key| VisibilityTarget::Body(BodyRef::from(*key))).collect();
+            (read.head().key, undo, qymcad_ops::visibility_request(read.doc(), &targets, Visibility::Hidden))
+        };
+        let Some(request) = request else { return action(self) };
+        let result = self.run(&request).and_then(|_| action(self));
+        let restored = (|| {
+            while self.native.read().names().undo.len() > undo {
+                if !matches!(self.native.take_back(), UndoOutcome::Undone { .. }) {
+                    break;
+                }
+                self.settle()?;
+            }
+            let read = self.native.read();
+            if read.head().key != key || read.names().undo.len() != undo {
+                return Err(Error::Internal(
+                    "the bodies hidden for the export could not be shown again; save under a new name and reopen the document".into(),
+                ));
+            }
+            self.refresh_volumes();
+            Ok(())
+        })();
+        match (result, restored) {
+            (result, Ok(())) => result,
+            (Ok(_), Err(rollback)) => Err(rollback),
+            (Err(error), Err(rollback)) => Err(Error::rollback_failed(error, &rollback)),
+        }
     }
 }
 

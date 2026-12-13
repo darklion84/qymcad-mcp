@@ -7356,7 +7356,7 @@ Recognise an imported mesh body as a closed B-rep solid. Exact mode uses the app
 
 ## export
 
-Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them in skipped_hidden. An explicit bodies list must equal the shown set. STEP leaves out bodies without an exact shape and lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
+Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
 
 ```json
 {
@@ -7447,7 +7447,7 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
   "additionalProperties": false,
   "properties": {
     "bodies": {
-      "description": "Bodies to write (ids, `{\"node\",\"slot\"}`, native piece names or feature names). Default: every shown current result body. QymCAD 0.2 writes the shown set only: a list that differs from it is refused.",
+      "description": "Bodies to write (ids, `{\"node\",\"slot\"}`, native piece names or feature names). Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).",
       "items": {
         "$ref": "#/$defs/BodyArg"
       },
@@ -7485,7 +7485,7 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
 
 ## render
 
-Look at the model: a shaded orthographic PNG of the result bodies with dark edges on a light background, fitted to the frame (not to scale between calls). The caption's bbox coordinates are rounded to 0.01 mm for display. visible_only defaults false (includes hidden current bodies); true filters omitted bodies and refuses explicitly listed hidden bodies. The caption lists skipped_hidden. Returns current document warnings with the image. A sheet seen from behind is not drawn (back faces are culled). Refuses rendering if any timeline node has a regeneration error, even when the selected bodies are clean.
+Look at the model: a shaded orthographic PNG of the result bodies with dark edges on a light background, fitted to the frame (not to scale between calls). The caption's bbox coordinates are rounded to 0.01 mm for display. visible_only defaults false, which refuses while any current body is hidden (QymCAD 0.2 draws shown bodies only); true skips them. The caption lists skipped_hidden. Returns current document warnings with the image. A sheet seen from behind is not drawn (back faces are culled). Refuses rendering if any timeline node has a regeneration error, even when the selected bodies are clean.
 
 ```json
 {
@@ -7502,7 +7502,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
       "oneOf": [
         {
           "const": "iso",
-          "description": "Isometric from front-right-top (camera at +X −Y +Z), QymCAD's default camera.",
+          "description": "Isometric from front-right-top (camera at +X −Y +Z), QymCAD's home view.",
           "type": "string"
         },
         {
@@ -7512,7 +7512,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
         },
         {
           "const": "bottom",
-          "description": "From −Z looking up: +X right, −Y up.",
+          "description": "From −Z looking up: −X right, +Y up.",
           "type": "string"
         },
         {
@@ -7564,7 +7564,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
     },
     "visible_only": {
       "default": false,
-      "description": "Only visible current bodies (default false, includes hidden bodies). Omitted bodies selects all visible results and reports skipped_hidden; an explicitly listed hidden body is refused.",
+      "description": "Skip hidden current bodies (default false: refused while any is hidden). Omitted bodies selects all visible results and reports skipped_hidden; a listed hidden body is refused.",
       "type": "boolean"
     },
     "width": {
@@ -7857,7 +7857,7 @@ Rename exactly one native feature, sketch, body or Part label without rebuilding
 
 ## appearance
 
-Set a current body's saved visibility and/or its Part's colour without dirtying nodes or rebuilding geometry. Requires visible or color. Visibility belongs to this body id; colour belongs to its Part and all its bodies. color omitted = unchanged, [r,g,b] integer bytes 0..=255 = manual, null = native reset. Returns body {id,name,body_name}, lineage_root (the Part), visible, color_rgb, color_source (manual if the Part has a colour entry, even for palette-equal RGB; otherwise palette), scope {visibility:body,color:part}, changed. Consumed bodies, sketches, datums and unresolved/ambiguous refs are refused. Export refuses hidden bodies unless visible_only=true. STEP/3MF/GLB export Part colours; STL/OBJ and render retain their existing shading.
+Set a current body's saved visibility and/or its Part's colour without dirtying nodes or rebuilding geometry. Requires visible or color. Visibility belongs to this body id; colour belongs to its Part and all its bodies. color omitted = unchanged, [r,g,b] integer bytes 0..=255 = manual, null = native reset. Returns body {id,name,body_name}, lineage_root (the Part), visible, color_rgb, color_source (manual if the Part has a colour entry, even for palette-equal RGB; otherwise palette), scope {visibility:body,color:part}, changed. Consumed bodies, sketches, datums and unresolved/ambiguous refs are refused. Export refuses hidden bodies unless visible_only=true. STEP/3MF/GLB export and render show Part colours; STL/OBJ have none.
 
 ```json
 {
