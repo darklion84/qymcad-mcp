@@ -46,6 +46,11 @@ impl Scratch {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Keep the directory and what it holds: it is not removed.
+    pub(crate) fn keep(self) {
+        let _kept = std::mem::ManuallyDrop::new(self);
+    }
 }
 
 impl Drop for Scratch {
@@ -92,15 +97,32 @@ pub(crate) fn sweep_scratch(temp: &Path) {
     }
 }
 
+/// The most bytes of a project `doc_open` reads (R7-1): QymCAD reads a project whole into memory, and the server
+/// with it.
+pub const MAX_DOCUMENT_BYTES: u64 = 1 << 30;
+
 impl Session {
-    /// Open directly for reading. A failed open leaves the caller's previous session intact.
+    /// Open directly for reading. A failed open leaves the caller's previous session intact. R7-1: the file is read
+    /// once, within [`MAX_DOCUMENT_BYTES`], with no wait on a FIFO and no link followed at its end once resolved; those
+    /// bytes are checked and QymCAD opens a private copy of exactly them, so a file changed after the check is not what
+    /// the app reads. The document's path stays the one given.
     pub fn open(path: &Path) -> Result<(Self, Rebuild)> {
         let native_path = fs::canonicalize(path).map_err(|error| file_error(path, error))?;
         ordinary_file(&native_path)?;
-        refuse_embedded_external_references(&native_path)?;
+        let bytes = crate::import_files::read_checked(&native_path, "document", MAX_DOCUMENT_BYTES)?;
+        refuse_embedded_external_references(&native_path, &bytes)?;
         let mut session = Self::new_part()?;
+        let snapshot = Scratch::in_dir(session.scratch.path())?;
+        let copy = snapshot.path().join(native_path.file_name().unwrap_or("document.qcad".as_ref()));
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&copy).map_err(|error| file_error(path, error))?;
+            file.write_all(&bytes).map_err(|error| file_error(path, error))?;
+        }
+        drop(bytes);
         let told = session.native.read().board().told();
-        session.file_job(FileRequest::Open(native_path.clone()), &native_path, told)?;
+        session.file_job(FileRequest::Open(copy.clone()), &copy, path, told)?;
+        drop(snapshot);
         let notes: Vec<_> = session
             .native
             .read()
@@ -170,7 +192,8 @@ impl Session {
         self.native.read().doc().timeline().in_order().find_map(|node| node.kind.code().makes_body().then_some((node.id, node.kind.code())))
     }
 
-    fn file_job(&mut self, request: FileRequest, path: &Path, told: u64) -> Result<()> {
+    /// Run a native file request on `path` to its end; a refusal names `named`.
+    fn file_job(&mut self, request: FileRequest, path: &Path, named: &Path, told: u64) -> Result<()> {
         let opening = matches!(request, FileRequest::Open(_));
         let before = self.native.read();
         let replaced = before.replaced();
@@ -181,7 +204,7 @@ impl Session {
         }
         match outcome {
             FileOutcome::Started(_) => {}
-            FileOutcome::Refused(error) => return Err(file_error(path, words().say(&error.phrase()))),
+            FileOutcome::Refused(error) => return Err(file_error(named, words().say(&error.phrase()))),
             other => return Err(Error::Internal(format!("unexpected QymCAD file outcome: {other:?}"))),
         }
         self.settle()?;
@@ -197,7 +220,7 @@ impl Session {
             .map(|told| words().say(&told.notice.phrase))
             .last()
             .unwrap_or_else(|| "QymCAD did not complete the file operation".into());
-        Err(file_error(path, message))
+        Err(file_error(named, message))
     }
 
     /// Save a native project into private staging, then publish it with the user's overwrite policy.
@@ -250,7 +273,7 @@ impl Session {
         let staging = Scratch::in_dir(self.scratch.path())?;
         let staged = staging.path().join("document.qcad");
         let told = self.native.read().board().told();
-        self.file_job(FileRequest::SaveAs(staged.clone()), &staged, told)?;
+        self.file_job(FileRequest::SaveAs(staged.clone()), &staged, &staged, told)?;
         let upgrading = existing
             && self
                 .association
@@ -297,9 +320,8 @@ impl Session {
 /// D2-1: a document whose embedded STEP holds external references is refused before the app opens it. A rebuild
 /// reads an embedded original again (a document opened without a cache it takes: one written by another build), and
 /// its reader then opens the files the references name. A file that is no bundle is left to the app to refuse.
-fn refuse_embedded_external_references(path: &Path) -> Result<()> {
-    let bytes = fs::read(path).map_err(|error| file_error(path, error))?;
-    let Ok(bundle) = qymcad_io::read_bundle(&bytes, &qymcad_io::ReadLimits::STANDARD) else { return Ok(()) };
+fn refuse_embedded_external_references(path: &Path, bytes: &[u8]) -> Result<()> {
+    let Ok(bundle) = qymcad_io::read_bundle(bytes, &qymcad_io::ReadLimits::STANDARD) else { return Ok(()) };
     for source in bundle.document.sources.values() {
         if qymcad_io::format_of_extension(&source.extension).is_some_and(|format| format.id == qymcad_io::FormatId::Step) {
             crate::import_files::refuse_step_external_references(
@@ -331,7 +353,8 @@ fn backup_path(target: &Path, suffix: &str) -> PathBuf {
 /// file, the original as `.pre-0.2.bak`. Everything that can run out of space or cross volumes is done first, in a
 /// directory beside the target: the new file, the previous one and the original's copy. Only renames and one link in
 /// that directory are left, and a failed last rename puts `.bak` back and takes the new `.pre-0.2.bak` away, so a
-/// backup never changes without the document being written (round D3, D3-12).
+/// backup never changes without the document being written (round D3, D3-12). Should the undoing fail too, the error
+/// says which backup is left changed, and the previous `.bak` is kept where the error says (R7-5).
 fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>) -> Result<()> {
     let metadata = ordinary_file(target)?;
     if metadata.is_some() != existing {
@@ -360,20 +383,12 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
         }
         backup = Some((previous, bak));
     }
-    // From here on only renames and a link inside one directory; each step is undone if a later one fails.
-    let mut linked = None;
-    let mut moved_aside = None;
-    let undo = |linked: Option<&Path>, moved_aside: Option<(&Path, &Path)>| {
-        if let Some((aside, bak)) = moved_aside {
-            let _ = fs::rename(aside, bak);
-        }
-        if let Some(original) = linked {
-            let _ = fs::remove_file(original);
-        }
-    };
+    // From here on only renames and a link inside one directory; each step is undone if a later one fails, and every
+    // step of the undoing is checked (R7-5).
+    let mut done = Done::default();
     if let Some((copy, original)) = preserved {
         match fs::hard_link(copy, original) {
-            Ok(()) => linked = Some(original),
+            Ok(()) => done.linked = Some(original.to_owned()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 ordinary_file(original)?;
             }
@@ -382,31 +397,85 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
     }
     if let Some((previous, bak)) = &backup {
         let aside = dir.path().join("old.bak");
-        if ordinary_file(bak)?.is_some() {
+        let held = match ordinary_file(bak) {
+            Ok(held) => held,
+            Err(error) => return Err(done.undo(error, dir)),
+        };
+        if held.is_some() {
             if let Err(error) = fs::rename(bak, &aside) {
-                undo(linked, None);
-                return Err(file_error(bak, error));
+                return Err(done.undo(file_error(bak, error), dir));
             }
-            moved_aside = Some((aside, bak.clone()));
+            done.aside = Some((aside, bak.clone()));
         }
         if let Err(error) = fs::rename(previous, bak) {
-            undo(linked, moved_aside.as_ref().map(|(a, b)| (a.as_path(), b.as_path())));
-            return Err(file_error(bak, error));
+            return Err(done.undo(file_error(bak, error), dir));
+        }
+        if done.aside.is_none() {
+            done.placed = Some(bak.clone());
         }
     }
     if let Err(error) = fs::rename(&new, target) {
-        match &moved_aside {
-            Some((aside, bak)) => undo(linked, Some((aside, bak))),
-            None => {
-                if let Some((_, bak)) = &backup {
-                    let _ = fs::remove_file(bak);
-                }
-                undo(linked, None);
-            }
-        }
-        return Err(file_error(target, error));
+        return Err(done.undo(file_error(target, error), dir));
     }
     Ok(())
+}
+
+/// The steps of a [`publish`] taken so far, to undo when a later one fails.
+#[derive(Default)]
+struct Done {
+    /// The `.pre-0.2.bak` this save linked.
+    linked: Option<PathBuf>,
+    /// The `.bak` there was, moved into the directory beside the target, and where it stood.
+    aside: Option<(PathBuf, PathBuf)>,
+    /// The `.bak` this save made where there was none.
+    placed: Option<PathBuf>,
+}
+
+impl Done {
+    /// Undo every step, each checked: `error` alone when all are undone. A step that cannot be undone is told beside
+    /// it, and the previous `.bak` that cannot be put back is kept, with the directory beside the target holding it,
+    /// and its path is told.
+    fn undo(self, error: Error, dir: Scratch) -> Error {
+        let mut failed = Vec::new();
+        let mut keep = false;
+        if let Some((aside, bak)) = &self.aside {
+            if let Err(why) = undo_step(|| fs::rename(aside, bak)) {
+                failed.push(format!("the previous {} could not be put back ({why}); it is kept at {}", bak.display(), aside.display()));
+                keep = true;
+            }
+        }
+        for made in [&self.placed, &self.linked].into_iter().flatten() {
+            if let Err(why) = undo_step(|| fs::remove_file(made)) {
+                failed.push(format!("{} was made by this save and could not be removed ({why})", made.display()));
+            }
+        }
+        if keep {
+            dir.keep();
+        }
+        if failed.is_empty() {
+            return error;
+        }
+        let error = match error {
+            Error::Io(said) => said,
+            other => other.to_string(),
+        };
+        Error::Io(format!("{error}; undoing the save failed too: {}", failed.join("; ")))
+    }
+}
+
+/// One step of undoing a publish.
+fn undo_step(step: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_UNDO.with(|flag| flag.get()) {
+        return Err(io::Error::other("injected undo failure"));
+    }
+    step()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails every step of undoing a publish: the test of a restoration that fails itself.
+    static FAIL_UNDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn publish_staged(staged: &Path, target: &Path, sibling_dir: Option<&Scratch>) -> Result<()> {
@@ -473,6 +542,61 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::read(&bak).unwrap(), b"current");
         assert_eq!(fs::read(&original).unwrap(), b"current");
+    }
+
+    /// R7-5: a save whose last rename fails and whose undoing fails too says so, names the backup left changed and keeps
+    /// the previous `.bak` where it says, instead of removing it with the directory beside the target. Without a
+    /// previous `.bak`, the `.bak` made and not removed is named.
+    #[test]
+    fn a_save_whose_undoing_fails_keeps_the_previous_backup_and_says_where() {
+        let root = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let target = root.path().join("part.qcad");
+        let bak = backup_path(&target, ".bak");
+        let original = backup_path(&target, ".pre-0.2.bak");
+        fs::write(&target, b"current").unwrap();
+        fs::write(&bak, b"older").unwrap();
+        let elsewhere = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let not_a_file = elsewhere.path().join("staged.qcad");
+        fs::create_dir(&not_a_file).unwrap();
+        FAIL_UNDO.with(|flag| flag.set(true));
+        let error = publish(&not_a_file, &target, true, Some(&original)).unwrap_err().to_string();
+        FAIL_UNDO.with(|flag| flag.set(false));
+        assert!(error.contains("undoing the save failed too"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"current", "the document is not written");
+        let kept = error.split("it is kept at ").nth(1).unwrap().split(&[';', ')'][..]).next().unwrap().trim();
+        assert_eq!(fs::read(kept).unwrap(), b"older", "{error}");
+        assert!(error.contains(&format!("{} was made by this save", original.display())), "{error}");
+        // without a .bak before, the one made is named
+        fs::remove_file(&bak).unwrap();
+        fs::remove_file(&original).unwrap();
+        fs::create_dir(&not_a_file).unwrap();
+        FAIL_UNDO.with(|flag| flag.set(true));
+        let error = publish(&not_a_file, &target, true, None).unwrap_err().to_string();
+        FAIL_UNDO.with(|flag| flag.set(false));
+        assert!(error.contains(&format!("{} was made by this save", bak.display())), "{error}");
+        assert!(!error.contains("kept at"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"current");
+        fs::remove_dir_all(std::path::Path::new(kept).parent().unwrap()).unwrap();
+    }
+
+    /// R7-1: QymCAD opens a private copy of the bytes the server read and checked, not the user's path again, and the
+    /// document's path stays the one given.
+    #[test]
+    fn the_app_opens_a_private_copy_of_the_bytes_checked() {
+        let root = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let target = root.path().join("part.qcad");
+        let mut s = Session::new_part().unwrap();
+        let sketch = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
+        s.sketch_rectangle(sketch, &serde_json::from_value(serde_json::json!({"w":2,"h":3})).unwrap()).unwrap();
+        s.extrude(&serde_json::from_value(serde_json::json!({"sketch":sketch,"height":4,"op":"new_body"})).unwrap()).unwrap();
+        s.save_with_overwrite(Some(&target), false, false).unwrap();
+        let (opened, _) = Session::open(&target).unwrap();
+        let native = opened.native.read().file().path.clone().unwrap();
+        assert_ne!(native, fs::canonicalize(&target).unwrap());
+        assert!(native.starts_with(opened.scratch.path()), "{native:?}");
+        assert!(!native.exists(), "the copy is gone once opened: {native:?}");
+        assert_eq!(opened.path(), Some(target.as_path()));
+        assert_eq!(opened.result_bodies().len(), 1);
     }
 
     #[test]

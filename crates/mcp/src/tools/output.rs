@@ -70,7 +70,7 @@ pub fn tools() -> Vec<Tool> {
              export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
              in skipped_hidden. A bodies list writes only those; a hidden body named in it is refused, also with visible_only. STEP leaves out bodies without an exact shape and \
              lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
-             (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
+             (mm³; compare with doc_info volume_mm3). A clone written beside its source takes the source's colour in STEP/3MF/GLB (and name in 3MF): color_rgb is the colour written, a warning says so. A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
             |st, a: ExportArgs| {
                 let path = checked_path(&a.path, a.format.extensions())?;
@@ -78,7 +78,7 @@ pub fn tools() -> Vec<Tool> {
                 let ids = resolve_bodies(s, &a.bodies)?;
                 let r = s.export_bodies(a.format, &path, a.quality, ids.as_deref(), a.visible_only).map_err(err)?;
                 let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
-                v["warnings"] = json!(s.warnings());
+                v["warnings"] = json!(r.warnings.iter().cloned().chain(s.warnings()).collect::<Vec<_>>());
                 if let Some(bodies) = v["bodies"].as_array_mut() {
                     for b in bodies {
                         if let Some(mv) = b["mesh_volume_mm3"].as_f64() {
