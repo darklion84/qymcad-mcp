@@ -4,19 +4,25 @@ An [MCP](https://modelcontextprotocol.io) server that lets an AI agent build **n
 [QymCAD](https://github.com/QymIs-Tech/QymCAD) parts** — sketches, extrusions, cuts, fillets, holes, driven by
 named parameters — and save them as `.qcad` files you open and edit in the QymCAD app.
 
-> Status: **pre-release.** Tools for QymCAD 0.1.1: documents, parameters and named driving dimensions;
-> sketches (rotated rectangle, circle, tangent circle, line, polyline, spline, arc, ellipse, ellipse arc,
-> polygon, slot) fully dimensioned with expressions, plus curve constraints and curve editing (trim, extend,
-> break, offset, corner fillet/chamfer, point mirror); datum planes;
-> extrude / cut / revolve / sweep / loft; fillet, chamfer, hole, shell, push face, remove face; linear / circular arrays and mirror;
+> Status: **pre-release.** 74 tools for QymCAD 0.2 (release `v0.2.0-dev.20261211`): documents, parameters and named
+> driving dimensions; sketches (rotated rectangle, circle, tangent circle, line, polyline, spline, arc, ellipse,
+> ellipse arc, polygon, slot, text) fully dimensioned with expressions, plus curve constraints and curve editing
+> (trim, extend, break, offset, corner fillet/chamfer, point mirror), sketch patterns and projections; datum planes,
+> points and axes; primitives;
+> extrude / cut / revolve / sweep / loft; fillet, chamfer, hole, shell, thread, draft, thicken, push face, remove face;
+> linear / circular arrays, mirror, move, split, body booleans; sheet (surface) bodies: face copy, offset surface,
+> stitch, trim, patch, replace face;
 > topology and descriptive selections; re-picking the edges/faces of an existing fillet, chamfer, shell, push face or remove face;
-> root-level multi-body Parts, placement, grounding and native Rigid/Slider joints;
-> renaming features, sketches, bodies, Parts and joints; feature suppression and the history rollback marker; body visibility and colour;
-> measuring distances, angles, lengths and radii; atomic modelling batches, feature deletion and undo;
+> root-level multi-body Parts, placement, grounding, Part clones, copies and deletion, and native Rigid, Slider and
+> Revolute joints with limits;
+> renaming features, sketches, bodies and Parts; feature suppression, reordering and the history rollback marker;
+> body visibility and Part colour; measuring distances, angles, lengths and radii;
+> atomic modelling batches, feature deletion and undo;
 > STEP/IGES, DXF/SVG and mesh import (STL, OBJ, PLY, glTF/GLB, 3MF, AMF) with recognition into B-reps;
-> export to STEP / STL / 3MF / GLB / OBJ (body colour in 3MF/GLB/STEP) and a rendered PNG preview.
-> See [docs/TOOLS.md](docs/TOOLS.md), [capability coverage](docs/COVERAGE.md), and the [roadmap](docs/ARCHITECTURE.md#roadmap). Known limits and QymCAD
-> quirks are in [docs/FINDINGS.md](docs/FINDINGS.md).
+> export to STEP / STL / 3MF / GLB / OBJ (Part colour in 3MF/GLB/STEP) and a rendered PNG preview.
+> See [docs/TOOLS.md](docs/TOOLS.md) for every tool and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the
+> server is built. Known limits and QymCAD quirks are in [docs/FINDINGS.md](docs/FINDINGS.md).
+
 
 ## Support the project
 If you want to support development and chip in for the tokens that keep it going:
@@ -28,10 +34,13 @@ If you want to support development and chip in for the tokens that keep it going
 выше или рубли на ЮMoney `41001678952661`.
 
 ## How it works
-The server links the QymCAD geometry crates (OpenCASCADE kernel) directly and runs headless: no QymCAD window
-is driven. The agent calls tools (`doc_new`, `param_set`, `sketch_create`, `extrude`, `fillet`, `doc_save`, ...);
-each call rebuilds the model and reports errors, volume and bounding box. You open the saved file in QymCAD
-(File > Open) and change parameters there; the part rebuilds.
+The server links the QymCAD 0.2 session crates and QymCAD's own fork of the OpenCASCADE kernel directly and runs
+headless: no QymCAD window is driven. One in-process `qymcad_session::Session` holds the open document; every tool
+call is a request to the same operations the app runs, followed by a wait until the rebuild settles. The agent calls
+tools (`doc_new`, `param_set`, `sketch_create`, `extrude`, `fillet`, `doc_save`, ...); each call reports errors,
+warnings, volume and bounding box. A call either lands whole or leaves the document as it was. You open the saved
+file in QymCAD (File > Open) and change parameters there; the part rebuilds. The server keeps its own private home
+folder and turns the app's autosave off, so it never touches the settings or autosave files of an installed QymCAD.
 
 Use `batch` for predictable sequences of 1–200 modelling operations on the open document:
 
@@ -56,72 +65,107 @@ full result. Use individual calls when you need to inspect `topology`, `sketch_i
 between operations. Document tools, undo, output, inspection and nested batches are refused inside `batch`.
 
 For a root assembly, rename the initial Part with `rename {target:{part:id},name:"carcass"}`. Use `part_new`
-to create each moving multi-body Part, `part_select` to choose its modelling context, `part_place` for a free
-Part's placement and `ground` to fix the carcass. `joint_create` connects planar face anchors with native
-Rigid or Slider joints: A must be grounded; Slider B must be ungrounded and requires an explicit
-`axis:{base_plane:"XZ"}` for −Y travel. `mode:"as_built"` retains the assembled pose before solving.
-`joint_set` sets absolute travel, including zero; a formula follows its global parameter on regeneration.
-Use `release:"offset"` to clear formula and drive for persistent free dragging. `joint_delete` removes an
-attachment, and `assembly_info` reports native placements, drives, limits and mechanism health. These edits
-support batch/undo; nested assembly edits, instances/clones, other joint kinds, relations and limit editing
-are excluded. Saved-file native app-data tests pass; a visible-app assembly check is unavailable.
+to create each moving multi-body Part, `part_select` to choose its modelling context (not an undo step and not saved),
+`part_place` for a free Part's placement and `ground` to fix the carcass. `joint_create` connects planar face anchors
+with native Rigid or Slider joints, or straight edges with a Revolute hinge; with nothing grounded, A's Part is
+grounded, as in the app. Slider requires an explicit `axis:{base_plane:"XZ"}` for −Y travel. `mode:"as_built"` retains
+the assembled pose before solving. `joint_set` sets absolute travel, including zero; a number past a limit is refused,
+a formula past it is held at the limit and reported as `clamped`; a formula follows its global parameter on
+regeneration. Use `release:"offset"` to clear formula and drive for persistent free dragging. `joint_limits` sets or
+removes limits, `joint_delete` removes an attachment, `part_instance` makes the app's clone of a Part,
+`part_copy` an independent copy and `part_delete` the app's tree Delete. `assembly_info` reports native placements,
+drives, limits and mechanism health. These edits support batch and undo. Nested assemblies, other joint kinds and
+relations are not exposed.
 
 Geometry stays Part-local: `topology`/`select` report that coordinate frame, while measurement, export and
-render use world placement. `doc_info` reports ownership, `world_transform`, `bbox_local` and `bbox_world`.
-Legacy `bbox` remains local for B-reps and world-space for mesh bodies, identified by `bbox_frame`.
+render use world placement. `bbox` of `doc_info` is the body's box in its Part's frame (`bbox_local`). In a document
+with several Parts or a placed Part, `doc_info` also reports ownership, `world_transform` and `bbox_world`.
 
 ## Versions and compatibility
 
 **The server and the QymCAD app must be the same release.** Each server version is built against exactly
 one QymCAD release, and it carries that release's number:
 
-- server `0.1.1-dev.20261026` works with QymCAD `v0.1.1-dev.20261026`;
-- a fix to the server for the same QymCAD release adds a counter: `0.1.1-dev.20261026.1`, `.2`, …;
-- tags in this repository follow the same pattern: `v0.1.1-dev.20261026`, `v0.1.1-dev.20261026.1`.
+- server `0.2.0-dev.20261211` works with QymCAD `v0.2.0-dev.20261211`;
+- a fix to the server for the same QymCAD release adds a counter: `0.2.0-dev.20261211.1`, `.2`, …;
+- tags in this repository follow the same pattern: `v0.2.0-dev.20261211`, `v0.2.0-dev.20261211.1`.
 
 So the QymCAD part of the server's version is the app you need. `qymcad-mcp --version` prints both, and at
 startup the server warns when the installed QymCAD.app is a different release.
 
 | qymcad-mcp | QymCAD release | OpenCASCADE |
 |---|---|---|
-| 0.1.1-dev.20261026.11 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.12 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.13 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.14 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.15 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.16 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.17 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.18 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.19 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.20 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.21 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.22 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.10 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.9 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.8 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.7 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.6 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.5 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.4 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.3 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.2 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026.1 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
-| 0.1.1-dev.20261026 | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
+| 0.2.0-dev.20261211 | v0.2.0-dev.20261211 | 8.0.1, QymCAD's fork (built by `scripts/build-occt.sh`) |
+| 0.1.1-dev.20261026 and its fixes `.1` … `.22` | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
 | 0.1.0 (numbered before this scheme) | v0.1.0-dev.20261001 | 7.9.3 (Homebrew) |
 
-Why it matters: QymCAD changes its file format between releases without saying so (the `schema_version` stays
-the same). Files saved by the server for QymCAD 0.1.1 do not open in QymCAD 0.1.0, because they use a new sketch
-constraint (`Orientation`) and a new B-rep format (QYMB v3). Files from 0.1.0 do open in QymCAD 0.1.1. The app
-warns that rebuilt fillets, chamfers and planes may lie differently, and that old picks may be "found by place,
-not by name". Since 0.1.1-dev.20261026, parameter names are case-sensitive, and a through cut goes only to the
-side it is directed to (ADR 0021).
+Why it matters: QymCAD changes its file format between releases. Files saved by QymCAD 0.2 and by this server are
+file format 3 and do not open in QymCAD 0.1.1 (QymCAD's own release notes say so). Files from QymCAD 0.1.x open in
+0.2, with a format upgrade:
+
+- `doc_open` brings a 0.1.x file (file format 2) to format 3 and rebuilds it with the 0.2 kernel. The result
+  reports a note that says so and, when something has no place in 0.2, a warning naming what was left out. Check
+  volumes and bounding boxes against what you expect: a rebuild can differ.
+- Opening never writes to the file. `doc_open` reads the file once and QymCAD opens a private copy of those bytes.
+- The first `doc_save` over that same file writes format 3 and keeps the original: next to the document the server
+  leaves `<name>.qcad.pre-0.2.bak` (the original 0.1.x bytes; made once and never replaced) and `<name>.qcad.bak` (the
+  previous bytes, as on every save over an existing file). The `doc_save` result carries a `note` naming the first.
+  Saving to another path leaves the original untouched and makes no `.pre-0.2.bak`.
+- Known differences of upgraded files: a datum plane with two nonzero tilts, or a tilted plane on a turned parent,
+  is laid the 0.2 way and can stand elsewhere (FINDINGS F-208); the splines of a 0.1.0 file are not read, and the
+  server warns per sketch where drawn points stand on no curve (F-075); a formula dimension of zero size is left out
+  with a warning.
+
+### Changes for tool users since the 0.1.1 server
+
+The tool list is the same 74 tools. What differs, checked against [docs/TOOLS.md](docs/TOOLS.md) and the code:
+
+| Tool | Server 0.1.1 | Server 0.2 |
+|---|---|---|
+| `topology`, `select`, every face/edge argument | small integer ids | persistent names as decimal strings of 64-bit numbers; a JSON number is refused. Valid for one body: re-read after every feature, as before |
+| body arguments | an id or a name | also `{"node": n, "slot": k}` for the further outputs of one node (pieces of `split`, a far-away `primitive`); the first output keeps the node's id |
+| descriptive selections (`fillet`, `chamfer`, ...) | `fillet` stored the names of the edges it found | a description is stored as a native query that follows the model; `facing`, `kind`, `along` and edge `extreme`/`largest` are frozen to picks when made. The result reports `selection_storage`. `concave`/`convex` use the app's smooth-junction limit (about 1.5°) |
+| `sketch_create` on a face | x/y of a face sketch: −Z: +Y/+X, −X: +Z/+Y, +Y: +Z/+X | as the face is seen from outside: −Z: +X/−Y, −X: −Y/+Z, +Y: −X/+Z (the other faces as before) |
+| `sketch_add`, `param_set`, `dimension_set` | a coordinate formula could be 0 | a formula coordinate that is 0 is refused (pass the number 0), also when a parameter edit would take it to 0; one that would change sign is refused as before |
+| `extrude` | a reversed height read as a positive length | a reversed height reads as a negative number, as formulas see it; on later edits a negative height goes to the other side and a negative `down` lifts the body off the sketch plane |
+| `sketch_project` | the body had to be built before the sketch | the body may be built after it; a body of another Part is carried through the Parts' placements |
+| `plane_offset` | tilts about the original axes | Tilt Y turns about the Y axis Tilt X left, and a child plane is laid on its parent's frame with the parent's Turn: the same numbers can give another plane |
+| `primitive` | separate node, move and union | one native node that adds to the Part's body; sizes up to 10000 mm (0.1.1: 100000); one apart from the body becomes slot 1 |
+| `shell` | outward and centred walls had rounded joins | sharp joins (the app has no join choice) |
+| `draft`, `thicken` | a negative `draft` angle; `thicken` consumed the sheet | `draft` takes 0 < angle ≤ 60, `flip` gives the other lean; `thicken` keeps the sheet and welds the plate onto the Part's solid, up to 1000 mm thick |
+| `thread` | fit lowered to keep the groove open | the app moves the groove radially (`radial_relief`) |
+| `circular_array`, `mirror`, `split` | world axes; a plane face from any body | the Part's axes, an angle under a full turn is the span of the copies (`angle/(count−1)` apart), the plane face must belong to the body acted on; `split` pieces are slots of the split node, bottom to top |
+| `import`, `import_mesh` | a subset of solids could be chosen; a mesh body could be moved | every solid lands (`solids` naming a subset is refused); a STEP file with external references is refused; `move` of a mesh needs `recognise` first |
+| `appearance` | colour per body lineage | colour belongs to a Part and shows on all its bodies |
+| `rename` | also joints | joints cannot be renamed (the app names them by kind and number); a sketch and its timeline node share one name |
+| `measure` | some pairs refused; centre distances | every pair of points, lines, circles, planes and cylinders has a value; circles report the gap of the rims, cylinders the gap of the walls |
+| `history_rollback` | one marker per document, could stand on a sketch | one marker per Part; sketches and datums are outside the history and always built, so a marker after one is refused with the nearest allowed position |
+| `feature_suppress`, `feature_reorder` | refused multi-output features | accept them; `lost_body_metadata` is always empty (names, visibility and colour survive) |
+| `export`, `render` | hidden bodies were included by default | refused while any current body is hidden, unless `visible_only` is true; `export` lists shown bodies a STEP file leaves out (`left_out`) and refuses a file that would hold a clone of a several-body Part together with its source |
+| `joint_create`, `ground`, `joint_set`, `joint_limits` | A had to be grounded, B free; a number past a limit was clamped | with nothing grounded, A's Part is grounded, as in the app; a number past a limit is refused, a formula past it is held at the limit and reported as `clamped`; `null` takes a bound off with its formula; deleting a joint takes its connectors with it |
+| `part_instance`, `part_copy` | a clone needed a one-solid Part; a copy stood where its source stood | a clone repeats every body of the source; both stand beside the source, as the app places them |
+| `doc_info`, `topology` | boxes and areas from a fixed reporting mesh | `bbox` is the kernel's exact box; `area_mm2` and face areas come from the display mesh (in `topology` a cylinder side reads 0.085% low) |
+| `doc_open` | files of the same release only | also files of QymCAD 0.1.x, upgraded as described above |
+
+Unchanged: parameter names and expressions are case-sensitive; every call is atomic; `batch` takes 1–200 steps in one
+undo entry; `undo` keeps the last 16 calls and there is no redo; `feature_delete` and `param_delete` still refuse while
+something depends on what they remove.
 
 ## Build (macOS)
+QymCAD 0.2 is built on its own fork of OpenCASCADE 8.0.1; a Homebrew or system OpenCASCADE does not fit. Build the
+kernel once, then the server:
 ```sh
-brew install opencascade      # 7.8+ required
-cargo build --release         # first build compiles the OCCT bridge, ~2 min
+brew install cmake                # and a C++17 compiler (Xcode command line tools)
+scripts/build-occt.sh             # about 25 minutes, 120 MB: builds QymCAD's OCCT fork and links it as ./.occt
+cargo build --release             # Rust 1.89 or newer; fetches the QymCAD crates from git at the pinned tag
 ```
-Other OCCT locations: set `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR`.
+`scripts/build-occt.sh` pins the fork's commit (the one QymCAD's release pins) and installs it under
+`~/.local/opt/qymcad-occt/<commit>`; set `QYMCAD_OCCT_PREFIX` to install elsewhere and `QYMCAD_OCCT_WORK` to keep the
+download and build directory. `./.occt` is a symlink to that install (it is not committed): run the script again in a
+new checkout or worktree, which only relinks when the install is already there. `.cargo/config.toml` points the
+kernel bridge at `.occt/include/opencascade` and `.occt/lib`; set `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR` to use another
+build of the same fork. The QymCAD crates are pinned by tag in the root `Cargo.toml` (see
+[docs/UPGRADING.md](docs/UPGRADING.md)).
 
 ## Use with Claude Code
 ```sh
@@ -135,7 +179,7 @@ or put this in the project's `.mcp.json`:
 Any MCP client that speaks stdio works the same way. The server prints its QymCAD release and whether the
 installed QymCAD.app matches to stderr at startup.
 
-Paths: the tools read and write only `.qcad` (and export formats); set `QYMCAD_MCP_ROOT` to confine them to one
+Paths: documents are `.qcad` files; imports and exports accept only the extensions of their own formats; set `QYMCAD_MCP_ROOT` to confine all paths to one
 directory. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Call log
