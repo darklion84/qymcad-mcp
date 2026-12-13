@@ -42,6 +42,16 @@ All notable changes to this project are documented here. The format follows
   source edge is gone stays associated (`projection_state: "unknown"`, `driven: true`), 0.1.1 detached it.
 - An offset circle's distance is the app's edge distance between the centres (`edge_distance` in `sketch_info`);
   0.1.1 rewrote it to `curve_distance`.
+- **Incompatible:** a reversed `extrude` height is QymCAD's signed distance everywhere: `dimension_set`, its result
+  and `named_dimensions` show the negative number formulas read (`Depth` of a reversed height 4 is -4), and a
+  positive value grows along the sketch normal. QymCAD 0.2 has no side flag on a one-sided prism; 0.1.1 and the first
+  port showed a positive length.
+- A pattern's `dx`/`dy` keep their sign in `sketch_pattern`, `dimension_set` and its result
+  (QymCAD stores the length and the row's way); `dimension_set` on `count`/`count2` keeps the 2..=1000 rules.
+- A polar `arc` holds its radius formula as the app's radius dimension and its ends on their rays; formula end angles
+  are refused, as are formulas in a dimensioned `ellipse_arc` and its `w`/`h`/`turn` edits (QymCAD 0.2 holds no end
+  angle of an elliptical arc).
+- A call that changes nothing adds no undo step.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

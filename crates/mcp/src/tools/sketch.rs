@@ -1,11 +1,11 @@
 //! Sketch tools.
 
-use super::common::{checked_path, err, rebuild_json, ObjRef, PlaneArg};
+use super::common::{checked_path, err, rebuild_json, BodyArg, ObjRef, PlaneArg};
 use super::topology::SelArg;
 use super::{tool, Tool};
 use qymcad_engine::{
-    ArcSpec, ConstrainSpec, ConstraintKind, DistAxis, Element, EllipseArcSpec, EllipseSpec, Id, LineSpec, Num, PolygonSpec, PolylineSpec,
-    ProjSource, RectSpec, SketchRef, SlotSpec, SplineSpec, TangentCircleSpec, TextFont, TextSpec, Xy,
+    ArcSpec, BodyId, ConstrainSpec, ConstraintKind, DistAxis, Element, EllipseArcSpec, EllipseSpec, Id, LineSpec, Num, PolygonSpec,
+    PolylineSpec, ProjSource, RectSpec, SketchRef, SlotSpec, SplineSpec, TangentCircleSpec, TextFont, TextSpec, Xy,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
@@ -143,7 +143,7 @@ pub enum Entity {
     Polyline(PolylineSpec),
     /// Native interpolating spline through nodes; closed splines need at least three nodes.
     Spline(SplineSpec),
-    /// Arc around (cx, cy): `r` + `start_angle` + `end_angle` (degrees, ccw from +x), or `start` + `end` points.
+    /// Arc around (cx, cy): `r` + `start_angle` + `end_angle` (degrees, ccw from +x; numbers when dimensioned, `r` may be a formula), or `start` + `end` points.
     /// Ends that coincide with existing points (e.g. a polyline's ends) are joined to them.
     Arc(ArcSpec),
     /// Regular polygon around (cx, cy) with `sides`: circumradius `r` (+ optional `angle` of the first vertex)
@@ -167,9 +167,9 @@ pub struct AddArgs {
 pub struct ProjectArgs {
     /// Sketch id or name receiving the projection.
     pub sketch: ObjRef,
-    /// Source body id or name; defaults to the latest result body that is not a sheet (only sheets: the latest sheet).
+    /// Source body id, `{node, slot}` or name; defaults to the latest result body that is not a sheet (only sheets: the latest sheet).
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// An edge selection (ids or the existing description syntax, such as {\"edges_of\":{\"facing\":\"+z\"}}); exactly one of edges/face.
     #[serde(default)]
     pub edges: Option<SelArg>,
@@ -257,9 +257,9 @@ fn text_font(font: Option<&TextFont>) -> Result<Option<TextFont>, String> {
 
 /// The body `sketch_project` reads when none is named: the last result body that is not a sheet (the app's default body
 /// skips sheets), or the last body when the document holds nothing but sheets.
-fn default_projection_body(s: &qymcad_engine::Session) -> Option<Id> {
+fn default_projection_body(s: &qymcad_engine::Session) -> Option<BodyId> {
     let bodies = s.result_bodies();
-    bodies.iter().rfind(|b| !b.sheet).or(bodies.last()).map(|b| b.id)
+    bodies.iter().rfind(|b| !b.sheet).or(bodies.last()).map(|b| b.body_id())
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -285,7 +285,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "sketch_add",
-            "Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused). Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.",
+            "Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused); a dimensioned ellipse arc takes numbers only (QymCAD 0.2 holds no end angle) and refuses w/h/turn edits. Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.",
             |st, a: AddArgs| {
                 let s = st.doc()?;
                 let sketch = a.sketch.resolve(s)?;
@@ -389,12 +389,12 @@ pub fn tools() -> Vec<Tool> {
                 let (body, sources) = match (&a.edges, &a.face) {
                     (Some(edges), None) => {
                         let body = body.or_else(|| default_projection_body(s)).ok_or_else(|| "the part has no built body".to_string())?;
-                        let ids = s.select(Some(body), Element::Edges, &edges.resolve(s)?).map_err(err)?.1;
+                        let ids = s.select_body(Some(body), Element::Edges, &edges.resolve(s)?).map_err(err)?.1;
                         (body, ids.into_iter().map(ProjSource::Edge).collect::<Vec<_>>())
                     }
                     (None, Some(face)) => {
                         let body = body.or_else(|| default_projection_body(s)).ok_or_else(|| "the part has no built body".to_string())?;
-                        let ids = s.select(Some(body), Element::Faces, &face.resolve(s)?).map_err(err)?.1;
+                        let ids = s.select_body(Some(body), Element::Faces, &face.resolve(s)?).map_err(err)?.1;
                         if ids.len() != 1 {
                             return Err(format!("face selection must resolve to exactly one face; matched {ids:?}"));
                         }

@@ -76,7 +76,8 @@ impl Session {
         let old_copies = existing.and_then(|p| before.patterns.get(p)).map(|p| p.copies.clone()).unwrap_or_default();
         let op = SketchPattern { sketch: id, pattern: existing, source: source.clone(), points, layout };
         let args = serde_json::json!({"sketch": sketch, "pattern": pattern});
-        let made = self.edit_group("sketch_pattern", args, |s| {
+        // Every field of the reply is read inside the group: a read that fails takes the pattern back.
+        self.edit_group("sketch_pattern", args, |s| {
             s.edit(&OpRequest::Sketch(SketchOp::Pattern(op)), "sketch_pattern", serde_json::Value::Null)?;
             let after = s.sketch_record(id);
             let made = match existing {
@@ -88,23 +89,21 @@ impl Session {
                     .ok_or_else(|| Error::Internal("QymCAD did not create a sketch pattern".into()))?,
             };
             s.refresh_volumes();
-            Ok(made)
-        })?;
-        let after = self.sketch_record(id);
-        let new_copies = after.patterns.get(made).map(|p| p.copies.clone()).unwrap_or_default();
-        let (evaluated, formulas, names) = self.pattern_values(id, made);
-        let detail = self.sketch_detail(sketch)?;
-        Ok(SketchPatternResult {
-            pattern: made.raw(),
-            sketch,
-            source: source.iter().map(|e| e.raw()).collect(),
-            created_instances: new_copies.iter().filter(|e| !old_copies.contains(e)).map(|e| e.raw()).collect(),
-            removed_instances: old_copies.iter().filter(|e| !new_copies.contains(e)).map(|e| e.raw()).collect(),
-            evaluated,
-            formulas,
-            names,
-            contours: detail.summary.contours,
-            rebuild: Some(self.current_rebuild()),
+            let new_copies = after.patterns.get(made).map(|p| p.copies.clone()).unwrap_or_default();
+            let (evaluated, formulas, names) = s.pattern_values(id, made);
+            let detail = s.sketch_detail(sketch)?;
+            Ok(SketchPatternResult {
+                pattern: made.raw(),
+                sketch,
+                source: source.iter().map(|e| e.raw()).collect(),
+                created_instances: new_copies.iter().filter(|e| !old_copies.contains(e)).map(|e| e.raw()).collect(),
+                removed_instances: old_copies.iter().filter(|e| !new_copies.contains(e)).map(|e| e.raw()).collect(),
+                evaluated,
+                formulas,
+                names,
+                contours: detail.summary.contours,
+                rebuild: Some(s.current_rebuild()),
+            })
         })
     }
 
@@ -119,9 +118,7 @@ impl Session {
         };
         let count = |key: &str, n: &Num| -> Result<f64> {
             let value = number(key, n)?;
-            if !(2.0..=1000.0).contains(&value) || (value - value.round()).abs() > 1e-9 {
-                return Err(Error::Invalid(format!("{key} must be an integral count from 2 to 1000, got {value}")));
-            }
+            check_count(key, value)?;
             Ok(value)
         };
         let layout = match kind {
@@ -164,11 +161,12 @@ impl Session {
         let mut out = PatternValues::default();
         let Some(rec) = doc.sketch(sketch).and_then(|rec| rec.patterns.get(pattern)) else { return out };
         for (key, value_key) in pattern_keys(sketch, rec) {
+            let against = runs_against(&doc, &value_key);
             if let Ok(number) = read.head().evaluation.number(&value_key) {
-                out.0.insert(key.clone(), number);
+                out.0.insert(key.clone(), if against { -number } else { number });
             }
             if let Some(value) = qymcad_doc::stored_value(&doc, &value_key) {
-                out.1.insert(key.clone(), input_text(value.input()));
+                out.1.insert(key.clone(), signed_text(value.input(), against));
             }
             if let Some(name) = doc.names().name_of(&value_key) {
                 out.2.insert(key, name.as_str().into());
@@ -227,6 +225,109 @@ pub(crate) fn pattern_keys(sketch: SketchId, rec: &PatternRec) -> Vec<(String, V
     out
 }
 
+/// The text of a stored input, negated when `negated`: `-(f)` for a formula (or `f` back from `-(f)`), the negative
+/// number for a literal.
+pub(crate) fn signed_text(input: &ValueInput, negated: bool) -> String {
+    match input {
+        ValueInput::Literal(number) if negated => (-number).to_string(),
+        ValueInput::Formula(formula) if negated => {
+            let text = formula.text();
+            text.strip_prefix("-(").and_then(|t| t.strip_suffix(')')).map_or_else(|| format!("-({text})"), str::to_string)
+        }
+        input => input_text(input),
+    }
+}
+
+/// The row of a linear pattern a spacing key belongs to, when the server shows it as a signed `dx`/`dy` (`dx2`/`dy2`):
+/// a row along a sketch axis at the literal angle 0.
+fn axis_row<'a>(doc: &qymcad_doc::DocView<'a>, key: &ValueKey) -> Option<(&'a PatternRec, bool)> {
+    let ValueKey::SketchItem(SketchItemValue { sketch, item: SketchItem::Pattern(PatternNumber { pattern, field }) }) = key else {
+        return None;
+    };
+    let second = match field {
+        PatternField::Spacing => false,
+        PatternField::SecondSpacing => true,
+        _ => return None,
+    };
+    let rec = doc.sketch(*sketch)?.patterns.get(*pattern)?;
+    let PatternKind::Linear(linear) = &rec.kind else { return None };
+    let row = if second { linear.second.as_ref()? } else { &linear.first };
+    let along = matches!(row.direction.angle.input(), ValueInput::Literal(a) if *a == 0.0);
+    (along && matches!(row.direction.from, RowFrom::AxisX | RowFrom::AxisY)).then_some((rec, second))
+}
+
+/// Whether the server reads `key` negated: the `dx`/`dy` spacing of a row that runs against its axis (QymCAD keeps the
+/// length positive and the side in the row's way, as its migration of old negative steps does).
+pub(crate) fn runs_against(doc: &qymcad_doc::DocView<'_>, key: &ValueKey) -> bool {
+    axis_row(doc, key).is_some_and(|(rec, second)| {
+        let PatternKind::Linear(linear) = &rec.kind else { return false };
+        let row = if second { linear.second.as_ref() } else { Some(&linear.first) };
+        row.is_some_and(|row| row.direction.way == RowWay::Against)
+    })
+}
+
+impl Session {
+    /// A signed `dx`/`dy` written the way `sketch_pattern` writes it: a negative number runs against the axis as its
+    /// length, anything else along it. The value door when the row keeps its way; the app's pattern edit (the way the
+    /// Edit pattern dialog turns a row round) when it changes. `None` for any other key.
+    pub(crate) fn signed_step_request(&self, key: &ValueKey, value: &Num) -> Result<Option<OpRequest>> {
+        let doc = self.native.read().doc();
+        let Some((rec, second)) = axis_row(&doc, key) else { return Ok(None) };
+        let (spacing, way) = match value.input()? {
+            ValueInput::Literal(v) if v < 0.0 => (ValueInput::Literal(-v), RowWay::Against),
+            input => (input, RowWay::Along),
+        };
+        if runs_against(&doc, key) == (way == RowWay::Against) {
+            return Ok(Some(OpRequest::Value(qymcad_ops::ValueOp::SetValue(qymcad_ops::SetValue { key: key.clone(), input: spacing }))));
+        }
+        let PatternKind::Linear(linear) = &rec.kind else { return Ok(None) };
+        let row_by = |row: &qymcad_doc::PatternRow| PatternRowBy {
+            count: row.count.input().clone(),
+            spacing: row.spacing.input().clone(),
+            direction: RowDirectionBy { from: row.direction.from, angle: row.direction.angle.input().clone(), way: row.direction.way },
+        };
+        let mut first = row_by(&linear.first);
+        let mut other = linear.second.as_ref().map(row_by);
+        let row = if second { other.as_mut().expect("second row") } else { &mut first };
+        row.spacing = spacing;
+        row.direction.way = way;
+        let ValueKey::SketchItem(SketchItemValue { sketch, .. }) = key else { return Ok(None) };
+        Ok(Some(OpRequest::Sketch(SketchOp::Pattern(SketchPattern {
+            sketch: *sketch,
+            pattern: Some(rec.id),
+            source: rec.source.clone(),
+            points: rec.points.clone(),
+            layout: PatternLayout::Linear(Box::new(LinearLayout { first, second: other })),
+        }))))
+    }
+
+    /// The `count`/`count2` rules of `sketch_pattern` for a count set alone: integral 2..=1000, at most 1000 copies with
+    /// the other row's count.
+    pub(crate) fn check_pattern_count(&self, key: &ValueKey, label: &str, value: f64) -> Result<()> {
+        let ValueKey::SketchItem(SketchItemValue { sketch, item: SketchItem::Pattern(PatternNumber { pattern, field }) }) = key else {
+            return Ok(());
+        };
+        let other = match field {
+            PatternField::Count => PatternField::SecondCount,
+            PatternField::SecondCount => PatternField::Count,
+            _ => return Ok(()),
+        };
+        check_count(label, value)?;
+        let read = self.native.read();
+        let doc = read.doc();
+        let has_second = doc
+            .sketch(*sketch)
+            .and_then(|rec| rec.patterns.get(*pattern))
+            .is_some_and(|rec| matches!(&rec.kind, PatternKind::Linear(linear) if linear.second.is_some()));
+        let other = ValueKey::SketchItem(SketchItemValue {
+            sketch: *sketch,
+            item: SketchItem::Pattern(PatternNumber { pattern: *pattern, field: other }),
+        });
+        let times = if has_second { read.head().evaluation.number(&other).unwrap_or(1.0) } else { 1.0 };
+        check_total(value * times)
+    }
+}
+
 /// One native row from the old `dx`/`dy` step. Native rows store a spacing and an angle: a step along one axis keeps its
 /// formula as the spacing (a negative literal runs against the axis); a diagonal step must be two literal numbers.
 fn row(count: &Num, dx: &Num, dy: &Num) -> Result<PatternRowBy> {
@@ -255,7 +356,15 @@ fn row(count: &Num, dx: &Num, dy: &Num) -> Result<PatternRowBy> {
     }
 }
 
-fn check_total(total: f64) -> Result<()> {
+/// A count of copies, as `sketch_pattern` takes it: integral, 2 to 1000.
+pub(crate) fn check_count(key: &str, value: f64) -> Result<()> {
+    if !(2.0..=1000.0).contains(&value) || (value - value.round()).abs() > 1e-9 {
+        return Err(Error::Invalid(format!("{key} must be an integral count from 2 to 1000, got {value}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_total(total: f64) -> Result<()> {
     if total > 1000.0 {
         return Err(Error::Invalid(format!("{total} copies; a sketch pattern makes at most 1000")));
     }

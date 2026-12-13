@@ -7,8 +7,8 @@ use super::{ProjSource, ProjectionResult, SketchProjection};
 use crate::error::Result;
 use crate::session::Rebuild;
 use crate::topology::{one_pick, TopoId};
-use crate::{Error, Id, Session};
-use qymcad_doc::{EntityUse, ProjectionFollow, ProjectionRec, ProjectionSource, SketchPlane, TopoRef};
+use crate::{BodyId, Error, Id, Session};
+use qymcad_doc::{BodyRef, EntityUse, ProjectionFollow, ProjectionRec, ProjectionSource, SketchPlane, TopoRef};
 use qymcad_ops::{EdgeRef, FaceRef, ProjSource as NativeSource, ProjectInto, SketchOp};
 use std::collections::BTreeSet;
 
@@ -28,6 +28,23 @@ fn source_of(record: &ProjectionRec) -> Option<ProjSource> {
     }
 }
 
+/// The body a stored projection reads.
+fn body_of(record: &ProjectionRec) -> BodyRef {
+    match record.source {
+        ProjectionSource::Edge { body, .. } | ProjectionSource::Face { body, .. } => body,
+    }
+}
+
+/// Whether `record` is the projection `sketch_project` lays for `source` of `body`: the same body (node and slot), the
+/// same source, following the body and laid as geometry. A fixed or construction projection of the same edge is
+/// another thing, and is never reported as this one.
+fn is_ours(record: &ProjectionRec, body: BodyRef, source: &ProjSource) -> bool {
+    body_of(record) == body
+        && source_of(record).as_ref() == Some(source)
+        && record.follow == ProjectionFollow::Associative
+        && record.usage == EntityUse::Geometry
+}
+
 /// The old wire spelling of a source in messages (`Edge(123)`, `Face(456)`).
 fn label(source: &ProjSource) -> String {
     match source {
@@ -40,14 +57,15 @@ impl Session {
     pub(super) fn project_into_sketch(
         &mut self,
         sketch: Id,
-        body: Id,
+        body: BodyId,
         sources: &[ProjSource],
     ) -> Result<(ProjectionResult, Option<Rebuild>)> {
         if sources.is_empty() {
             return Err(Error::Invalid("projection selection resolved to nothing".into()));
         }
         let id = self.sketch_id(sketch)?;
-        let key = self.body_key(body.into()).map_err(|_| Error::NotFound(format!("body {body}")))?;
+        let key = self.body_key(body).map_err(|_| Error::NotFound(format!("body {body}")))?;
+        let body_ref = BodyRef::from(key);
         let mut unique: Vec<ProjSource> = Vec::new();
         for source in sources {
             if !unique.contains(source) {
@@ -87,10 +105,9 @@ impl Session {
         // A source the sketch already projects is not projected again: its record is reported (idempotent, as 0.1.1
         // was; the 0.2 operation itself would lay a second record over the same edges).
         let held = |s: &Self, source: &ProjSource| {
-            s.sketch_record(id).projections.iter().find(|record| source_of(record).as_ref() == Some(source)).map(|record| record.id)
+            s.sketch_record(id).projections.iter().find(|record| is_ours(record, body_ref, source)).map(|record| record.id)
         };
         let fresh: Vec<ProjSource> = unique.iter().filter(|source| held(self, source).is_none()).copied().collect();
-        let body_ref = qymcad_doc::BodyRef::from(key);
         self.edit_group("sketch_project", serde_json::json!({"sketch": sketch, "body": body}), |s| {
             let edges: Vec<EdgeRef> = fresh
                 .iter()
@@ -113,12 +130,12 @@ impl Session {
                 let op = ProjectInto { sketch: id, source, follow: ProjectionFollow::Associative, usage: EntityUse::Geometry };
                 s.sketch_op(SketchOp::Project(op), "sketch_project")?;
             }
-            s.projection_result(id, &unique)
+            s.projection_result(id, body_ref, &unique)
         })
     }
 
     /// The records of `sources` in `sketch` after the edit, each holding curves, with their curves and points.
-    fn projection_result(&mut self, id: SketchId, sources: &[ProjSource]) -> Result<(ProjectionResult, Option<Rebuild>)> {
+    fn projection_result(&mut self, id: SketchId, body: BodyRef, sources: &[ProjSource]) -> Result<(ProjectionResult, Option<Rebuild>)> {
         let rec = self.sketch_record(id);
         let mut projections = Vec::new();
         let mut entities = BTreeSet::new();
@@ -127,7 +144,7 @@ impl Session {
             let record = rec
                 .projections
                 .iter()
-                .find(|record| source_of(record).as_ref() == Some(source) && !record.curves.is_empty())
+                .find(|record| is_ours(record, body, source) && !record.curves.is_empty())
                 .ok_or_else(|| Error::Invalid(format!("projection source {} yielded no geometry", label(source))))?;
             projections.push(record.id.raw());
             entities.extend(record.curves.iter().map(|curve| curve.entity.raw()));
@@ -146,12 +163,9 @@ impl Session {
             .iter()
             .filter(|record| ids.contains(&record.id.raw()))
             .filter_map(|record| {
-                let body = match &record.source {
-                    ProjectionSource::Edge { body, .. } | ProjectionSource::Face { body, .. } => body.node.raw(),
-                };
                 Some(SketchProjection {
                     id: record.id.raw(),
-                    body,
+                    body: qymcad_rebuild::BodyKey::from(body_of(record)).into(),
                     src: source_of(record)?,
                     points: record.points.iter().map(|point| point.raw()).collect(),
                     entities: record.curves.iter().map(|curve| curve.entity.raw()).collect(),

@@ -1,11 +1,14 @@
 //! Translate sketch arguments into the application's drawing and dimension requests.
 
+use super::native::{PointId, SketchId};
 use super::{Added, AddedPoint, ArcSpec, LineSpec, PolylineSpec, RectAnchor, RectSpec, Xy};
 use crate::error::Result;
 use crate::{Error, Id, Num, Session};
-use qymcad_doc::{AnyId, ConstraintKind, DimMode, RoundSize, SplineEnds, Turning};
-use qymcad_math::{Point2, Vec2};
-use qymcad_ops::{ArcBy, CircleBy, FigureSize, HeldSize, LineBy, PolylineBy, RectBy, SetFigure, Shape, SketchOp, Spot};
+use qymcad_doc::{AnyId, ConstraintKind, DimMode, LinePoints, RoundSize, SplineEnds, Turning};
+use qymcad_math::{Angle, Point2, Vec2};
+use qymcad_ops::{
+    AddConstraint, ArcBy, CircleBy, FigureSize, HeldSize, HeldTie, LineBy, PolylineBy, RectBy, SetFigure, Shape, SketchOp, Spot,
+};
 
 impl Session {
     pub(super) fn draw_rectangle(&mut self, sketch: Id, spec: &RectSpec) -> Result<Vec<Id>> {
@@ -163,26 +166,31 @@ impl Session {
     pub(super) fn draw_arc(&mut self, sketch: Id, arc: &ArcSpec) -> Result<Added> {
         let id = self.sketch_id(sketch)?;
         let centre = self.xy(&arc.cx, &arc.cy)?;
-        let (start, end) = match (&arc.r, &arc.start_angle, &arc.end_angle, &arc.start, &arc.end) {
-            (None, None, None, Some(start), Some(end)) => (start.clone(), end.clone()),
-            (Some(radius), Some(start), Some(end), None, None) => {
-                let coordinate = |origin: &Num, angle: &Num, trig: &str, value: f64| {
-                    if [origin, radius, angle].iter().all(|arg| matches!(arg, Num::Value(_))) {
-                        Num::Value(value)
-                    } else {
-                        let text = |num: &Num| match num {
-                            Num::Value(v) => v.to_string(),
-                            Num::Expr(s) => s.clone(),
-                        };
-                        Num::Expr(format!("({})+({})*{trig}({})", text(origin), text(radius), text(angle)))
-                    }
+        // The polar form: the radius and the two end angles in degrees. Its ends are drawn at their evaluated places
+        // and, dimensioned, held by the app's own ties: a radius dimension with the formula given and a turn of the
+        // centre-to-end ray, so a new radius moves the ends along their rays.
+        let (start, end, polar) = match (&arc.r, &arc.start_angle, &arc.end_angle, &arc.start, &arc.end) {
+            (None, None, None, Some(start), Some(end)) => (start.clone(), end.clone(), None),
+            (Some(radius), Some(from), Some(to), None, None) => {
+                let r = self.eval_num(radius)?;
+                if r <= 0.0 {
+                    return Err(Error::Invalid(format!("arc radius must be positive, got {r}")));
+                }
+                let (from_deg, to_deg) = (self.eval_num(from)?, self.eval_num(to)?);
+                if (to_deg - from_deg).rem_euclid(360.0).min((from_deg - to_deg).rem_euclid(360.0)) < 1e-6 {
+                    return Err(Error::Invalid("start and end angles coincide; use a circle for a full circle".into()));
+                }
+                let formula = |num: &Num| num.expr().is_some_and(|text| text.parse::<f64>().is_err());
+                if arc.dimensioned && (formula(from) || formula(to)) {
+                    return Err(Error::Invalid(
+                        "arc angle formulas are not available in QymCAD 0.2: an arc end is held by the turn of its ray from the centre, which takes a number; give start_angle and end_angle as numbers (r and the centre may be formulas), or dimensioned: false".into(),
+                    ));
+                }
+                let at = |degrees: f64| {
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    Xy(Num::Value(centre.x + r * cos), Num::Value(centre.y + r * sin))
                 };
-                let xy = |angle: &Num| -> Result<Xy> {
-                    let r = self.eval_num(radius)?;
-                    let (sin, cos) = self.eval_num(angle)?.to_radians().sin_cos();
-                    Ok(Xy(coordinate(&arc.cx, angle, "cos", centre.x + r * cos), coordinate(&arc.cy, angle, "sin", centre.y + r * sin)))
-                };
-                (xy(start)?, xy(end)?)
+                (at(from_deg), at(to_deg), Some((radius, [from_deg, to_deg])))
             }
             _ => return Err(Error::Invalid("give either r + start_angle + end_angle, or start + end".into())),
         };
@@ -211,12 +219,73 @@ impl Session {
         self.edit_group("sketch_add", serde_json::json!({"sketch":sketch}), |s| {
             let made = s.draw(id, shape, arc.construction)?;
             let added = s.added(id, &made);
-            if arc.dimensioned {
+            if !arc.dimensioned {
+                return Ok(added);
+            }
+            let Some((radius, angles)) = polar else {
                 for (&point, (x, y)) in added.points.iter().zip([(&arc.cx, &arc.cy), (&start.0, &start.1), (&end.0, &end.1)]) {
                     s.locate_new(id, &made, point, x, y)?;
                 }
-            }
+                return Ok(added);
+            };
+            s.locate_new(id, &made, added.points[0], &arc.cx, &arc.cy)?;
+            s.hold_arc_ends(id, &made, radius, angles)?;
             Ok(added)
         })
     }
+
+    /// The radius dimension of a new polar arc, with the formula given, and each new end held on its ray from the
+    /// centre: horizontal or vertical along the centre's axes, else the app's turn of the centre-to-end side
+    /// (`Orientation`, the tie that holds a rectangle's or an ellipse's turn; it takes no formula).
+    fn hold_arc_ends(&mut self, sketch: SketchId, made: &[AnyId], radius: &Num, angles: [f64; 2]) -> Result<()> {
+        let entity = made
+            .iter()
+            .find_map(|made| if let AnyId::Entity(id) = made { Some(*id) } else { None })
+            .ok_or_else(|| Error::Internal("QymCAD did not create an arc".into()))?;
+        let (centre, ends) = {
+            let read = self.native.read();
+            let doc = read.doc();
+            let rec = doc.sketch(sketch).expect("resolved sketch");
+            let points = rec.entities.get(entity).map(|row| row.kind.points()).unwrap_or_default();
+            let [centre, first, second] = points.as_slice() else {
+                return Err(Error::Internal("QymCAD did not create an arc with a centre and two ends".into()));
+            };
+            let at = |point: PointId| rec.point_at(point).expect("arc point");
+            let ends: Vec<_> = [*first, *second].into_iter().map(|end| (end, at(end) - at(*centre))).collect();
+            (*centre, ends)
+        };
+        self.dimension(
+            sketch,
+            ConstraintKind::Diameter { centre, size: RoundSize::Radius },
+            radius.input()?,
+            DimMode::Driving,
+            HeldSize::Reference,
+        )?;
+        let new = |point: PointId| made.iter().any(|made| matches!(made, AnyId::SketchPoint(id) if *id == point));
+        for (end, ray) in ends.into_iter().filter(|(end, _)| new(*end)) {
+            // The angle asked for whose ray this end lies on (the native arc may keep its ends in either order).
+            let off = |degrees: f64| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                (Vec2 { x: cos, y: sin } * ray.length() - ray).length()
+            };
+            let degrees = if off(angles[0]) <= off(angles[1]) { angles[0] } else { angles[1] };
+            let quarter = degrees.rem_euclid(90.0);
+            let kind = if quarter.min(90.0 - quarter) < 1e-9 {
+                if (degrees / 90.0).round().rem_euclid(2.0) == 0.0 {
+                    ConstraintKind::Horizontal { first: centre, second: end }
+                } else {
+                    ConstraintKind::Vertical { first: centre, second: end }
+                }
+            } else {
+                ConstraintKind::Orientation { side: LinePoints { start: centre, end }, turn: Angle::degrees(degrees) }
+            };
+            s_constrain(self, sketch, kind)?;
+        }
+        Ok(())
+    }
+}
+
+fn s_constrain(s: &mut Session, sketch: SketchId, kind: ConstraintKind) -> Result<()> {
+    s.sketch_op(SketchOp::Constrain(AddConstraint { sketch, kind, if_held: HeldTie::LeftOut }), "sketch_add")?;
+    Ok(())
 }

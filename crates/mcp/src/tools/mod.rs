@@ -88,6 +88,9 @@ where
             // serialization so undo labels follow the returned feature rather than auxiliary nodes.
             let returned = if name == "sketch_project" {
                 None // Projection returns its source body and target sketch; neither node was created.
+            } else if name == "sketch_pattern" {
+                // Pattern ids are sketch items, outside `next_id`: the handler says whether it created one.
+                st.created_node
             } else if name == "primitive" {
                 v["feature"].as_u64() // `body` is the union node there, not the node the call created.
             } else {
@@ -99,7 +102,8 @@ where
                     _ => None,
                 })
             };
-            st.created_node = returned.filter(|id| last_old.is_some_and(|last| *id > last));
+            st.created_node =
+                if name == "sketch_pattern" { returned } else { returned.filter(|id| last_old.is_some_and(|last| *id > last)) };
             vec![json!({ "type": "text", "text": v.to_string() })]
         })
     })

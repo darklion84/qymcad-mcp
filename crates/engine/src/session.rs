@@ -219,3 +219,39 @@ impl Session {
         None
     }
 }
+
+/// Test-only faults for paths a real session reaches only under load or with a solver that returns no count: the wait
+/// for a started file read gives up, and the sketch read fails.
+pub(crate) mod faults {
+    #[cfg(test)]
+    thread_local! {
+        static READ_WAIT_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static DETAIL_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether a test made the wait for a started file read give up at once.
+    pub(crate) fn read_wait_fails() -> bool {
+        #[cfg(test)]
+        return READ_WAIT_FAILS.get();
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Whether a test made the sketch read fail.
+    pub(crate) fn detail_fails() -> bool {
+        #[cfg(test)]
+        return DETAIL_FAILS.get();
+        #[cfg(not(test))]
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_read_wait_fails(fails: bool) {
+        READ_WAIT_FAILS.set(fails);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_detail_fails(fails: bool) {
+        DETAIL_FAILS.set(fails);
+    }
+}

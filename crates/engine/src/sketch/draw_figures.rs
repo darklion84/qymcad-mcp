@@ -177,6 +177,14 @@ impl Session {
         let minor = Vec2 { x: -ry * sin, y: ry * cos };
         let ellipse = EllipseBy { centre: self.spot(id, centre), major: centre + major, through: centre + minor };
         let shape = if let Some(arc) = arc {
+            let formula = |num: &Num| num.expr().is_some_and(|text| text.parse::<f64>().is_err());
+            if spec.dimensioned && [&spec.cx, &spec.cy, &spec.rx, &spec.ry, &spec.turn].into_iter().any(formula) {
+                // QymCAD 0.2 holds no end angle of an elliptical arc (its ends are free points on the curve): a formula
+                // that later moves the centre or changes the axes or the turn would slide the ends along the curve.
+                return Err(Error::Invalid(
+                    "a dimensioned elliptical arc takes numbers only in QymCAD 0.2: it holds no end angle, so a formula change of its centre, axes or turn would move its ends along the curve; give numbers, or dimensioned: false".into(),
+                ));
+            }
             let end = |angle: &Num| -> Result<Point2> {
                 let degrees = self.eval_num(angle)?;
                 if degrees <= 0.0 || degrees >= 180.0 {

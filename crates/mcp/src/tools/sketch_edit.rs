@@ -38,16 +38,16 @@ enum EditArgs {
         #[serde(default)]
         both: bool,
     },
-    /// Split a curve at `at`, or at all its intersections with `intersections: true`.
+    /// Split a curve at `at` (`intersections: true` is refused in QymCAD 0.2).
     Break {
         /// Sketch id or name.
         sketch: ObjRef,
         /// Exactly one curve.
         curve: EntityRef,
-        /// The split point; give it or `intersections: true`, not both.
+        /// The split point (required).
         #[serde(default)]
         at: Option<[Num; 2]>,
-        /// Split at every intersection with other curves (construction curves included).
+        /// Refused in QymCAD 0.2 (no break at every intersection): break at each crossing with `at`.
         #[serde(default)]
         intersections: bool,
     },
@@ -157,7 +157,7 @@ impl EditArgs {
 pub(super) fn tools() -> Vec<Tool> {
     vec![tool(
         "sketch_edit",
-        "Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends of trimmed, extended or split curves are tied to the curves they lie on, and the split points of a line stay on that line. Corner example: {\"op\":\"corner\",\"sketch\":\"s\",\"curves\":[12,13],\"point\":9,\"size\":{\"mode\":\"radius\",\"value\":\"r\"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.",
+        "Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends trim and extend make at a crossing are tied to the curve that cut them, and the pieces a trim leaves of a line stay on one straight; a break's split point is not tied (the halves keep only level/upright ties and can bend). Corner example: {\"op\":\"corner\",\"sketch\":\"s\",\"curves\":[12,13],\"point\":9,\"size\":{\"mode\":\"radius\",\"value\":\"r\"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.",
         |st, a: EditArgs| {
             let s = st.doc()?;
             let sketch = a.sketch().resolve(s)?;

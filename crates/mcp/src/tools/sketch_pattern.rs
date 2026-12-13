@@ -69,10 +69,12 @@ pub(super) fn tools() -> Vec<Tool> {
                 angle: a.angle.ok_or_else(|| "circular pattern requires angle".to_string())?,
             },
         };
+        let creates = a.pattern.is_none();
         let r = match a.pattern {
             Some(pattern) => s.sketch_pattern_update(sketch, pattern.resolve(s)?, a.entities.as_deref(), &kind).map_err(err)?,
             None => s.sketch_pattern_create(sketch, a.entities.as_deref().ok_or("create requires entities")?, &kind).map_err(err)?,
         };
+        st.created_node = creates.then_some(r.pattern);
         Ok(json!({"pattern":r.pattern,"source":r.source,"created_instances":r.created_instances,"removed_instances":r.removed_instances,"evaluated":r.evaluated,"formulas":r.formulas,"names":r.names,"contours":r.contours,"rebuild":r.rebuild.as_ref().map(rebuild_json)}))
     })]
 }
