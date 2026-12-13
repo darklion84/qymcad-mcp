@@ -326,6 +326,8 @@ fn f075_a_0_1_0_spline_document_opens() {
             let warning = &report.warnings[0].message;
             assert!(warning.starts_with("4 points of this sketch stand on no curve"), "{warning}");
             assert!(warning.contains("QymCAD 0.2 does not read the splines of a QymCAD 0.1.0 file"), "{warning}");
+            // Round D3 (D3-14): the warning is a heuristic and says so; no unconditional advice to redraw.
+            assert!(warning.contains("a guess, not a finding") && !warning.contains("draw them again"), "{warning}");
         }
         Err(error) => panic!("F-075 0.2 refuses the 0.1.0 file: {error}"),
     }
@@ -570,7 +572,7 @@ fn letters(h: f64) -> (Session, Id, Id, Id) {
 /// qymcad-ops/src/sketch/glyphs.rs), so the edit equals a fresh build; the refusal is gone.
 #[test]
 fn f097_a_text_height_edit() {
-    let (mut s, _, t, body) = letters(10.0);
+    let (mut s, sk, t, body) = letters(10.0);
     let fresh = |h: f64| {
         let (s, _, _, body) = letters(h);
         volume(&s, body)
@@ -583,8 +585,21 @@ fn f097_a_text_height_edit() {
     close(volume(&s, body), fresh(20.0), 1e-6, "h 20 against a fresh build");
     close(volume(&s, body), 4.0 * fresh(10.0), 1e-6, "h 20 is four times the area");
     // A small step (10 -> 11 in 0.1.1 exchanged outer ids with the right total) also matches a fresh build.
+    let contours = |s: &Session| {
+        let summary = s.sketch_detail(sk).unwrap().summary;
+        summary.contours.iter().map(|c| (c.id, (c.parent, c.area))).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let at_20 = contours(&s);
     s.dimension_set(&target, Some(&n(11.0)), None).unwrap();
     close(volume(&s, body), fresh(11.0), 1e-6, "h 11 against a fresh build");
+    // Round D3 (D3-15): the total cannot see an exchange of ids; every contour id keeps its parent and its own
+    // boundary, its area scaled by (11 / 20)^2.
+    let at_11 = contours(&s);
+    assert_eq!(at_11.keys().collect::<Vec<_>>(), at_20.keys().collect::<Vec<_>>());
+    for (id, (parent, area)) in &at_20 {
+        assert_eq!(at_11[id].0, *parent, "contour {id}");
+        close(at_11[id].1, area * 0.3025, area * 1e-6, &format!("contour {id}"));
+    }
 }
 
 /// 0.1.1: SetDriver on a named text height changed the metadata and left the solid stale (the owner sketch was not

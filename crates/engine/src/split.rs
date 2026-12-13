@@ -91,7 +91,11 @@ impl Session {
         loop {
             let answer = self.native.read().trials().try_feature(part, NodePlace::AtBar, spec);
             if Instant::now() >= deadline {
-                return Err(Error::Invalid("split preview timed out; the split was not applied".into()));
+                // The deadline bounds the waiting between probes; a probe runs the kernel inline and a kernel step that
+                // hangs is not interrupted by it (round D3, D3-14).
+                return Err(Error::Invalid(
+                    "split preview timed out: no answer after 60 s of waiting between probes (a kernel step that does not return is not interrupted); the split was not applied".into(),
+                ));
             }
             match answer {
                 TrialAnswer::Fits => return Ok(()),
@@ -160,18 +164,58 @@ impl Session {
 }
 
 type NodeId = qymcad_doc::Id<qymcad_doc::Node>;
-pub(crate) type SplitBounds = std::collections::BTreeMap<NodeId, Vec<(BodyKey, qymcad_math::Span3)>>;
+pub(crate) type SplitBounds = std::collections::BTreeMap<NodeId, SplitPieces>;
+
+/// The built pieces of a split, with the cutting plane when the server can read it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitPieces {
+    /// Each output slot and the local display-mesh bounds of its piece.
+    pieces: Vec<(BodyKey, qymcad_math::Span3)>,
+    /// The plane in the Part's frame: a base plane or a datum plane, moved by the evaluated offset. `None` for the plane
+    /// of a face, whose place the app resolves inside its rebuild.
+    cut: Option<qymcad_math::Plane>,
+}
+
+impl SplitPieces {
+    /// The side of the plane each piece stands on (every piece of a plane split stands wholly on one side).
+    fn sides(&self) -> Option<Vec<bool>> {
+        let cut = self.cut?;
+        Some(
+            self.pieces
+                .iter()
+                .map(|(_, span)| {
+                    let middle = qymcad_math::Point3 {
+                        x: (span.min.x + span.max.x) / 2.0,
+                        y: (span.min.y + span.max.y) / 2.0,
+                        z: (span.min.z + span.max.z) / 2.0,
+                    };
+                    cut.depth(middle) > 0.0
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The splits seen built at the last checked call boundary, and the splits an edit was made past while they were not
+/// built, so that a split coming back is checked against the pieces it last had (round D3, D3-7).
+#[derive(Default)]
+pub(crate) struct SplitMemo {
+    seen: SplitBounds,
+    unseen_edits: std::collections::BTreeSet<NodeId>,
+}
 
 impl Session {
     /// Local display-mesh bounds of each built output, including consumed slots.
     pub(crate) fn split_bounds(&self) -> SplitBounds {
         let read = self.native.read();
         let derived = read.derived();
+        let evaluation = &read.head().evaluation;
         read.doc()
             .timeline()
             .in_order()
             .filter_map(|node| {
-                if !matches!(node.kind, FeatureKind::SplitBody(_)) || node.state == qymcad_doc::NodeState::Suppressed {
+                let FeatureKind::SplitBody(spec) = &node.kind else { return None };
+                if node.state == qymcad_doc::NodeState::Suppressed {
                     return None;
                 }
                 let built = derived.nodes().get(&node.id)?;
@@ -187,24 +231,105 @@ impl Session {
                         Some((*key, span))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                Some((node.id, pieces))
+                let offset = evaluation
+                    .number(&qymcad_doc::ValueKey::Feature(qymcad_doc::FeatureValue {
+                        node: node.id,
+                        field: qymcad_doc::FeatureField::SplitOffset,
+                    }))
+                    .ok();
+                let plane = match spec.plane {
+                    FeaturePlane::World(base) => {
+                        // The offset runs along +Z, +Y and +X (`SplitOptions::offset`).
+                        let normal = match base {
+                            BasePlane::Xy => qymcad_math::Unit3::Z,
+                            BasePlane::Xz => qymcad_math::Unit3::Y,
+                            BasePlane::Yz => qymcad_math::Unit3::X,
+                        };
+                        Some(qymcad_math::Plane { origin: qymcad_math::Point3::ORIGIN, normal })
+                    }
+                    FeaturePlane::Datum(plane) => match derived.datums().get(&qymcad_doc::AnyId::Plane(plane)) {
+                        Some(qymcad_rebuild::DatumPlace::Plane(frame)) => Some(frame.plane()),
+                        _ => None,
+                    },
+                    FeaturePlane::Face(_) => None,
+                };
+                let cut = plane
+                    .zip(offset)
+                    .map(|(plane, offset)| qymcad_math::Plane { origin: plane.origin + plane.normal.get() * offset, normal: plane.normal });
+                Some((node.id, SplitPieces { pieces, cut }))
             })
             .collect()
     }
 
-    pub(crate) fn split_identity_changes(&self, before: &SplitBounds, after: &SplitBounds) -> Vec<String> {
+    /// Remember the splits built now as checked, and the splits not built now that this edit went past.
+    pub(crate) fn observe_splits(&mut self, edited: bool) {
+        let now = self.split_bounds();
+        let splits: Vec<NodeId> =
+            self.native.read().doc().timeline().in_order().filter(|n| matches!(n.kind, FeatureKind::SplitBody(_))).map(|n| n.id).collect();
+        self.split_memo.seen.retain(|node, _| splits.contains(node));
+        self.split_memo.unseen_edits.retain(|node| splits.contains(node));
+        for node in splits {
+            match now.get(&node) {
+                Some(pieces) => {
+                    self.split_memo.seen.insert(node, pieces.clone());
+                    self.split_memo.unseen_edits.remove(&node);
+                }
+                None if edited => {
+                    self.split_memo.unseen_edits.insert(node);
+                }
+                None => {}
+            }
+        }
+    }
+
+    pub(crate) fn split_identity_changes(
+        &self,
+        before: &SplitBounds,
+        after: &SplitBounds,
+        known: &std::collections::BTreeSet<NodeId>,
+    ) -> Vec<String> {
         let mut errors = Vec::new();
-        for (node, old) in before {
-            let Some(new) = after.get(node).filter(|new| *new != old && new.len() == old.len()) else { continue };
-            let scores: Vec<Vec<f64>> = old.iter().map(|(_, a)| new.iter().map(|(_, b)| overlap(a, b)).collect()).collect();
-            let tolerances: Vec<f64> =
-                old.iter().zip(new).map(|((_, a), (_, b))| (overlap(a, a).max(overlap(b, b)) * 1e-8).max(1e-9)).collect();
-            let uncertain = uncertain_piece_assignment(&scores, &tolerances);
+        for (node, new) in after {
+            let old = match before.get(node) {
+                Some(old) => old,
+                // A split that comes back (past the marker, switched on) is matched to the pieces it last had when
+                // checked; one an edit went past while it was never seen built cannot be.
+                None if known.contains(node) => match self.split_memo.seen.get(node) {
+                    Some(seen) => seen,
+                    None if self.split_memo.unseen_edits.contains(node) => {
+                        errors.push(format!(
+                            "split `{}` ({}) comes back after edits made while it was not built, and its pieces cannot be matched to the slots they had; recreate the split for this change",
+                            self.native_node_name(*node),
+                            node.raw()
+                        ));
+                        continue;
+                    }
+                    None => continue,
+                },
+                None => continue,
+            };
+            if new.pieces == old.pieces || new.pieces.len() != old.pieces.len() {
+                continue;
+            }
+            let uncertain = match (old.sides(), new.sides()) {
+                (Some(was), Some(now)) => {
+                    // A piece that crossed to the other side of the plane changed its slot; the pieces of one side are
+                    // then matched among themselves by overlap.
+                    let mut uncertain: Vec<usize> = (0..was.len()).filter(|i| was[*i] != now[*i]).collect();
+                    for side in [false, true] {
+                        let at: Vec<usize> = (0..was.len()).filter(|i| was[*i] == side && now[*i] == side).collect();
+                        uncertain.extend(uncertain_among(&old.pieces, &new.pieces, &at));
+                    }
+                    uncertain.sort_unstable();
+                    uncertain
+                }
+                _ => uncertain_among(&old.pieces, &new.pieces, &(0..old.pieces.len()).collect::<Vec<_>>()),
+            };
             if !uncertain.is_empty() {
                 let pieces = uncertain
                     .into_iter()
                     .map(|i| {
-                        let key = old[i].0;
+                        let key = old.pieces[i].0;
                         format!("`{}` ({})", self.body_name(key), BodyId::from(key))
                     })
                     .collect::<Vec<_>>()
@@ -214,6 +339,14 @@ impl Session {
         }
         errors
     }
+}
+
+/// The slots among `at` whose pieces cannot be told apart by the overlap of their boxes before and after.
+fn uncertain_among(old: &[(BodyKey, qymcad_math::Span3)], new: &[(BodyKey, qymcad_math::Span3)], at: &[usize]) -> Vec<usize> {
+    let scores: Vec<Vec<f64>> = at.iter().map(|i| at.iter().map(|j| overlap(&old[*i].1, &new[*j].1)).collect()).collect();
+    let tolerances: Vec<f64> =
+        at.iter().map(|i| (overlap(&old[*i].1, &old[*i].1).max(overlap(&new[*i].1, &new[*i].1)) * 1e-8).max(1e-9)).collect();
+    uncertain_piece_assignment(&scores, &tolerances).into_iter().map(|k| at[k]).collect()
 }
 
 fn overlap(a: &qymcad_math::Span3, b: &qymcad_math::Span3) -> f64 {

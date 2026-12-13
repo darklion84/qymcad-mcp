@@ -373,3 +373,38 @@ impl Session {
         doc.sketches().iter().find_map(|rec| layout_patterns(rec).find(|p| p.id.raw() == raw).map(|p| (rec.id, p.id)))
     }
 }
+
+impl Session {
+    /// The sketch patterns whose evaluated layout lays more than 1000 instances (the source counted), by pattern: the
+    /// rule `sketch_pattern` and `dimension_set` apply, read again after a value edit (`param_set`) that reaches a count
+    /// through a formula (round D3, D3-11). QymCAD's own limit is 10 000 (`qymcad-value` `MAX_PATTERN_INSTANCES`).
+    pub(crate) fn sketch_pattern_sizes(&self) -> std::collections::BTreeMap<NativeId<PatternRec>, (NativeId<SketchRec>, f64)> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let evaluation = &read.head().evaluation;
+        let mut out = std::collections::BTreeMap::new();
+        for sketch in doc.sketches().iter() {
+            for pattern in layout_patterns(sketch) {
+                let number = |field| {
+                    let key = ValueKey::SketchItem(SketchItemValue {
+                        sketch: sketch.id,
+                        item: SketchItem::Pattern(PatternNumber { pattern: pattern.id, field }),
+                    });
+                    evaluation.number(&key).ok()
+                };
+                let total = match &pattern.kind {
+                    PatternKind::Linear(linear) => {
+                        let second = if linear.second.is_some() { number(PatternField::SecondCount) } else { Some(1.0) };
+                        number(PatternField::Count).zip(second).map(|(a, b)| a.round() * b.round())
+                    }
+                    PatternKind::Circular(_) | PatternKind::Path(_) => number(PatternField::Count).map(f64::round),
+                    PatternKind::Mirror(_) => None,
+                };
+                if let Some(total) = total.filter(|t| check_total(*t).is_err()) {
+                    out.insert(pattern.id, (sketch.id, total));
+                }
+            }
+        }
+        out
+    }
+}

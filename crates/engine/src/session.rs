@@ -82,6 +82,8 @@ pub struct Session {
     /// Shell and solid counts of current solid bodies, read with the volumes (sealed-void diagnostic).
     pub(crate) shells: BTreeMap<qymcad_rebuild::BodyKey, (u32, u32)>,
     pub(crate) volume_revision: Option<DocRev>,
+    /// The pieces of the splits as last checked ([`crate::split::SplitMemo`]).
+    pub(crate) split_memo: crate::split::SplitMemo,
 }
 
 impl fmt::Debug for Session {
@@ -128,6 +130,7 @@ impl Session {
             body_bounds: BTreeMap::new(),
             shells: BTreeMap::new(),
             volume_revision: None,
+            split_memo: crate::split::SplitMemo::default(),
         };
         session.settle()?;
         Ok(session)
@@ -174,12 +177,26 @@ impl Session {
         let read = self.native.read();
         let before = read.head().key;
         let told = read.board().told();
-        let array_faults = matches!(request, OpRequest::Value(qymcad_ops::ValueOp::SetValue(_))).then(|| self.array_copy_faults());
+        let value_edit = matches!(request, OpRequest::Value(qymcad_ops::ValueOp::SetValue(_)));
+        let array_faults = value_edit.then(|| self.array_copy_faults());
+        let sketch_patterns = value_edit.then(|| self.sketch_pattern_sizes());
         let outcome = self.native.run(request);
         if let Some(before) = array_faults {
             for (id, total) in self.array_copy_faults() {
                 if before.get(&id) != Some(&total) {
                     crate::patterns::check_total(total)?;
+                }
+            }
+        }
+        if let Some(before) = sketch_patterns {
+            for (pattern, (sketch, total)) in self.sketch_pattern_sizes() {
+                if before.get(&pattern).is_none_or(|(_, was)| *was != total) {
+                    let error = crate::sketch::patterns::check_total(total).expect_err("listed past the limit");
+                    let sketch = self.sketch_node(sketch).map_or(sketch.raw(), |n| n.raw());
+                    return Err(Error::Invalid(format!(
+                        "sketch pattern {} of sketch {sketch}: {error}; edit refused atomically, the document is unchanged",
+                        pattern.raw()
+                    )));
                 }
             }
         }

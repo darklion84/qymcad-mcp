@@ -613,8 +613,8 @@ pub struct CircularArrayArgs {
     /// Number of copies including the original (number or expression). At most 1000 copies per array in total
     /// (all directions multiplied), also when a parameter edit changes it.
     pub count: Num,
-    /// Degrees, [1, 360] (default 360). At least 359.9° is a full turn, with copies 360/count apart. Otherwise:
-    /// copies angle/(count−1) apart, the last one at the angle (QymCAD's rule).
+    /// Degrees, [1, 360] (default 360). Within 0.001° of 360 is a whole turn, with copies angle/count apart.
+    /// Otherwise: copies angle/(count−1) apart, the last one at the angle (QymCAD's rule).
     #[serde(default = "full_turn")]
     pub angle: Num,
     /// XYZ and manual axes use Part coordinates. Default: Part Z.
@@ -864,7 +864,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "fillet",
-            concat!("Round edges of a body. `edges` is a selection: ids from topology, or a description such as {\"edges_of\": {\"facing\": \"+z\"}} (top outline), {\"along\": \"z\"} (vertical edges), or {\"concave\": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {\"between\": [{\"of_feature\": \"X\", \"role\": \"wall\"}, {\"of_feature\": \"Y\", \"role\": \"cap_end\"}]}. Concave/convex exclude seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle); edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted. The 0.1.1 thresholds (cone rims tested from 3 degrees, 0.9 degrees omitted, 20–30 degrees for fallback facet normals) no longer apply. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. A description is stored as a native query that follows the model; ids and selections containing kind, along or edge extreme/largest are stored as persistent edge names (picks); the result reports selection_storage. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams.", stale!()),
+            concat!("Round edges of a body. `edges` is a selection: ids from topology, or a description such as {\"edges_of\": {\"facing\": \"+z\"}} (top outline), {\"along\": \"z\"} (vertical edges), or {\"concave\": true} (inward corners, including boss/plate circles). For a named boss/plate junction use {\"between\": [{\"of_feature\": \"X\", \"role\": \"wall\"}, {\"of_feature\": \"Y\", \"role\": \"cap_end\"}]}. Concave/convex exclude seams and smooth junctions (faces meeting within about 1.5 degrees, judged at the edge middle); edges whose corner direction QymCAD cannot judge (every edge of a mesh body) are omitted. The 0.1.1 thresholds (cone rims tested from 3 degrees, 0.9 degrees omitted, 20–30 degrees for fallback facet normals) no longer apply. Give `feature` to replace the whole edge set of an existing fillet; with `feature`, only `edges` is accepted and use `dimension_set` for values. A description is stored as a native query that follows the model; ids and selections containing facing, kind, along or edge extreme/largest are stored as persistent edge names (picks); the result reports selection_storage. A radius too big for the geometry is an error and nothing changes. Seam edges are dropped automatically and counted in rebuild.notes; a selection containing only seams is refused. During blending, the kernel extends a blend along edges tangent-continuous with a selected edge; preview with select shows only the selected edges, including seams.", stale!()),
             |st, a: FilletArgs| {
                 let s = st.doc()?;
                 let edges = a.edges.resolve(s)?;

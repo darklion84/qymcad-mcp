@@ -187,3 +187,35 @@ impl Session {
         self.profile_combine(part, op, target.map(BodyId::from), false)
     }
 }
+
+impl Session {
+    /// Sweeps along body edges that no longer find every edge of their path. The path is stored as picks with
+    /// `AtLeastOne`, and QymCAD sweeps along what is left of the chain (`qymcad-rebuild/src/translate/profile.rs`): the
+    /// kernel never learns the path was longer. Checked at every call boundary (round D3, D3-10).
+    pub(crate) fn sweep_path_faults(&self) -> std::collections::BTreeSet<(qymcad_doc::Id<qymcad_doc::Node>, String)> {
+        let read = self.native.read();
+        let derived = read.derived();
+        let mut out = std::collections::BTreeSet::new();
+        for node in read.doc().timeline().in_order() {
+            let FeatureKind::Sweep(spec) = &node.kind else { continue };
+            let NativePath::Edges(path) = &spec.path else { continue };
+            let qymcad_doc::TopoQuery::Picks(picked) = &path.edges.query else { continue };
+            let key = qymcad_rebuild::BodyKey::from(path.body);
+            let Some(body) = derived.body(key) else { continue };
+            let Ok(found) = derived.resolve(&path.edges, key) else { continue };
+            let found: std::collections::BTreeSet<_> =
+                found.into_iter().filter(|name| body.built.edges().iter().any(|edge| edge.name == *name)).collect();
+            let lost = picked.iter().filter(|pick| !found.contains(&pick.name)).count();
+            if lost > 0 {
+                out.insert((
+                    node.id,
+                    format!(
+                        "{lost} of the {} edges of the sweep path would be gone, and QymCAD would sweep along the rest of the chain; edit refused atomically, the document is unchanged; sweep again along the edges as they are",
+                        picked.len()
+                    ),
+                ));
+            }
+        }
+        out
+    }
+}

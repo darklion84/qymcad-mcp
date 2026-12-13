@@ -291,18 +291,15 @@ impl Session {
 
     /// QymCAD 0.2 judges a face by the mean normal of its mesh (`qymcad-rebuild/src/resolve.rs:498-505`): a rounded rim
     /// about the direction lands in it, a full cylinder or torus with a sign set by mesh noise. Keep the planar faces, as
-    /// 0.1.1 did in effect (round C, C10). While the app's query finds planes alone it stays a description; otherwise it
-    /// is narrowed to the planes and kept as picks, as a kind is. Out of line: a deep union recurses through here.
+    /// 0.1.1 did in effect (round C, C10), and hold them as picks, as a kind is (round D3, D3-9): a stored mean-normal
+    /// query would take a curved face that a later rebuild gives the body. Only the faces chosen are held, so only
+    /// they must resolve back. Out of line: a deep union recurses through here.
     #[inline(never)]
     fn facing_query(&mut self, key: BodyKey, dir: [f64; 3], tol_deg: f64) -> Result<(Q, bool)> {
         let oriented = Q::Oriented { direction: unit(dir)?, within: Angle::degrees(tol_deg) };
         let planes: BTreeSet<TopoId> = self.local_selection(key, Element::Faces, &Sel::Kind(SelectionKind::Plane))?.into_iter().collect();
-        let found = self.evaluate_selection(key, Element::Faces, &TopoRef { query: oriented.clone(), expect: Cardinality::Any })?;
-        if found.iter().all(|face| planes.contains(face)) {
-            Ok((oriented, false))
-        } else {
-            Ok((Q::Filter { from: Box::new(oriented), keep: Box::new(picks(planes)) }, true))
-        }
+        let found = self.evaluate_selection(key, Element::Faces, &TopoRef { query: oriented, expect: Cardinality::Any })?;
+        Ok((picks(found.into_iter().filter(|face| planes.contains(face))), true))
     }
 
     fn local_selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<Vec<TopoId>> {

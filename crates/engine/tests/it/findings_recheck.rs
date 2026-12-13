@@ -855,18 +855,23 @@ fn f032_a_wide_union_of_descriptions_saves_and_opens() {
     s.undo().unwrap();
     assert_eq!(state(&s), plain);
 
-    // A fillet whose edges are the edges_of a 250-deep union stores the description: the app refuses it, nothing is stored.
+    // A fillet whose edges are the edges_of a 250-deep union of `facing`: since round D3 (D3-9) a selection with facing
+    // is stored as the picks it found, so the fillet is built, saved and opened (it was the stored description, which
+    // the app refused: "The change is not made: it would break the document (one fault)...").
     let edges = Sel::EdgesOf(Box::new(ladder(250)));
-    let e = s.fillet_body(None, &edges, &n(1.), None).map(|_| ()).map_err(|e| e.to_string()).unwrap_err();
-    assert_eq!(
-        e,
-        "invalid request: The change is not made: it would break the document (one fault). Save the project and report the problem."
-    );
-    assert_eq!(state(&s), plain);
+    let (_, _, storage) = s.fillet_body(None, &edges, &n(1.), None).unwrap();
+    assert_eq!(storage, "picks");
     clean(&s);
+    let filleted = state(&s);
+    assert_eq!(filleted.0, plain.0 + 1);
+    assert!(filleted.1 < plain.1, "{filleted:?}");
     assert_eq!(err(s.save_with_overwrite(Some(&path), false, false)), "OK");
     let (opened, _) = Session::open(&path).unwrap();
-    assert_eq!(state(&opened), plain);
+    clean(&opened);
+    assert_eq!(state(&opened).0, filleted.0);
+    close(state(&opened).1, filleted.1, 1e-6);
+    s.undo().unwrap();
+    assert_eq!(state(&s), plain);
 
     // One level more is past the server's own cap (2 * 256 + 1 parts), whatever the tool.
     let e = err(s.shell(None, &ladder(256), &n(1.), Side::Inward, None));
@@ -1023,6 +1028,88 @@ fn f100_same_side_split_pieces_keep_their_slots_over_an_edit() {
     s.undo().unwrap();
     assert_eq!(s.result_bodies().len(), 1);
     assert_eq!(s.result_bodies()[0].bbox, merged[0].bbox);
+}
+
+/// The U-shaped body of F-100 (legs `r - 10` and 10 tall on a 20 x 10 base) split at y 15 into three pieces: the split
+/// feature and the last operation before it.
+fn split_u_body(s: &mut Session) -> (Id, Id) {
+    s.param_set("r", &n(22.)).unwrap();
+    let base = rect(s, &xy(), 0., 5., 20., 10.);
+    extrude(s, base, 10.);
+    let mut last = 0;
+    for (cx, cy, h) in [(n(-8.), n(15.), n(10.)), (n(8.), Num::Expr("(r+10)/2".into()), Num::Expr("r-10".into()))] {
+        let sk = s.sketch_create(&xy(), None).unwrap();
+        s.sketch_rectangle(sk, &serde_json::from_value(json!({"cx":cx,"cy":cy,"w":4,"h":h})).unwrap()).unwrap();
+        last = s.extrude(&serde_json::from_value(json!({"sketch":sk,"height":10,"op":"add"})).unwrap()).unwrap().0;
+    }
+    let node = match only(s).body_id() {
+        BodyId::Node(id) => id,
+        other => panic!("{other:?}"),
+    };
+    let r = s
+        .split(&SplitOptions { body: Some(node.into()), plane: plane(BaseName::XZ), offset: n(15.), name: None, piece_names: None })
+        .unwrap();
+    assert_eq!(r.pieces.len(), 3);
+    (r.feature, last)
+}
+
+/// D3-7 (R6-4): an edit made while the split stands past the rollback marker, or is switched off, is checked by
+/// nobody (the split is in neither snapshot); the split coming back is then checked against the pieces it had when
+/// last checked. `r` 22 → 18 swaps the two pieces above the plane (F-100): the return is refused, the document as it
+/// was; an edit that keeps them in place comes back.
+#[test]
+fn d3_7_a_split_coming_back_after_an_edit_is_checked_against_its_last_pieces() {
+    let mut s = Session::new_part().unwrap();
+    let (split, last) = split_u_body(&mut s);
+    let slots = |s: &Session| s.result_bodies().iter().map(|b| (b.slot, b.bbox)).collect::<Vec<_>>();
+    let pieces = slots(&s);
+    s.history_rollback(Some(last), None).unwrap();
+    s.param_set("r", &n(18.)).unwrap();
+    let inactive = slots(&s);
+    let e = err(s.history_rollback(None, Some("end")));
+    assert!(e.contains("split piece identity would change or is ambiguous for"), "{e}");
+    assert!(e.contains("recreate the split for this change"), "{e}");
+    assert_eq!(slots(&s), inactive, "the marker stays before the split");
+    // Back to 22, the split comes back with the pieces it had.
+    s.param_set("r", &n(22.)).unwrap();
+    s.history_rollback(None, Some("end")).unwrap();
+    assert_eq!(slots(&s), pieces);
+    // Switched off, edited and switched on: the same rule.
+    s.feature_suppress(split, true).unwrap();
+    s.param_set("r", &n(18.)).unwrap();
+    let e = err(s.feature_suppress(split, false));
+    assert!(e.contains("recreate the split for this change"), "{e}");
+    s.param_set("r", &n(24.)).unwrap();
+    s.feature_suppress(split, false).unwrap();
+    clean(&s);
+    assert_eq!(s.result_bodies().len(), 3);
+}
+
+/// D3-8 (R6-8): a block 10 tall split at z = 2 by a parameter, moved to z = 8: the piece below stays below and the
+/// piece above stays above. The overlap of the boxes alone (2 + 2 against 0 + 6) called that a swap; the side of the
+/// plane is compared first.
+#[test]
+fn d3_8_a_split_plane_moved_through_the_body_keeps_its_two_sides() {
+    let mut s = Session::new_part().unwrap();
+    s.param_set("z", &n(2.)).unwrap();
+    block(&mut s, 20., 20., 10.);
+    let node = match only(&s).body_id() {
+        BodyId::Node(id) => id,
+        other => panic!("{other:?}"),
+    };
+    s.split(&SplitOptions {
+        body: Some(node.into()),
+        plane: plane(BaseName::XY),
+        offset: Num::Expr("z".into()),
+        name: None,
+        piece_names: None,
+    })
+    .unwrap();
+    let heights = |s: &Session| s.result_bodies().iter().map(|b| (b.slot, b.bbox[2], b.bbox[5])).collect::<Vec<_>>();
+    assert_eq!(heights(&s), vec![(0, 0., 2.), (1, 2., 10.)]);
+    s.param_set("z", &n(8.)).unwrap();
+    assert_eq!(heights(&s), vec![(0, 0., 8.), (1, 8., 10.)]);
+    clean(&s);
 }
 
 /// 0.1.1: extrude `down` took abs, dropped values ≤ 1e-9; the server checked it on every edit.

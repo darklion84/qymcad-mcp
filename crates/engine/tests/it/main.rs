@@ -31,4 +31,5 @@ mod golden_stage7_hinge;
 mod golden_stage7_parts;
 mod review2_fixes_b;
 mod review_fixes;
+mod round_d3;
 mod stage4a_save_open;

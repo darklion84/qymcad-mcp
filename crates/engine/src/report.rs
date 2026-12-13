@@ -183,8 +183,9 @@ pub(crate) struct Health {
     cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Every timeline node.
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
-    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), and Split faces
-    /// nodes that split nothing ([`Session::split_face_faults`]).
+    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), Split faces
+    /// nodes that split nothing ([`Session::split_face_faults`]), revolve axes off their sketch plane
+    /// ([`Session::revolve_axis_faults`]) and sweep paths short of edges ([`Session::sweep_path_faults`]).
     ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
     /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
     splits: crate::split::SplitBounds,
@@ -221,7 +222,13 @@ impl Session {
             axes: self.axis_sources(),
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
-            ranges: self.feature_ranges().into_iter().chain(self.split_face_faults()).collect(),
+            ranges: self
+                .feature_ranges()
+                .into_iter()
+                .chain(self.split_face_faults())
+                .chain(self.revolve_axis_faults())
+                .chain(self.sweep_path_faults())
+                .collect(),
             splits: self.split_bounds(),
             array_sizes: self.array_copy_faults(),
             cuts: self.split_face_cuts(),
@@ -319,7 +326,7 @@ impl Session {
             let message = format!("hole point {point} produced no non-zero-area bore face");
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
         }));
-        problems.extend(self.split_identity_changes(&before.splits, &now.splits));
+        problems.extend(self.split_identity_changes(&before.splits, &now.splits, &before.known));
         problems.extend(self.profile_problems(&before.profiles, &now.profiles));
         for (id, total) in now.array_sizes.iter().filter(|(id, count)| before.array_sizes.get(id) != Some(*count)) {
             if let Err(error) = crate::patterns::check_total(*total) {

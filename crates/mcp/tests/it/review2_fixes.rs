@@ -98,8 +98,13 @@ fn two_rows_can_be_reduced_and_restored() {
     call(&mut r, "dimension_set", json!({"target":{"feature":"copies","key":"count2"},"value":1}));
     call(&mut r, "dimension_set", json!({"target":{"feature":"copies","key":"dy2"},"value":40}));
     call(&mut r, "dimension_set", json!({"target":{"feature":"copies","key":"count2"},"value":2}));
-    let volume = call(&mut r, "doc_info", json!({}))["bodies"][0]["volume_mm3"].as_f64().unwrap();
+    let info = call(&mut r, "doc_info", json!({}));
+    let volume = info["bodies"][0]["volume_mm3"].as_f64().unwrap();
     assert!((volume - 16000.0).abs() < 1e-6, "{volume}");
+    // Round D3 (D3-15): the volume is the same with the old dy2 = 30; the second row stands at y + 40, so the edit of
+    // dy2 made while the row was off is kept (the block spans y -10..10).
+    let bbox = &info["bodies"][0]["bbox"];
+    assert_eq!((bbox[1].as_f64(), bbox[4].as_f64()), (Some(-10.0), Some(50.0)), "{bbox}");
 }
 
 #[test]
@@ -252,9 +257,13 @@ fn chamfer_cannot_fall_back_to_another_side_after_an_edit() {
             "dist":0.5,"d2":1,"name":"bevel"
         }),
     );
-    let before = call(&mut r, "doc_info", json!({}));
-    refused(&mut r, "param_set", json!({"name":"H","value":25}), "chamfer reference face");
-    assert_eq!(call(&mut r, "doc_info", json!({})), before);
+    // Round D3 (D3-9): a selection with `facing` is frozen to the edges it found at creation, so the edit cannot move the
+    // bevel to the front edge (where the reference face is not beside it; this test was a refusal of that edit until
+    // then). The bevel stays on the 10 mm top edge: 20 x 10 x 25 less 0.5 x 1 / 2 x 10 = 4997.5 (the 25 mm front
+    // edge would take 6.25).
+    let out = call(&mut r, "param_set", json!({"name":"H","value":25}));
+    let bevel = out["rebuild"]["bodies"].as_array().unwrap().iter().find(|b| b["name"] == "bevel").unwrap().clone();
+    assert!((bevel["volume_mm3"].as_f64().unwrap() - 4997.5).abs() < 1e-6, "{bevel}");
 }
 
 #[test]
