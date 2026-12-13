@@ -8,7 +8,7 @@ format version (FINDINGS F-012). A file written by one build may fail to open, o
 
 ## Decision
 - Depend on the QymCAD crates by git **tag** of a published release (the app is distributed only as release
-  builds), never on `main`. Currently `v0.1.1-dev.20261026`.
+  builds), never on `main`. Currently `v0.1.1-dev.20261026` (at the time of this decision; the 0.2 server pins `v0.2.0-dev.20261211`, see ADR 0065).
 - Record the version in `qymcad_engine::QYMCAD_VERSION`, report it in `initialize.serverInfo` and in
   `doc_info`, and warn at startup if the installed QymCAD.app reports a different version.
 - Upgrades follow docs/UPGRADING.md and are gated by the golden tests.

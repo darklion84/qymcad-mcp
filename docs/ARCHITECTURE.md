@@ -1,344 +1,257 @@
 # Architecture
 
-## QymCAD 0.2 port, stage 1b
-
-Only the document, parameter and session-history paths have moved to the new API. The descriptions of the
-0.1.1 engine below are historical reference for the remaining port stages.
-
-| Engine module | Owns |
-|---|---|
-| `session.rs` | Native Inline session, process-wide OCCT factory and thread pool, isolated Home, English catalogue, and job settling |
-| `history.rs` | Tool boundary, checked native rollback, grouped undo/redo, and retained tool call metadata |
-| `files.rs` | Native open, private SaveAs staging and publication, user path, migration note, and the saved lineage guard |
-| `info.rs` | Document, timeline and component snapshots, and numeric/name resolution |
-| `report.rs` | Native faults, node outcomes, result bodies, exact kernel volume, and display-mesh area and bounds |
-| `params.rs` | Native parameter requests, exact name policy and expression-use checks |
-
-The registry propagates rollback errors even if the tool handler already returned an error. The engine
-exposes grouped redo. The existing MCP tool list is frozen at this stage. See
-[ADR 0065](adr/0065-qymcad-02-session.md).
-
-### Input paths
-
-A font (`sketch_add` text) and a `sketch_import` source are read by the server itself: the path must be a regular
-file before it is opened (a FIFO, device or directory is refused without blocking on the open), the opened descriptor
-is checked again, and the bytes are read from it with the size limit. Known limitation: another process that swaps
-the path or a parent directory between the check and the open is not guarded against; the check on the open
-descriptor still refuses anything that is not a regular file, but a FIFO swapped in at that moment can block the open.
+qymcad-mcp is an MCP server over the QymCAD 0.2 application core. It does not draw, solve or build geometry
+itself: every modelling step is a request to QymCAD's own session, which runs the same operations as the app's
+tools. The server adds what an agent needs on top: a stable tool surface, atomic calls, checks of results the app
+reports as green but are not what the operation means, and file safety. Decisions are in [docs/adr/](adr/); the
+session design is [ADR 0065](adr/0065-qymcad-02-session.md).
 
 ## Layers
 ```
 MCP client (Claude, ...)
-   │  JSON-RPC over stdio
-crates/mcp  (qymcad-mcp)      transport, tool registry, argument schemas (schemars), result formatting
-   │  typed Rust calls
-crates/engine (qymcad-engine) Session: one open document; Parts/joints, params, sketches, features, topology, export, render
-   │  QymCAD API
-qymcad-core / -io / -kernel   (git dependency, pinned tag — ADR 0003; -testkit in tests only)
+   │  JSON-RPC 2.0, one JSON object per line, over stdio
+crates/mcp  (qymcad-mcp)       transport, tool registry, argument schemas (schemars), batch, call log
+   │  typed Rust calls: qymcad_engine::Session methods
+crates/engine  (qymcad-engine) tool semantics, the call boundary and its checks, reads of bodies/topology, files
+   │  OpRequest, FileRequest, reads of the derived model, kernel questions
+qymcad_session::Session        QymCAD 0.2's document, history, rebuild, jobs and file doors (git dependency)
    │
-OpenCASCADE (dylibs, Homebrew)
+qymcad-ops, -doc, -rebuild, -occt, ...  →  QymCAD's fork of OpenCASCADE 8.0.1 (built by scripts/build-occt.sh)
 ```
-Rules: only `engine` touches QymCAD (ADR 0001); the process is single-threaded and synchronous (ADR 0002).
+Rules: only `engine` names QymCAD types (ADR 0001): `crates/mcp` imports `qymcad_engine` and no other QymCAD crate,
+so a QymCAD upgrade touches the engine, its tests and the docs. Requests are served one at a time on one thread
+(ADR 0002); the session runs in `RunMode::Inline`, and the kernel uses a two-thread pool that lives for the whole
+process (`session.rs`: one OCCT factory and pool, shared by every document the process opens).
+
+The session is isolated from the installed app: its home folder is private (under the session's scratch directory,
+`<tmp>/.qymcad-mcp-<pid>-<n>`, mode 0700), autosave is off, and the language catalogue is the English one built into
+the binary, so every refusal text the agent reads is QymCAD's own English wording. A scratch directory left by a dead
+process is swept at the next start.
+
+## The life of a tool call
+1. `transport.rs` parses a line and calls `Registry::call` (`crates/mcp/src/tools/mod.rs`).
+2. A modelling tool (the `MODELLING_TOOLS` list: 61 of the 74 tools) first opens a call boundary:
+   `Session::begin_tool_edit`. Reads, document tools, `export`, `render`, `undo` and `batch` open none (`batch` opens
+   its own).
+3. The handler resolves names and ids and calls one engine method, which builds an `OpRequest` and runs it
+   (`Session::run`: `native.run`, then `settle`, which ticks the session until the derived model is whole and belongs
+   to the head revision).
+4. `Registry::call` closes the boundary with `Session::finish_tool_edit(snapshot, keep)`: it keeps the call as one undo
+   group, or takes every step of it back.
+5. The result is JSON built from `Rebuild` (errors, warnings, notes, bodies, assembly health) plus what the tool adds.
+
+A panic inside a handler is caught, the call is rolled back, and the server enters recovery mode: only `doc_info`,
+`export`, `render` and `doc_save` to a new path stay available (ADR 0058).
+
+## The atomic call (`history.rs`, `report.rs`)
+QymCAD's session can accept a request and still end in a failed node, and it adds native history steps of its own
+after an edit (it lays the projections of every sketch that has them again, one step per sketch). So a tool call is
+not one native step, and a green answer is not proof. The boundary works like this:
+
+- **Before** (`begin_tool_edit`): settle; refuse to start inside an open sketch scope or gesture. Record the native
+  boundary (document key, revision, undo and redo depth), the Part worked in, the memory of splits, and a `Health`
+  reading: the app's faults and per-node outcomes, and the server's own readings listed below.
+- **After** (`finish_tool_edit`): settle, read `Health` again and compare it with the one before. Anything new is a
+  problem: a new fault row, a node that is now failed or unbuilt (a node switched off on purpose is not), a rebuild
+  that ended otherwise, and the server's checks of results the app builds green: a `body_boolean` that changes its
+  piece count, a datum axis that moved onto another face, a split that no longer splits, a revolve axis off its
+  sketch plane, a sweep path that lost edges, a joint the mechanism cannot hold, a hole site without a bore, a stored
+  selection that narrowed, an operation left short of its profile contours, an array or sketch pattern past its limit
+  (`report.rs` `checked_health`, `result_checks.rs`, `profile_rebind.rs`). Any problem refuses the call with one line
+  per problem.
+- **Rollback**: on a refusal, or when the tool itself failed, `rollback_tool` takes native steps back one at a time with
+  `take_back` until the document key is the one recorded, checking that each call removed exactly one step. If it
+  cannot restore the key the history is marked broken: editing stops and `doc_save` accepts only a new path.
+- **Commit**: a call that made native steps becomes a `Group` (key before and after, the range of native steps, the
+  call's tool name and arguments, the Part worked in, the split memory). The server keeps the last 16 groups
+  (`UNDO_LIMIT`); the native undo cap is set above that (`NATIVE_UNDO_CAP`, 17 × 512 steps) and trimmed as groups
+  fall off the front. An edit stops before the native history could evict its own boundary
+  (`check_native_step_budget`), keeping room for the follow-up projection steps.
+- **Undo** walks the native steps of the last group one by one and verifies the key and depth it reaches; on a
+  mismatch it replays back to the start. The engine also supports redo of a group; no MCP tool exposes it. A call that
+  changes nothing adds no group. A native `take_back` drops a native redo branch and does not roll back QymCAD's id
+  allocator.
+- **Nesting**: inside an open boundary a handler's own `edit_group` only joins it. `batch` relies on this: it opens one
+  boundary, runs its steps' handlers one after another, and keeps or takes back all of them as one group.
+
+## Reading bodies, volumes and topology
+- Current result bodies are the derived bodies not consumed by a later node; a body is addressed by `BodyKey`
+  (node, slot), on the wire a node id, or `{"node": n, "slot": k}` for further outputs (`body_id.rs`).
+- Exact measurements are asked from the kernel after a call, only for bodies whose display build changed
+  (`refresh_volumes`, cached per build): volume, exact bounding box, and shell and solid counts (the sealed-void
+  warning). A sheet has volume 0; a mesh body has no exact volume or box. `area_mm2` is the sum of the display mesh's
+  triangles and `bbox_world` is that mesh placed by the Part's world transform, so both are mesh values.
+- `topology` (`topology_read.rs`) joins the display data of the body (edges, junction kinds, neighbour faces) with
+  kernel questions for exact edge geometry and cylinder face points. Ids are QymCAD's persistent names.
+
+## References to faces and edges
+QymCAD 0.2 names faces, edges and vertices by 64-bit hashes of how they were made (`NameId`). The wire form is a
+decimal string (`TopoId` in `topology.rs`; a JSON number is refused because clients lose bits past 2^53). A name is
+valid for one body and is read again after each feature.
+
+A selection (`Sel`; the grammar is in `docs/TOOLS.md` under `select`) is lowered by `selection.rs` to a native query
+(`TopoQuery`) or to picks. `facing`, `kind`, `along` and edge `extreme`/`largest` are resolved at once and stored as
+the names found, because the app's own query for them can drift (for example `facing` is judged on a face's mean
+mesh normal, so a rounded face could land in it; the server keeps planar faces only). Other descriptions stay
+queries that the app evaluates again on every rebuild. Before anything is stored, explicit ids must be current
+elements of the addressed body, and picks must resolve back to themselves (`check_ids`, `picks_hold`): the app's
+resolver would otherwise carry a missing name to another element or drop it. A name shared by more than one native
+element is reported as `ambiguous_id`, and face selections that use it are refused.
+
+## Sketches and profile rebinding
+`sketch/` draws through the app's own requests, then adds independent driving dimensions so a sketch is fully defined
+unless the caller asks for `dimensioned: false` (`draw_native.rs`, `draw_figures.rs`, `entities.rs`, `figures.rs`,
+`splines.rs`, `text.rs`). `constrain_native.rs` translates the tool's reference grammar to native points and curves,
+and `constrain.rs` refuses a constraint that would over-constrain. Curve edits (trim, extend, break, offset, corners,
+mirror point, construction) and sketch patterns report what they created and removed. A sketch's id is its timeline
+node's id. `dimensions.rs` maps every dimension selector to a native `ValueKey` and edits values through
+`ValueOp::SetValue`.
+
+QymCAD 0.2 lays the copies of a sketch pattern again, with new ids, whenever its count or step changes, and an
+operation built on them keeps the ids of the old contours and falls back to the source alone. `profile_rebind.rs`
+takes each profile up again by pattern instance, in the same call, with the app's own `FeatureOp::Change`. An edit
+that still leaves an operation without profile contours, or a driven projection without its source edges, is refused
+by the boundary checks.
+
+## Files (`files.rs`)
+- **Open** (`Session::open`): the path is resolved and must be a regular file; its bytes are read once, at most 1 GiB
+  (`MAX_DOCUMENT_BYTES`), without following a link at the end and without waiting on a FIFO; a document whose embedded
+  STEP holds external references is refused. QymCAD then opens a **private copy of exactly those bytes** in a fresh
+  session, so a file changed after the check is not what the app reads; the document keeps the path it was given. A
+  native question about unsaved work is answered "discard". The upgrade notes of a file brought from an earlier format
+  (`upgrade-brought`, `upgrade-brought-left-out`) become `notes` of the result, and the source path is remembered as an
+  upgraded file. The first body-producing node is remembered as the document's lineage.
+- **Save** (`save_with_overwrite`): the native job saves into a private staging directory, never at the destination
+  (the app's own save removes an autosave beside its destination; this one leaves it alone). Then `publish` moves the
+  file: everything that can run out of space or cross volumes (the new file, a copy of the previous one, and for an
+  upgraded file a copy of the original) is prepared in a directory beside the target first, and only renames and one
+  hard link are left. The previous file becomes `<name>.qcad.bak` on every overwrite; the first save over an upgraded
+  file also leaves the original as `<name>.qcad.pre-0.2.bak`, kept if it already exists. If a later step fails, the
+  steps already taken are undone, and the error names any backup left changed when the undoing fails too. The
+  target's permissions are kept.
+- **Guards**: an empty document does not replace a file that holds bodies or authored content unless `allow_empty`; a
+  pathless save needs the same model to be there (the lineage check) unless `overwrite`; a broken history saves only
+  to a new path; symbolic links are refused for the file and for its `.bak` companions (`tools/common.rs`).
+
+## Import, export, render
+- **Import** (`import_files.rs`, `import_tool.rs`, `mesh_import.rs`, `mesh_recognise.rs`, `sketch_import.rs`): the
+  server reads the file once under a byte limit (STEP/IGES 64 MiB; mesh 16 MiB with its side files; a 3MF's expansion
+  64 MiB and at most 200 000 triangles; DXF/SVG 16 MiB), stages exactly those bytes privately, and lets the app's
+  import job read the staged copy. The app asks questions (the unit factor of a model, the plane of a drawing); the
+  server answers from the tool's arguments, and a question it cannot answer is dropped and the call refused, so
+  nothing is left waiting. A STEP file with external references is refused, because the app's reader would open the
+  files they name past the checked path. A mesh is first read by the app's reader with the server's caps and a guard
+  on the side files it names (`.mtl` beside an OBJ, `.bin` beside a glTF). `recognise` turns a mesh body into a solid
+  with the app's own recognition (`MeshRecognised`, `MeshSolid`) and refuses a result that is not one closed solid.
+- **Export** (`export.rs`): shown bodies, placed in the world, are written by the app's writers into private
+  staging and then published over the target. A `bodies` list is honoured by hiding the other bodies with one native
+  visibility step and taking that step back afterwards, on success and on failure. QymCAD writes every point once per
+  face in the mesh formats, which slicers read as open edges: for OBJ, 3MF and GLB the server joins each body's
+  coincident points (`weld`), after checking against the app's own file that it laid the nodes the way the app did.
+  It refuses a file that would hold a clone of a several-body Part together with its source (the app writes every
+  such body as the source's first), and any document with a regeneration error.
+- **Render** (`render.rs`, `output_bodies.rs`): the app's scene, camera and CPU renderer draw the shown bodies in a
+  standard view; the server only chooses the inputs.
+
+## Assemblies
+`assembly.rs` makes, enters, places and grounds root-child Parts through the app's assembly requests; `joints.rs` makes
+Rigid, Slider and Revolute joints on two connectors the app creates for them, sets drives and limits as typed values,
+and deletes joints with their connectors; `mechanism.rs` reads what the solve left (placements, readings, limits,
+health) for `assembly_info` and the boundary checks; `instances.rs` is the app's Make a clone and Copy then Paste of a
+Part; `part_delete.rs` is the tree Delete of a Part. Nothing is solved in the server: positions are the app's. The
+boundary refuses an edit after which a joint is in conflict, or stands on something that is gone. The Part worked in
+is kept by the session outside the document and its history; the server restores it on undo and after a refused call.
 
 ## Engine modules (`crates/engine/src`)
 | Module | Owns |
 |---|---|
-| `session.rs` | `Session` (one `Project` + live `Shape`s + path); `rebuild()`; `atomic()` / `transact()`; result bodies; name/id resolution |
-| `assembly.rs` | Typed Part/joint refs; root-child Part creation/navigation/placement/grounding; planar Rigid/Slider FaceCenter connectors; absolute numeric/formula drive and release; native assembly inspection, affected-state guards and shared acceptance (ADR 0051) |
-| `params.rs` | parameters: case-sensitive names with case-twin refusal (ADR 0021), evaluation, propagation to sketches and features (F-002), usage lookup |
-| `sketch.rs` | sketches on base/datum planes or faces; persisted datum placement/ancestor-driver dependencies (F-017/F-113, ADR 0007/0031); rect/circle; driven edge/face projections and state inspection (F-109); pinning; `sketch_edit` (rebuild dependents); settled solve |
-| `sketch/entities.rs` | line, polyline, arc, polygon, slot: QymCAD adders + independent driving dimensions |
-| `sketch/constrain.rs` | `sketch_constrain` (constraints, dimensions, over-constraint refusal), entity/constraint removal |
-| `sketch/detail.rs` | `SketchDetail`: entities, points (frame roles), constraints for the agent |
-| `sketch/splines.rs`, `sketch/figures.rs` | native interpolation splines, ellipses/arcs and rotated rectangle figures, with independent formula dimensions |
-| `sketch/selectors.rs` | strict sketch curve/point selectors and native radius-driven tangent-circle creation |
-| `dimensions.rs` | atomic native dimension editing/naming, target ambiguity checks and named-driver discovery |
-| `features.rs` | datum planes with native Tilt X/Y/Turn and evaluated bounds; extrude/cut/add/intersect |
-| `export.rs` | `Session::export`: STEP/3MF/GLB via native tree writers with flat per-body colour nodes; STL/OBJ colourless; existing weld/quality and world placement once, opt-in visibility filtering shared with render (F-020/F-133, ADR 0045) |
-| `render.rs` | `Session::render`: CPU orthographic rasterizer over the body display meshes, face-id edges, 2× supersampling |
-| `pngfile.rs` | minimal PNG writer (zlib via `flate2`, ADR 0004) |
-| `surfaces.rs` | the surface tools over sheet bodies (ADR 0059-0063): `face_copy`, `offset_surface`, `surface_replace`, `stitch`, `trim`, `patch` and their re-picks; the app's `patch_boundary` pre-check and the F-199 one-boundary guard; the F-198 `stitch_refusals` check against the exact reporting mesh (`collapsed_solid`) |
-| `topology.rs` | faces/edges of a body (kinds, geometry, adjacency, seams); `Sel` selections → `refs::Query` (ids checked recursively, edge `largest` by true length F-030, balanced unions and a size/depth budget F-032); `select`; `ensure_topology` after open (F-023; a failed rebuild is reported and undone); `source_body` (only unconsumed bodies, F-009) |
-| `hole_sketch.rs` | Native sketch-point holes, persisted coordinate/name dependency reads, bounded support ordering, directed through span and per-site bore acceptance (F-118/F-119, ADR 0034) |
-| `modifiers.rs` | fillet, chamfer (symmetric/TwoDist/DistAngle, support adjacency guards, picked edges F-024), shell, push face, hole |
-| `revolve.rs` | revolve about a sketch axis/line, world/datum/face axis; add/cut/intersect/new body |
-| `body_boolean.rs` | native parametric two-body cut/union/intersect, named outputs and dynamic piece count/identity guard (F-108, ADR 0026) |
-| `move_body.rs` | native body translation/rotation, Move-node reuse, full-precision shift accumulation and formula-driven rotation refusal (F-116/F-117, ADR 0033) |
-| `patterns.rs` | linear/circular arrays and mirror of the whole body (F-027), at most 1000 copies also on parameter edits (F-033); `AxisRef` → datum axes (identical fixed axes reused) |
-| `history.rs` | guarded native deletion with extended dependency closure; Project/original-shape snapshots, 16-entry modelling undo (ADR 0008) |
-| `dependencies.rs` | native dependency reachability extended through sketch projections and the source's consuming lineage above the sketch; shared rebuild snapshots/retries, deletion and F-024 preflight |
-| `appearance.rs` | Body-id visibility and native lineage-root colour/reset, metadata-only history/no-ops (ADR 0044); imported overrides retained |
-| `info.rs` | `DocInfo` snapshot for the agent |
-| `value.rs` | `Num` (number or expression); finite values only; `check_expr` bounds length and nesting before QymCAD's recursive parser (F-031) |
-| `error.rs` | `Error` with agent-oriented messages |
-
-## The regenerate pipeline (`Session::rebuild`)
-
-Before regeneration, reconcile persisted datum ancestry barriers and run scope-independent support/edge safety checks. Scope-dependent feature domains (including Point magnitudes, datum bounds and chamfer angle/setbacks) wait for the settled scope. Recheck the same centralized evaluated guards, including integral/1000-copy array limits, against the settled post-regeneration scope on open and every rebuild path: native regeneration can change named reference measurements. Recheck explicit asymmetric chamfer support adjacency against the current rebuilt source too; violations enter the existing rebuild/atomic rollback path. Guards also run after edits despite an existing error on the same node (F-103/F-104, ADR 0031/0032).
-1. `regenerate_dirty_with_shapes` with the live shapes (only dirty nodes rebuild, like the GUI).
-2. If there were errors: mark everything dirty and run once more (F-005: datum planes resolve during
-   regenerate; `retryable()` errors).
-   Compare evaluated scopes across regeneration and repeat timeline consumers whose expressions read changed
-   named values, using the shared expression/dependency closure. Settle supports and sketch-hole consumers too.
-   Bound settling to four passes; non-convergence is a rebuild error (F-120). Validate domains after the last stable pass, so mixed intermediate scopes can settle.
-3. Copy `report.built` faces into the bodies (F-007), so saved files have faces like GUI-saved ones.
-4. Compare rebuilt shell counts with previous/source bodies, retaining session advisory diagnostics (ADR 0009).
-   Check every rebuilt fillet: a non-tangent join between the blends of two edges that share no vertex
-   (overlapping blends) is a rebuild error, kept in `regen_errors`; `Session::open` checks fillets kept from the file too (F-074, ADR 0021).
-5. Report errors, warnings (`regen_warnings` plus session advisories), result bodies (unconsumed, with volume, `sheet`, `area_mm2` from the exact reporting mesh, and explicit local/world bounds) and separate native assembly diagnostics. Assembly health additionally checks actual anchors, joint faults, solve errors, violated/conflict state, finite rigid transforms and requested-versus-read slot values (ADR 0051).
-
-## Edits are atomic
-
-Assembly mutations and geometry/history/parameter/dimension edits use one native assembly acceptance policy.
-An edit that loses or violates an existing joint refuses with the joint ids and restores the whole Project,
-original live B-reps/absence and diagnostics without repair regeneration. Read inspection solves an independent
-Project; open/rebuild report existing unhealthy joints even when feature regeneration has no error. Unsupported
-affected mechanism state refuses without flattening native records; independent healthy mechanisms remain editable.
-Part placement changes component matrices, not local geometry. A changed `part_select` is persisted/undoable;
-same-context standalone selection is a no-op. All seven new mutations join the existing batch/history boundary.
-
-`sketch_edit` and `param_set` share `with_rebuild_copies`: retain planned original live handles, regenerate
-on independent B-rep copies, and restore Project/handles/diagnostics on failure. Callers keep their own retry
-plan and error policy (F-034).
-
-Parameter, dimension and sketch rebuild plans include consumers reached through `Sketch.projections[].body` and sketch-hole marker/placement dependencies. Persisted `sketch_dep_*` expressions bridge saved native global/named coordinate edits; unnamed literal/structural app sketch edits remain stale until engine open/rebuild (ADR 0034). Engine regeneration repeats all timeline expression consumers after named reference values change, until the scope settles within four passes; the app may need a second regeneration (F-120). Sketch-hole source graphs must contain no reference measurements, including through aliases and named Point formulas in earlier sketches or the marker itself. Driving values are evaluated before sketch solves and need no sketch-array ordering heuristic. Parameterized/named datum, projected and independent face supports remain refused because native saved-app scheduling cannot order them. Evaluated guard and non-convergence failures restore the exact pre-edit recipe, original live B-reps and diagnostics without a repair rebuild; open refuses the archive. Open refreshes the named dependency closure even for clean saved timelines, which may contain native stale caches.
-Native regeneration follows those projections even when its plan omits them; the extended closure keeps
-their bodies inside snapshots, scoped retries and F-024 safety checks (F-107). Deleting a projection source
-is refused even with `cascade=true`; the error identifies the projecting sketches to delete first (ADR 0025).
-
-- `atomic(edit)` — features: rebuild pending dirty nodes first, refusing the new edit if that baseline fails;
-  retain the clean `Project`, diagnostics and original live B-rep handles, then apply/rebuild on copies
-  (retrying only new nodes). An edit, checked rebuild, new-node native error or post-acceptance refusal restores
-  those originals without regeneration and returns the error.
-  If pending dirty nodes cannot rebuild, feature calls remain refused until parameter or sketch edits repair
-  the document. Those repair paths bypass `atomic` and can edit a failing baseline.
-- `sketch_edit` — retain the original live shapes of bodies in the sketch's dirty rebuild plan; rebuild on
-  independent B-rep copies and retry only planned nodes. Failure restores the project and those original handles
-  without another rebuild, so old bodies remain bit-identical (F-034).
-- `transact(edit)` — sketch geometry (no rebuild needed): restore on error.
-- `param_set` — solve only sketches reached by changed values, repeating for named reference measurements
-  updated after solves (at most sketches+1 rounds). Rebuild dirtying retains native blanket feature-dimension
-  marking; face-derived datum sketches are dirtied as placement barriers without extra solves (F-017).
-  Reject scope evaluation errors and recheck array limits after reference propagation. Restore the original
-  project directly when propagation fails or leaves a sketch unsolved (no shapes have changed). Before rebuilding, retain original live shapes of planned bodies and regenerate on B-rep
-  copies, retrying only planned nodes; failure restores the project and original handles without regeneration,
-  including shape absence for previously unbuilt planned bodies.
-
-MCP modelling tool calls establish a session history boundary before invoking the typed handler. Independent
-B-rep copies isolate live shapes; failed calls restore the original Project/handles/diagnostics, successful
-calls retain up to 16 source-free recipe snapshots plus call metadata. Restoration moves embedded source bytes
-by id and preserves the monotonic id allocator (F-056). Native sketch deletion's removed sources are retained
-once in a session archive while undo references them. Deletion reuses an enclosing tool boundary; direct
-engine deletion creates its own. Undo restores a snapshot without regeneration and reports its tool name, original arguments, human label
-(localized name of the node returned by the tool, or action label when no named node was created), and
-restored parameters/bodies/diagnostics; eviction is remembered for limit-exhaustion messages. Read/save/export calls do
-not enter modelling history; doc_new/doc_open replace the Session and its history. Opening compares stored
-and rebuilt metrics using separate bbox-padding and volume-roundoff thresholds, compares shell/solid/face
-counts, and inspects stored bodies for sealed voids (ADR 0009). Export/render repeat current document warnings.
-Empty-document saves inspect existing targets and require `allow_empty` to replace stored bodies (ADR 0012).
-Pathless saves also require the first body-producing node id/kind from the last load/save to remain in the
-recipe; an explicit path or `overwrite=true` permits another model (ADR 0014). `doc_new` needs a path. Save results report pre-save target existence as `replaced`.
-
-`batch` extends this boundary to 1–200 modelling steps (ADR 0020). The registry first validates every
-allowed tool name and deserializes its arguments through the registered tool's normal JSON-string decoder
-and argument type, before opening a history boundary. It then invokes the existing handlers in order,
-without recursively calling `Registry::call`: the enclosing batch supplies the only tool-edit snapshot
-and undo entry. Every step retains its normal engine atomicity, rebuild and error checks, so later steps
-can use earlier parameters and named/id-referenced sketches and features. A failure restores the enclosing
-snapshot including unpublished provisional ids (ADR 0042), adds no undo entry and reports the 1-based step index, tool and original error. Success records
-tool `batch` and label `Batch (N steps)`; the allowed step tools are the registry's `mutating` tools (`MODELLING_TOOLS` in `crates/mcp/src/tools/mod.rs`); individual calls and batches interleave in the same 16-entry history.
-Compact results report step/tool, created-node id/name where applicable and minimal operation details,
-followed by current bodies/warnings/errors without an extra rebuild. `verbose=true` also includes every
-step's normal result. Inspection, document replacement, disk output, undo and nested batches are excluded.
-
-## Sketch dimensions
-Entities are added fully dimensioned so the GUI can edit them: a native rectangle figure has side dimensions,
-a pinned centre/corner anchor and a transferred turn dimension; circle = `Diameter` + centre pinned.
-Splines pin their ordered interpolation nodes; ellipses/arcs dimension their centre, axes, turn and endpoints.
-Pinning uses `Distance{axis}` from the origin (a magnitude `|Δ|`: the side comes from the
-initial geometry, so a negative value stores `-(expr)`), or `PointOnLine` on an axis for a plain zero.
-
-`dimension_set` uses the native SetDriver check/write/name path (an indexed sketch row whose references are shared, such as a point's x/y pins, is written by index like the app's inline editor and cannot be named; ADR 0049), solves/dirties the target sketch, propagates
-names and rebuilds on independent B-rep copies. Ambiguous native dimension reference sets are refused.
-Polygon counts use native item formulas and retain existing vertices/first side. Native ellipse axes/turn and
-polygon turn item formulas conflict with fully driving dimensions; those creation paths are stopped (F-081).
-New item-driver names are refused because native app SetDriver fails to dirty their owner. Direct server
-item edits explicitly solve/dirty the owner and refuse discarded values; this does not repair the pinned app.
-Strict curve selectors resolve before mutation; generic relations retain drawn curve spans and all native
-tangency rows, checking rank and residual both before and after solving.
-
-`sketch_edit` runs the app's own curve edits (trim, extend, break, offset, corner, point mirror) inside one sketch
-transaction and reports what changed against a snapshot of the sketch: created/removed/changed entity and point
-ids, the size dimensions made, formula dimensions removed, released offsets and the remaining freedom. Native
-edits leave some ends and copies free; the server adds the app's membership rows for new ends (F-083) and
-midpoint/line/radius ties for a point-mirrored copy (F-086), keeping only rows that remove freedom without
-redundancy. Offsets of round curves replace `EdgeDistance` with `CurveDistance` (F-076).
-
-## Sweep, loft and profile picking
-`sweep` and `loft` call the app's adders (`add_sweep_multi_op`, `add_sweep_along`, `add_loft`) inside `atomic`
-like every feature; they store no size of their own. A body-edge path is resolved from a selection to edge ids
-now and stored as persistent names. `contours_at` turns points into contour ids before a feature is made: each
-point takes the innermost closed contour around it (even-odd test on the contour polygon, smallest area), so the
-feature stores ids exactly as an app click would.
-
-## Topology and selections
-Coordinates, normals, axes and directional predicates in `topology` and `select` remain Part-local and results
-say `coordinate_frame:"part_local"`. A placed Part does not reinterpret existing picks as world-space directions.
-`measure` remains world-space. Joint creation resolves a body-scoped id/description through the same one-face
-rule and stores native Part-local FaceCenter anchors, with explicit Slider `axis_ref` (ADR 0051).
-
-Face and edge ids are QymCAD's persistent names (F-010), valid for one body after a rebuild; every feature makes a
-new body, so the agent re-reads `topology` after each one. Selections are explicit ids or descriptions (`Sel`,
-mapped onto `refs::Query`, with engine-only local-corner and kind filters lowered to ids). Topology lists,
-adjacency ids and selection results are sorted by persistent id. `and` supports two or more operands;
-kind previews use topology's classification, with `curve` matching arc/other edges (ADR 0013).
-Corner signs use outward adjacent triangles plus analytic cylinder/cone normals at five native-polyline
-arc-length fractions. Cone meridian vertices determine dr/dz; normals are perpendicular to that generator
-and oriented by winding. Native circular geometry supplies circle/arc tangents. All signs must exceed the
-normal/tangent uncertainty and agree (ADR 0010). Native aggregate surface kinds prove a plane only when no
-unidentified curved type remains; otherwise mesh-planar normals retain a triangle-count-dependent allowance.
-Fitted spheres and axis-bearing faces never receive a plane normal. Cone normals retain a one-degree allowance;
-3° and steeper circular countersinks are tested, while native smoothness below ~1.5° can omit shallow rims.
-For bare filters and positive intersections, corner previews count uncertain candidates matching the other
-selection conditions; intersections requiring both corner signs report no omission because no edge is both.
-Other compositions report the uncertain body total and corner-filter treatment without claiming omission or membership. Sampled G1
-junctions and seams are excluded from that count.
-Other faces retain facet normals and other curved edges chord tangents.
-The angular-deflection allowances and finite samples are engineering
-checks, not a guarantee for arbitrary unsampled surface behavior or variation along one facet side.
-Edge selections are resolved when the feature is created and stored as pick lists:
-stored edge queries break after the document is reopened in the app (F-024). Face selections (hole, shell, push
-face) normally store dynamic native queries. If a selection contains a kind leaf, the entire selection is
-resolved to a fixed persistent pick list at creation: QymCAD has no native kind query, and shell's
-asked-versus-opened guard requires pick-list storage. No part of that frozen selection discovers faces
-created later (ADR 0013). A selection that matches nothing is refused (an
-empty edge list would mean "every edge", F-025).
-Fillet/chamfer drop seam edges from the resolved picks and report their count in transient `rebuild.notes`;
-seam-only selections are refused. Topology/select retain seam previews. The pinned bridge exposes face
-names rather than native identity; bodies with duplicate face names do not infer or drop seams. Duplicate face-name warnings also
-appear in document open/info and feature results; all face operands, including descriptive leaves nested
-inside edge selections, are checked before native resolution.
-New entities (line, polyline, arc, polygon, slot) collect candidate dimensions — vertex pins from the origin,
-radius, angles — and add each only if it removes a degree of freedom (`add_constraint_if_independent`): a point
-shared with earlier geometry is not dimensioned twice, so the result is (0, 0) without redundancy (rect and circle
-too). One exception (FINDINGS F-045): a parametric direction (arc end, polygon rotation) is an `ArcLength` from an
-`angle_reference` construction point on the +x side of the centre, QymCAD's only directed dimension. Slots keep
-QymCAD's own `Tangent` constraints (F-041 is fixed in 0.1.1). Every sketch edit is solved once (again only if the
-first solve stops between 1e-6 and QymCAD's 1e-4) and must reach residual ≤ 1e-6;
-`param_set` rolls back an edit that leaves any sketch unsolved. Linear coordinate expressions cannot change sign
-(QymCAD dimensions keep their side); such an edit is refused.
-
-`sketch_constrain` resolves ids to points/lines/circles (plus `origin`, `x_axis`, `y_axis`), builds the QymCAD
-constraint, and compares `sketch_dof` before/after: more redundancy → refused (a satisfied, fully implied geometric
-constraint is just not added); then it must solve. A distance between two lines requires `Parallel`: rank
-dependence permits omitting it only when its residual is satisfied; a contradiction refuses the call.
-`sketch_edit` wraps sketch tools: on success, features that
-read the sketch are rebuilt; a newly failing feature rolls the edit back.
+| `lib.rs` | the facade's exports; `QYMCAD_VERSION`, kept equal to the workspace version by a test |
+| `session.rs` | `Session`: the native session, process-wide kernel runtime, scratch and home, `settle`, `run` |
+| `history.rs` | call boundary, rollback, undo groups, step budget, `feature_delete` with its dependency closure |
+| `report.rs` | `Rebuild` and `BodyInfo` wire forms, `Health` and its comparison, kernel measurements of bodies |
+| `result_checks.rs` | checks of results the app builds green but wrong, keyed by node and finding |
+| `profile_rebind.rs` | profiles across a relaid sketch pattern; edits that strand a profile or a projection |
+| `files.rs` | open of a private copy, staged save and publish, backups, scratch directories, lineage and empty-save guards |
+| `export.rs` | export through the app's writers, selection by visibility, weld of coincident points, clone guard |
+| `import_files.rs`, `import_tool.rs`, `mesh_import.rs`, `mesh_recognise.rs`, `sketch_import.rs` | file reads under limits, the import door and its questions; STEP/IGES, mesh pieces, recognition, DXF/SVG |
+| `render.rs`, `output_bodies.rs` | PNG pictures with the app's renderer; which bodies the output tools draw |
+| `info.rs`, `params.rs`, `dimensions.rs`, `value.rs`, `error.rs` | `doc_info`, parameters, dimension selectors and edits, `Num` (a number or an expression), errors |
+| `body_id.rs`, `topology.rs`, `topology_read.rs`, `selection.rs` | body addresses, `TopoId` and the selection grammar, topology reads, lowering to native queries |
+| `sketch.rs`, `sketch/*` | sketches, drawing, constraints, curve edits, patterns, projections, text |
+| `features.rs`, `native_features.rs` | the extrude arguments; native extrude, datum plane and fillet records |
+| `modifiers.rs`, `native_finish.rs`, `native_hole.rs`, `hole_sketch.rs`, `face_edits.rs` | argument types and entry points of fillet, chamfer, shell, hole (face and sketch points), push face, draft, thicken, remove face, and their re-picks |
+| `revolve.rs`, `sweep.rs`, `thread.rs`, `primitive.rs` | revolve, sweep and loft, threads, primitives |
+| `patterns.rs`, `copies_keys.rs`, `move_body.rs`, `body_boolean.rs`, `split.rs`, `split_face.rs` | arrays and mirror, their `dimension_set` keys, move, booleans, split, split faces |
+| `datum_point.rs`, `datum_axis.rs` | datum points and axes |
+| `surfaces.rs`, `sheet_joins.rs` | sheet bodies: face copy, offset surface, patch; replace face, stitch, trim |
+| `rollback.rs`, `suppress.rs`, `reorder.rs`, `rename.rs`, `appearance.rs`, `measure.rs` | rollback marker, feature switch, reorder, labels, body visibility and Part colour, the app's ruler |
+| `assembly.rs`, `joints.rs`, `mechanism.rs`, `instances.rs`, `part_delete.rs` | Parts, joints, mechanism reads, clones and copies, Part deletion |
+| `*_tests.rs`, `test_scratch.rs` | unit tests that need native state the public API hides; the per-process test scratch directory |
 
 ## MCP layer (`crates/mcp/src`)
-| File | Owns |
+| Module | Owns |
 |---|---|
-| `transport.rs` | newline-delimited JSON-RPC: `initialize` (version negotiation, `instructions`), `ping`, `tools/list`, `tools/call`; notifications ignored; optional shared call log records requests, results, errors and shutdown |
-| `calllog.rs` | per-process local JSONL log; environment/default-directory selection, UTC timestamps, image redaction, record/file limits, retention and thin unbuffered file I/O (ADR 0018) |
-| `tools/mod.rs` | `Registry`, `tool()` / `tool_content()` constructors (schema and validation from the argument type), batch dispatch/history boundary, `State` (the open `Session`), `markdown()` for docs/TOOLS.md |
-| `tools/common.rs` | `ObjRef` (id or name), `PlaneArg`, compact rebuild JSON |
-| `tools/{doc,params,sketch,features,history,output}.rs` | one tool group each, `fn tools() -> Vec<Tool>`; `output` = `export`, `render` (image item, base64) |
-| `tools/assembly.rs` | Strict schemas for `part_new`, `part_select`, `part_place`, `ground`, `joint_create`, `joint_set`, `joint_delete`, `assembly_info`; typed refs and descriptive face anchors shared with existing selections |
-| `tools/topology.rs` | `topology`, `select`; JSON forms of selections, axes and directions (hand-parsed for precise errors), shared with `tools/features.rs` |
-| `lib.rs` | agent instructions and optional call-log-path helper; installed-app release check (F-018) |
-| `main.rs` | moves fd 1 to stderr and serves the protocol on a duplicate of stdout (ADR 0005, F-019); opens the call log and installs its chained panic hook only when serving |
+| `main.rs` | arguments (`--version`, `--dump-tools`); stdout moved off fd 1 so kernel output cannot reach the protocol (ADR 0005; the one audited `unsafe`) |
+| `transport.rs` | MCP over stdio, newline-delimited JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; protocol revisions 2025-06-18, 2025-03-26, 2024-11-05 |
+| `lib.rs` | the `initialize` instructions for the agent; the check of the installed QymCAD.app release against the pin |
+| `calllog.rs` | the per-process JSONL call log (ADR 0018) |
+| `tools/mod.rs` | `Registry`, `Tool`, `State`, the `MODELLING_TOOLS` list, argument decoding, panic recovery, `docs/TOOLS.md` generation |
+| `tools/*.rs` | one module per group of tools: document, parameters, sketches (edit, pattern, import), features, datums, primitives, thread/boolean/split (`print.rs`), import, mesh import, recognise, export and render, history, rename, appearance, assemblies, topology and select, measure, batch |
 
-`main` shares the optional logger with `Server` and its panic hook through `Arc<Mutex<…>>`; lock poisoning is
-handled without panicking. `Server::new` remains usable without logging. A `call` is written before the
-registry invokes a tool, then `result` records the same sequence number, elapsed milliseconds and redacted
-content. Image summaries retain MIME type and `base64_bytes`, the original base64 string's UTF-8 byte length.
-Arguments are logged before registry decoding, preserving what the server received. JSON-RPC errors
-and initialization are logged separately; notifications, `ping` and `tools/list` add no records or sequence
-numbers. The transport records EOF or I/O shutdown; the panic hook records Rust panic details and chains the
-previous hook so normal stderr diagnostics remain. Abrupt termination may leave only the unmatched `call`.
-Batch steps run below transport dispatch, so a batch produces one call/result pair; the existing record
-and file limits also bound 200-step arguments and verbose results.
+- **Registry**: each group exposes `tools()`; a tool is a name, a description, a JSON schema derived from its argument
+  struct with `schemars`, a handler, and a `mutating` flag set from `MODELLING_TOOLS`. Argument structs deny unknown
+  fields and every field has a doc comment, which becomes the description the model reads. A tool failure is an
+  `Err(String)`, shown to the model with `isError`. Schemas are trimmed of generator noise (`compact_schema`).
+- **Leniency**: where the schema expects an object or an array, a JSON string holding one is decoded
+  (`decode_structured_strings`), except inside opaque selection and axis objects, which keep their strings.
+- **`batch`**: 1 to 200 steps, each a modelling tool and its arguments, validated with that tool's own argument struct
+  before anything runs, then run in order under one boundary. A failed step takes back the whole batch; a successful
+  one is a single undo entry. Reads, document tools, undo and nested batches are refused. The list of allowed tools in
+  its description is generated from the registry.
+- **Paths**: `checked_path` allows only the extensions of the tool's format, resolves relative paths against the
+  working directory, confines them to `QYMCAD_MCP_ROOT` when it is set, and refuses symbolic links (see
+  [SECURITY.md](SECURITY.md)).
+- **Call log**: see the README and ADR 0018.
 
-Each complete JSON line, including its newline, uses one `write_all` on an unbuffered append-mode `File`.
-There is no per-line fsync: completed writes survive a server-process crash, without promising durability
-through power loss. Logging I/O failures or the file limit disable further records and report once on stderr;
-serving continues. An unavailable working directory is recorded as `cwd: null` without disabling logging.
-Startup exposes a path only after writing the `start` record; a failed startup write returns no logger and
-reports only the disable note. `main` also uses `instructions_with_log` with the active log's path
-to append exactly `"\nCall log of this server process (JSONL, for diagnosing problems): <path>."` to
-`initialize.result.instructions`, with nothing added when off. This sentence is the only protocol-output
-difference: all other initialize fields match, and every response after initialize is byte-identical between
-logging on and off (raw lines, no normalization). Oversized string values are
-marked and truncated; if structural data alone exceeds the record budget, the largest field becomes a marked
-JSON-text prefix. Truncation caches unchanged field sizes and stops after 32 iterations with a marked
-envelope when the record still cannot fit. See [ADR 0018](adr/0018-call-log.md) and
-[call-log privacy](SECURITY.md#call-log-privacy).
-
-Output policy: every body-volume field in rebuild results, `doc_info` and undo is `volume_mm3`, at native
-floating-point precision without decimal rounding. Volume is a B-rep integral in mm³. Display clients may
-round it for presentation. Mesh export reports per-body `mesh_volume_mm3`, also in mm³ (including GLB),
-and omits it for exact STEP exports. Bboxes measure a fresh independent B-rep copy tessellated at nominal deflection
-max(0.005 mm, 1e-5 of body diagonal), plus f32 coordinate rounding, consistently after open and rebuild (F-066). Curve extrema may be slightly
-under-bounded; incomplete/failed tessellation falls back to conservative native padded bounds. Use volume and topology positions for accurate size/placement checks.
-Document/rebuild bodies expose `owner_part`, row-major 3×4 `world_transform`, `bbox_local` and `bbox_world`.
-Legacy `bbox` retains its existing meaning: B-rep bounds are Part-local (`bbox_frame:"part_local"`), mesh bounds
-are world-space (`bbox_frame:"world"`). B-rep world bounds transform the eight local bbox corners; this is a
-conservative bound for arbitrary rotations, exact for orthogonal box fixtures. Mesh world bounds use transformed
-mesh vertices. Render consumes world bounds directly, avoiding the reproduced mesh double transform. Export
-continues applying placement exactly once to independent flat world-coordinate geometry (ADR 0045/0051).
-Document info also exposes component hierarchy/placements/grounding, active component, owners on sketches and
-timeline nodes, and assembly diagnostics separate from feature errors. Existing unsupported native joint kinds,
-constraints, relations and limits are reported/preserved; package A creates only root-child Rigid/Slider mechanisms.
-
-JSON bbox, sketch point x/y and world_frame coordinates/directions serialize to four decimal places
-for presentation, rounded half away from zero, with
-negative zero normalized to zero. Internal measurements retain full precision; decimal rounding can slightly
-over-bound or under-bound the actual extent. Render caption bounds are rounded to .01 mm for display.
-Topology coordinates keep their existing presentation rounding; sorting happens before formatting.
-Sketch radii, constraint dimension values, parameter values and undo arguments retain full precision for reuse
-as inputs. Both doc_open body lists report post-open geometry; stored metrics appear in mismatch warnings.
-
-Error contract: an unknown tool or malformed request is a JSON-RPC error; a tool that runs and fails returns a
-normal result with `isError: true` and the message (the model must see it). Argument structs use
-`deny_unknown_fields` so typos fail loudly.
-
-Before typed deserialization, `tools/mod.rs` accepts JSON object/array values encoded inside strings by MCP
-clients. Objects and arrays may also be sent as JSON strings where the argument schema expects structured
-values; advertised schemas retain their native object/array types. The generated schema guides decoding,
-including references, alternatives, nested properties and array items: a string whose first non-space
-character is `{` or `[` is parsed only when an explicit object/array schema applies. String-only names,
-paths and expressions retain their meaning; plain forms such as `largest`, `+z`, `XY`, `sketch_y` and `t-2`
-remain strings. Whole opaque selection/axis arguments may be encoded, but their children have no structural
-schema and retain literal strings (including feature names such as `{x}` or `[1]`). Send nested opaque
-selection/axis values as native JSON. Malformed structured JSON and nesting beyond 32 levels report the
-argument path; the normal deserializer still rejects unknown fields and invalid values.
+### Input paths
+A font (`sketch_add` text) and a `sketch_import` source are read by the server with their own checks: the path must be a
+regular file before it is opened (a FIFO, device or directory is refused without blocking on the open), the opened
+descriptor is checked again, and the bytes are read from it under the size limit (64 MiB for a font, 16 MiB for a
+drawing). Documents, STEP/IGES and mesh files go through `read_checked` (`import_files.rs`), which also refuses a
+symbolic link at the end and compares the device and inode of the opened file with the path it checked. Known
+limitation: another process that swaps the path or a parent directory between the check and the open is not guarded
+against; the check on the open descriptor still refuses anything that is not a regular file, but a FIFO swapped in at
+that moment can block the open.
 
 ## Testing
-- `crates/engine/tests/it/smoke.rs` — the kernel links and builds.
-- `crates/engine/tests/it/golden_*.rs` (`golden_plate`, `golden_features`: every 3B operation) — parts with hand-computed volume/bbox; parameter edits; save/open round trip; **the GUI
-  rebuild path** (`common::gui_edit_param` reproduces QymCAD.app's open → edit parameter → rebuild sequence).
-- `crates/engine/tests/it/golden_export.rs` — every export format read back (STEP volume via `read_exact`, STL/3MF mesh volume and
-  bbox, GLB binary positions/indices with asymmetric metres/+Y-up and outward-winding checks, OBJ per-object
-  global offsets and geometric read-back), `finer_quality_never_loses_accuracy`, body selection;
-  the placed-part test verifies world-space render/export geometry, and staging-directory tests verify safe
-  output creation and hard-link replacement. Renders are decoded with the `png`
-  crate (size, coverage, plate aspect 1.5, holes show background).
-- `crates/engine/tests/it/session_behaviour.rs` — API contract: atomicity, errors, parameter bookkeeping.
-- `crates/engine/tests/it/golden_assembly_frames.rs` — local/world owner reporting, anchored 10×20×30 box placement, translated/rotated B-rep and mesh render bounds, STEP/3MF geometry readback and legacy bbox compatibility.
-- `crates/engine/tests/it/golden_assembly_app.rs` — saved native cached/forced open, parameter-window formula0→300→0 with no B-rep rebuild, released/numeric drag persistence, and three Parts/twenty plates/two Sliders with exactly six moving drawer bodies. `common::native_assembly_*` uses only native Project/kernel operations, with no Session repairs; this is not visible-app acceptance.
-- `crates/mcp/tests/it/protocol.rs` — spawns the real binary: initialize/list/errors, builds, saves, reopens and
-  edits the golden plate purely through tool calls.
-- `crates/mcp/tests/it/docs_fresh.rs` — docs/TOOLS.md equals the generated registry docs.
-- Call-log unit tests cover UTC conversion, truncation, image redaction, retention and write/file-limit behavior;
-  real-binary protocol tests use isolated temporary log directories. Other binary-spawning tests set
-  `QYMCAD_MCP_LOG=off` so tests do not write to the developer's default log directory.
+Tests need the kernel: run `scripts/build-occt.sh` first. `scripts/check.sh` is the gate before every commit:
+`cargo fmt --check`, `clippy -D warnings`, and `cargo test --workspace`.
+- **Unit tests** (`#[cfg(test)]` in `crates/*/src`): helpers and rules that need no tool call, and checks of native
+  state the public API does not show (document keys, native history depth).
+- **Golden tests** (`crates/engine/tests/it/golden_*.rs`): every modelling feature builds a part through the engine
+  and checks volume, bounding box, faces or names against a hand-computed or reference value. They are what catches
+  a QymCAD regression. Fixtures written by QymCAD 0.1.x are in `crates/engine/tests/fixtures`.
+- **Probes of QymCAD behaviour** (`findings_recheck.rs`, `findings_sketch.rs` and the regression files beside them in
+  `crates/engine/tests/it/`): each pins what QymCAD does today for an entry of [FINDINGS.md](FINDINGS.md) and says what
+  an older release did. A red probe after an upgrade may be a defect that was fixed upstream.
+- **Protocol tests** (`crates/mcp/tests/it/`): the server binary is spawned and driven over stdio (`protocol.rs`,
+  `batch_protocol.rs`), and tool groups are driven through the registry. `calllog.rs` covers the log. Tests that spawn
+  the binary set `QYMCAD_MCP_LOG=off`, except the isolated call-log tests. `docs_fresh.rs` fails when `docs/TOOLS.md`
+  is stale: regenerate it with `cargo run -p qymcad-mcp -- --dump-tools > docs/TOOLS.md`.
+- Each crate has one integration binary (`it`); each file is a module listed in `it/main.rs`, so a new test file must be
+  added there. Run one module with `cargo test -p qymcad-engine --test it <module>::`, or the unit tests with
+  `cargo test -p qymcad-engine --lib`.
+- Tests share one scratch directory per process (`test_scratch.rs`), swept when its process is gone.
 
-## Roadmap
+## `legacy/engine-0.1.1`
+The engine of the 0.1.1 server, kept as a reference for the behaviour the 0.2 engine has to preserve (messages,
+guards, finishing rules). It is outside the workspace (`exclude` in the root `Cargo.toml`), it does not build, and
+nothing in it is edited; `legacy/README.md` says it is deleted when the port is finished. Code and tests were moved
+from it into `crates/engine` and rewritten against the QymCAD 0.2 session.
 
-The modelling core includes sketch tools/patterns/import, body booleans, mesh recognition, feature re-picks,
-rename/measure/appearance and checked history edits. Package A adds root-child multi-body Parts and native
-Rigid/Slider motion (ADR 0051). Remaining assembly work includes nested mechanisms, instances/clones, component
-patterns, Piece/MirrorPart, other joint kinds, relations, limit editing and libraries. Visible-app assembly
-acceptance remains unavailable. See CHANGELOG.md and COVERAGE.md for the implemented scope.
-
-Explicit Point preservation uses the native orphan-pruner rule: otherwise unprotected Points receive an unnamed non-driving origin Distance. Existing native protection is reused without extra rows. This persists across native saved-file offset relays, adds no solver DOF restriction or geometric entity, and may display a reference annotation (ADR0030, F-112). Engine record restoration remains for legacy inputs.
+## What the tools do not expose
+QymCAD 0.2 can do more than the tools show. Checked against the tool list and schemas:
+- There is no redo; `undo` goes back through the last 16 calls.
+- Nested assemblies, joint kinds other than Rigid, Slider and Revolute, and relations are not exposed.
+- `linear_array` and `circular_array` copy the whole body; the app's feature pattern is not exposed.
+- `fillet` takes one radius for the whole selection.

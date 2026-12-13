@@ -316,9 +316,13 @@ impl Session {
                 let mut points = Vec::new();
                 constraint.kind.each_point(&mut |point| points.push(point.raw()));
                 let reference = constraint.dimension().is_some_and(|d| d.mode == DimMode::Driven);
+                // A reference shows the formula it keeps for when it drives again, as the 0.1.1 server showed it. A
+                // driving row with a number shows none: the app writes the row of a pattern's copy as a number and
+                // leaves a formula of its laying beside it, which no edit of the source reaches.
                 let expr = constraint.dimension().and_then(|d| match d.value.input() {
                     ValueInput::Formula(formula) => Some(formula.text().to_owned()),
-                    _ => d.kept.as_ref().map(|formula| formula.text().to_owned()),
+                    _ if reference => d.kept.as_ref().map(|formula| formula.text().to_owned()),
+                    _ => None,
                 });
                 ConstraintInfo {
                     index,
