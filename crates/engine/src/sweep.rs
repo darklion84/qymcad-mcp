@@ -188,34 +188,134 @@ impl Session {
     }
 }
 
+/// The picks of a sweep path along body edges that find no edge of their own now (R7-9).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SweepLoss {
+    /// The places in the stored path of the picks lost.
+    lost: std::collections::BTreeSet<usize>,
+    /// How many edges the path stores.
+    picked: usize,
+}
+
+impl SweepLoss {
+    /// A loss that `before` did not have: a pick lost now that was found then (an already short path that loses one more
+    /// edge too).
+    pub(crate) fn grew_from(&self, before: Option<&SweepLoss>) -> bool {
+        before.is_none_or(|was| !self.lost.is_subset(&was.lost))
+    }
+
+    /// The refusal of an edit that makes it.
+    pub(crate) fn refusal(&self) -> String {
+        format!(
+            "{} of the {} edges of the sweep path would be gone, and QymCAD would sweep along the rest of the chain; edit refused atomically, the document is unchanged; sweep again along the edges as they are",
+            self.lost.len(),
+            self.picked
+        )
+    }
+
+    /// The warning of a document that holds it.
+    pub(crate) fn warning(&self) -> String {
+        format!(
+            "{} of the {} edges of the sweep path are gone, and QymCAD sweeps along the rest of the chain; sweep again along the edges as they are",
+            self.lost.len(),
+            self.picked
+        )
+    }
+}
+
 impl Session {
     /// Sweeps along body edges that no longer find every edge of their path. The path is stored as picks with
     /// `AtLeastOne`, and QymCAD sweeps along what is left of the chain (`qymcad-rebuild/src/translate/profile.rs`): the
-    /// kernel never learns the path was longer. Checked at every call boundary (round D3, D3-10).
-    pub(crate) fn sweep_path_faults(&self) -> std::collections::BTreeSet<(qymcad_doc::Id<qymcad_doc::Node>, String)> {
+    /// kernel never learns the path was longer. Checked at every call boundary (round D3, D3-10). Each pick is resolved
+    /// alone, as the app resolves it: one carried to another name of its edge (`CanonicalEdge`, `SameRecipe`) is found,
+    /// and one that finds only an edge an earlier pick took is lost (R7-9).
+    pub(crate) fn sweep_path_losses(&self) -> std::collections::BTreeMap<qymcad_doc::Id<qymcad_doc::Node>, SweepLoss> {
         let read = self.native.read();
         let derived = read.derived();
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = std::collections::BTreeMap::new();
         for node in read.doc().timeline().in_order() {
             let FeatureKind::Sweep(spec) = &node.kind else { continue };
             let NativePath::Edges(path) = &spec.path else { continue };
             let qymcad_doc::TopoQuery::Picks(picked) = &path.edges.query else { continue };
             let key = qymcad_rebuild::BodyKey::from(path.body);
             let Some(body) = derived.body(key) else { continue };
-            let Ok(found) = derived.resolve(&path.edges, key) else { continue };
-            let found: std::collections::BTreeSet<_> =
-                found.into_iter().filter(|name| body.built.edges().iter().any(|edge| edge.name == *name)).collect();
-            let lost = picked.iter().filter(|pick| !found.contains(&pick.name)).count();
-            if lost > 0 {
-                out.insert((
-                    node.id,
-                    format!(
-                        "{lost} of the {} edges of the sweep path would be gone, and QymCAD would sweep along the rest of the chain; edit refused atomically, the document is unchanged; sweep again along the edges as they are",
-                        picked.len()
-                    ),
-                ));
+            let mut taken = std::collections::BTreeSet::new();
+            let mut lost = std::collections::BTreeSet::new();
+            for (at, pick) in picked.iter().enumerate() {
+                let one = qymcad_doc::TopoRef { query: qymcad_doc::TopoQuery::Pick(*pick), expect: qymcad_doc::Cardinality::AtLeastOne };
+                let found: Vec<_> = derived
+                    .resolve(&one, key)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|name| body.built.edges().iter().any(|edge| edge.name == *name))
+                    .collect();
+                // A pick whose every edge an earlier pick took finds none of its own.
+                let own = found.iter().filter(|name| !taken.contains(*name)).count();
+                taken.extend(found);
+                if own == 0 {
+                    lost.insert(at);
+                }
+            }
+            if !lost.is_empty() {
+                out.insert(node.id, SweepLoss { lost, picked: picked.len() });
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{BaseName, BodyId, Op, PlaneRef, Sel, Session, Sweep, SweepPath};
+    use qymcad_ops::{NodeStateChange, OpRequest, TimelineOp};
+    use serde_json::json;
+
+    /// R7-9: a block 40 x 30 x 10 with two notches on its right side (x 10..20; y 5..15 and −15..−5) and a sweep along
+    /// the U of three top edges between them: the lower notch's edge, the block's right edge, the upper notch's edge.
+    /// The upper notch is switched off past the server (as in a file made in the app): the path is short of one edge,
+    /// told as a warning, and an edit elsewhere passes; switching the lower notch off too loses one more edge, refused.
+    #[test]
+    fn r7_9_an_already_short_sweep_path_does_not_lose_another_edge_silently() {
+        let mut s = Session::new_part().unwrap();
+        let xy = PlaneRef::Base(BaseName::XY);
+        let rect = |s: &mut Session, cx: f64, cy: f64, w: f64, h: f64| {
+            let sk = s.sketch_create(&xy, None).unwrap();
+            s.sketch_rectangle(sk, &serde_json::from_value(json!({"cx":cx,"cy":cy,"w":w,"h":h})).unwrap()).unwrap();
+            sk
+        };
+        s.param_set("free", &1.0.into()).unwrap();
+        let sk = rect(&mut s, 0., 0., 40., 30.);
+        s.extrude(&serde_json::from_value(json!({"sketch":sk,"height":10,"op":"new_body"})).unwrap()).unwrap();
+        let mut notches = Vec::new();
+        for cy in [10., -10.] {
+            let sk = rect(&mut s, 15., cy, 10., 10.);
+            notches.push(s.extrude(&serde_json::from_value(json!({"sketch":sk,"height":10,"op":"cut"})).unwrap()).unwrap().0);
+        }
+        let stock = notches[1];
+        let edges = s.topology(Some(BodyId::Node(stock)), false).unwrap().edges;
+        let top = |f: &dyn Fn([f64; 3], [f64; 3]) -> bool| edges.iter().find(|e| e.a[2] == 10. && e.b[2] == 10. && f(e.a, e.b)).unwrap().id;
+        let path =
+            vec![top(&|a, b| a[1] == -5. && b[1] == -5.), top(&|a, b| a[0] == 20. && b[0] == 20.), top(&|a, b| a[1] == 5. && b[1] == 5.)];
+        let rail = s.sketch_create(&PlaneRef::Base(BaseName::YZ), None).unwrap();
+        s.sketch_rectangle(rail, &serde_json::from_value(json!({"cx":-5,"cy":10,"w":1,"h":1})).unwrap()).unwrap();
+        let path = SweepPath::Edges { body: Some(stock), edges: Sel::Ids(path) };
+        let (swept, _) = s.sweep(&Sweep { sketch: rail, profiles: None, path, op: Op::NewBody, target: None, name: None }).unwrap();
+        assert!(s.current_rebuild().warnings.is_empty(), "{:?}", s.current_rebuild().warnings);
+        // The upper notch switched off with the native request alone, as the app does it.
+        let node = |s: &Session, raw| s.native.read().doc().timeline().nodes().ids().find(|id| id.raw() == raw).unwrap();
+        let off = |s: &Session, raw| {
+            OpRequest::Timeline(TimelineOp::SetState(NodeStateChange { node: node(s, raw), state: qymcad_doc::NodeState::Suppressed }))
+        };
+        let request = off(&s, notches[0]);
+        s.run(&request).unwrap();
+        s.settle().unwrap();
+        let warnings = s.current_rebuild().warnings;
+        assert!(
+            warnings.iter().any(|w| w.node == swept && w.message.contains("1 of the 3 edges of the sweep path are gone")),
+            "{warnings:?}"
+        );
+        s.param_set("free", &2.0.into()).unwrap();
+        let error = s.feature_suppress(notches[1], true).unwrap_err().to_string();
+        assert!(error.contains("2 of the 3 edges of the sweep path would be gone"), "{error}");
     }
 }

@@ -222,6 +222,13 @@ impl Session {
     pub(crate) fn body_owner(&self, key: BodyKey) -> qymcad_doc::Id<qymcad_doc::ComponentRec> {
         self.native.read().derived().body(key).expect("resolved body").owner
     }
+
+    /// The Part of a body a node holds: of the built body, else of its maker's record. A body past the rollback marker
+    /// is not built, but its maker stands in the recipe (R7-6); `None` for a body whose maker is gone.
+    pub(crate) fn stored_owner(&self, key: BodyKey) -> Option<qymcad_doc::Id<qymcad_doc::ComponentRec>> {
+        let read = self.native.read();
+        read.derived().body(key).map(|body| body.owner).or_else(|| read.doc().timeline().node(key.node).map(|node| node.part))
+    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,8 @@ pub struct Snapshot {
     created_node: Option<Id>,
     /// The Part worked in: QymCAD 0.2 keeps it in the session, outside the document and its history.
     context: ContextPath,
+    /// The memory of splits at the call's start, given back when the call is taken back (R7-2).
+    memo: crate::split::SplitMemo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,10 @@ struct Group {
     call: Option<ToolCall>,
     /// The Part worked in before and after the call, restored by undo and redo as the document is.
     contexts: [ContextPath; 2],
+    /// The memory of splits before and after the call, restored by undo and redo with the document (R7-3): a split
+    /// whose deletion is undone comes back with the pieces it was checked with, and an edit undone takes back what it
+    /// marked.
+    memos: [crate::split::SplitMemo; 2],
 }
 
 /// The successful modelling call represented by a history entry.
@@ -343,7 +349,8 @@ impl Session {
         let context = self.native.read().context().clone();
         let health = self.measured_health();
         self.remember_split_cuts(&health);
-        Ok(Snapshot { before, health, call: None, created_node: None, context })
+        let memo = self.split_memo.clone();
+        Ok(Snapshot { before, health, call: None, created_node: None, context, memo })
     }
 
     /// Validate the resulting head, then retain the whole call or take back every step it made.
@@ -372,6 +379,7 @@ impl Session {
                 };
             }
             self.work_in(&snapshot.context);
+            self.split_memo = snapshot.memo;
             return if keep { validation } else { Ok(()) };
         }
         // R5-14: the call's answer and doc_info after it report every body measured, whatever path the call took.
@@ -393,12 +401,14 @@ impl Session {
         }
         self.history.redo.clear();
         let contexts = [snapshot.context, self.native.read().context().clone()];
+        let memos = [snapshot.memo, self.split_memo.clone()];
         self.history.undo.push_back(Group {
             before: snapshot.before.key,
             after: after.key,
             depths: snapshot.before.undo..after.undo,
             call,
             contexts,
+            memos,
         });
         if self.history.undo.len() > UNDO_LIMIT {
             self.history.undo.pop_front();
@@ -517,7 +527,8 @@ impl Session {
         self.walk_history(false)
     }
 
-    /// Reapply the last group taken back by server undo.
+    /// Reapply the last group taken back by server undo. A later call refused after it made a native step (a result
+    /// check failed) clears this branch, as QymCAD's own take-back does; the MCP server offers no redo (R7-4).
     pub fn redo(&mut self) -> Result<Undone> {
         self.walk_history(true)
     }
@@ -546,6 +557,7 @@ impl Session {
         let steps = group.depths.len();
         let call = group.call.clone();
         let context = group.contexts[usize::from(redo)].clone();
+        let memo = group.memos[usize::from(redo)].clone();
         if (start.key, start.undo) != expected || (redo && start.redo < steps) {
             return Err(Error::Invalid("this tool call is no longer reachable in native history".into()));
         }
@@ -583,6 +595,7 @@ impl Session {
         }
         self.work_in(&context);
         self.refresh_volumes();
+        self.split_memo = memo;
         self.observe_splits(false);
         Ok(Undone { call, rebuild: self.current_rebuild() })
     }

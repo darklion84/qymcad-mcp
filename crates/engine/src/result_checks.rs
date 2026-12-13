@@ -67,11 +67,13 @@ impl Session {
                         .collect();
                     let made: Vec<_> = derived.bodies().iter().filter(|(key, _)| key.node == node.id).map(|(_, body)| body).collect();
                     if let ([sheet], [result]) = (sheets.as_slice(), made.as_slice()) {
-                        let shape =
-                            |body: &qymcad_rebuild::BodyDerived| (body.built.faces().len(), body.built.edges().len(), mesh_area(body));
-                        let ((faces, edges, before), (_, _, after)) = (shape(sheet), shape(result));
-                        if (faces, edges) == (result.built.faces().len(), result.built.edges().len())
+                        let (faces, before, after) = (sheet.built.faces().len(), mesh_area(sheet), mesh_area(result));
+                        // R7-11: equal counts and an area within a tolerance relative to the sheet do not prove that
+                        // nothing was cut (a corner of 1e-6 mm² trimmed off a 1e8 mm² sheet keeps one face and four
+                        // edges). Untouched is also the same box and the same edge ends, to the app's point tolerance.
+                        if faces == result.built.faces().len()
                             && (after - before).abs() <= 1e-9 * before.max(1.0)
+                            && same_place(sheet, result)
                         {
                             out.insert(
                                 (node.id, "sheet-untouched"),
@@ -152,6 +154,25 @@ impl Session {
             .in_order()
             .any(|node| matches!(&node.kind, FeatureKind::Thicken(spec) if spec.join == qymcad_doc::ThickenJoin::Into(key.into())))
     }
+}
+
+/// Whether two bodies stand in the same place: the same display-mesh box and the same edges end to end, each point
+/// within the app's point tolerance (`qymcad_math::tol::SAME_POINT`).
+fn same_place(a: &qymcad_rebuild::BodyDerived, b: &qymcad_rebuild::BodyDerived) -> bool {
+    let near = |p: qymcad_math::Point3, q: qymcad_math::Point3| (p - q).length() <= qymcad_math::tol::SAME_POINT.mm;
+    let boxes = match (a.built.mesh().bounds(), b.built.mesh().bounds()) {
+        (qymcad_math::Box3::Spanned(p), qymcad_math::Box3::Spanned(q)) => near(p.min, q.min) && near(p.max, q.max),
+        (qymcad_math::Box3::Empty, qymcad_math::Box3::Empty) => true,
+        _ => false,
+    };
+    let ends = |body: &qymcad_rebuild::BodyDerived| body.built.edges().iter().map(|e| [e.start, e.end]).collect::<Vec<_>>();
+    let (mut left, right) = (ends(a), ends(b));
+    boxes
+        && left.len() == right.len()
+        && right.iter().all(|[p, q]| {
+            let found = left.iter().position(|[s, e]| (near(*s, *p) && near(*e, *q)) || (near(*s, *q) && near(*e, *p)));
+            found.map(|at| left.swap_remove(at)).is_some()
+        })
 }
 
 /// The area of a body's display mesh, mm2.

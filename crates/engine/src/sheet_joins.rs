@@ -164,7 +164,14 @@ impl Session {
         if key == sheet {
             return Err(Error::Invalid(format!("body {tool} cannot trim itself; `tool` is another body that cuts the sheet")));
         }
-        if self.body_owner(key) != self.body_owner(sheet) {
+        // A stored sheet or cutter past the rollback marker is not built: its Part is read from its maker (R7-6).
+        let (Some(by), Some(of)) = (self.stored_owner(key), self.stored_owner(sheet)) else {
+            return Err(Error::Invalid(format!(
+                "the sheet {} or the tool {tool} of this trim is no longer in the document; pick them again with `body` and `tool`",
+                BodyId::from(sheet)
+            )));
+        };
+        if by != of {
             return Err(Error::Invalid(format!("the sheet {} and the tool {tool} must belong to the same part", BodyId::from(sheet))));
         }
         Ok(key)
