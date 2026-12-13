@@ -424,3 +424,27 @@ fn nested_contour_pick_semantics() {
         s.extrude(&serde_json::from_value(json!({"sketch": sk, "profiles": ids, "height": 2, "op": "new_body"})).unwrap()).unwrap();
     close(body_volume(&s, body), 200.0, 1e-6, "nested contour fill volume");
 }
+
+/// The diameter rows of a sketch: value and formula, in the order of `sketch_info`.
+fn diameters(s: &Session, sk: Id) -> Vec<(usize, f64, Option<String>)> {
+    let detail = s.sketch_detail(sk).unwrap();
+    detail.constraints.iter().filter(|c| c.kind == "diameter").map(|c| (c.index, c.value.unwrap(), c.expr.clone())).collect()
+}
+/// The app writes the diameter of a pattern's copy as a number and keeps the formula of its laying beside it (`kept`);
+/// an edit of the copy's row lands on the source. `sketch_info` says a formula only where one drives - at the source -
+/// so a copy never shows the formula the source had when the copy was laid.
+#[test]
+fn a_copy_of_a_pattern_shows_no_formula_of_its_own() {
+    let mut s = Session::new_part().unwrap();
+    s.param_set("r", &4.0.into()).unwrap();
+    let sk = s.sketch_create(&xy(), None).unwrap();
+    let source = s.sketch_circle(sk, &n(0.0), &n(0.0), &e("2*r"), false).unwrap();
+    s.sketch_pattern_create(sk, &[source], &linear(n(3.0), n(0.0), n(20.0))).unwrap();
+    let rows = diameters(&s, sk);
+    let said: Vec<_> = rows.iter().map(|(_, value, expr)| ((value * 1e6).round() / 1e6, expr.clone())).collect();
+    assert_eq!(said, vec![(8.0, Some("2*r".to_owned())), (8.0, None), (8.0, None)]);
+    let copy = DimensionTarget::Sketch { sketch: sk, constraint: rows[2].0 };
+    s.dimension_set(&copy, Some(&n(9.0)), None).unwrap();
+    let said: Vec<_> = diameters(&s, sk).iter().map(|(_, value, expr)| ((value * 1e6).round() / 1e6, expr.clone())).collect();
+    assert_eq!(said, vec![(9.0, None), (9.0, None), (9.0, None)], "the edit of a copy's row is the source's");
+}
