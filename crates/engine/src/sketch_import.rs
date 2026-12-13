@@ -222,7 +222,7 @@ impl Session {
             }
             None => return Err(refusal(self, "QymCAD did not read the drawing")),
         }
-        let health = self.health();
+        let health = self.measured_health();
         let outcome = self.native.answer(PendingAnswer::Seat(seat));
         self.settle()?;
         let made = match outcome {

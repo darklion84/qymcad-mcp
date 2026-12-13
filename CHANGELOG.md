@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- Round D2 (R4 review). `import` refuses a STEP holding external references (APPLIED_DOCUMENT_REFERENCE,
+  PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS): QymCAD 0.2's reader opens the files they name itself, past the path
+  check; `doc_open` refuses a document whose embedded STEP holds them, as its rebuild re-reads the source.
+- Edits are refused when they turn a result false: a stitch that becomes a solid enclosing another volume (F-198), the
+  base of a boolean turned a sheet (F-205), a thicken welded into a solid that adds
+  no material or leaves separate solids, a recognised mesh no longer solid, a face_copy / offset_surface /
+  surface_replace / patch that keeps fewer of its stored faces or edges, a patch whose edges no longer close, a split
+  whose cuts are forgotten after a suppress or rollback (F-188; the server remembers them for the session only: a
+  document saved with the split suppressed opens without that memory). A profile operation on a sheet passes when
+  it changes the sheet (a hole cut in a surface) and is refused when it reports success with the sheet unchanged. `doc_open` reports a false stitch as a warning.
+  A fault a document already holds is matched by its finding, not its text: changed counts are not a new fault.
+- `recognise` is no longer refused for another node's old error. `trim` with only `keep` changed no longer needs its
+  cutter alive. `split_face` reads its result faces inside the call.
+- Import reads open without following a link and without waiting on a FIFO. `import_mesh` reads beside an OBJ only
+  `.mtl` files and beside a glTF only `.bin` buffers, one copy per name, and lists them in `side_files`; a 3MF whose
+  nested components multiply vertices past three a triangle is refused. `import` and `import_mesh` pass on QymCAD's
+  warning of products it did not read. `doc_info` `area_mm2` is described as measured on the display mesh.
 - `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
   every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
   manifold, one part). Names, colours, the Part tree, placements and units stay as QymCAD writes them; STL is

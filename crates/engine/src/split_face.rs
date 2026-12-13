@@ -75,14 +75,16 @@ impl Session {
         let before: Vec<TopoId> = self.topology(Some(source.into()), false)?.faces.iter().map(|f| f.id).collect();
         let part = self.body_owner(source);
         let args = json!({"name": options.name, "offset": options.offset});
+        // The faces of the result are read inside the call: a failed read takes the new node back with it (D2-10).
         let made = self.edit_group("split_face", args, |s| {
             let plane = s.feature_plane(&options.plane, source, "split_face")?;
             let spec =
                 FeatureKind::SplitFace(SplitFaceFeature { source: source.into(), plane, offset: Value::typed(options.offset.input()?) });
-            s.create_feature(part, spec, options.name.as_deref(), "split_face", json!(null))
+            let (feature, rebuild) = s.create_feature(part, spec, options.name.as_deref(), "split_face", json!(null))?;
+            let after: Vec<TopoId> = s.topology(Some(feature.into()), false)?.faces.iter().map(|f| f.id).collect();
+            Ok((feature, rebuild, after))
         });
-        let (feature, rebuild) = made.map_err(|error| self.splits_nothing(error, &options.plane))?;
-        let after: Vec<TopoId> = self.topology(Some(feature.into()), false)?.faces.iter().map(|f| f.id).collect();
+        let (feature, rebuild, after) = made.map_err(|error| self.splits_nothing(error, &options.plane))?;
         let mut added_faces: Vec<TopoId> = after.iter().copied().filter(|id| !before.contains(id)).collect();
         added_faces.sort_unstable();
         Ok(SplitFaceResult {
@@ -121,13 +123,14 @@ impl Session {
     /// block, XY 6 then XY 3: 14 faces, 10 distinct ids; the app only warns "Several faces share a persistent id").
     /// F-187: a plane within about 1e-5 mm of a face passes the kernel's own count while it splits nothing (XY 9.999999:
     /// 6 faces before and after, the area 1e-4 mm² smaller).
-    pub(crate) fn split_face_faults(&self) -> std::collections::BTreeSet<(qymcad_doc::Id<qymcad_doc::Node>, String)> {
+    /// Keyed by the finding, not by the text: the same fault with other counts is the same fault (D2-15).
+    pub(crate) fn split_face_faults(&self) -> crate::result_checks::Defects {
         let read = self.native.read();
         let derived = read.derived();
         let names = |key: qymcad_rebuild::BodyKey| -> Option<Vec<u64>> {
             derived.body(key).map(|body| body.built.faces().iter().map(|f| f.name.bits()).collect())
         };
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::result_checks::Defects::new();
         for node in read.doc().timeline().in_order() {
             let FeatureKind::SplitFace(spec) = &node.kind else { continue };
             if derived.nodes().get(&node.id).is_none_or(|built| built.outcome != qymcad_rebuild::NodeOutcome::Built) {
@@ -136,21 +139,21 @@ impl Session {
             let made = qymcad_rebuild::BodyKey { node: node.id, slot: qymcad_doc::BodySlot { index: 0 } };
             let (Some(before), Some(after)) = (names(spec.source.into()), names(made)) else { continue };
             let distinct = after.iter().collect::<std::collections::BTreeSet<_>>().len();
-            let message = if distinct < after.len() {
-                format!(
+            let (code, message) = if distinct < after.len() {
+                ("F-189", format!(
                     "the split leaves {} faces with only {distinct} distinct ids, so one face id would name two faces and a later tool, selection or export could take either. QymCAD 0.2 does this when a split crosses an earlier split of the same body (it warns \"Several faces share a persistent id\"); the next split must be a separate body: use `split` for that (F-189).",
                     after.len()
-                )
+                ))
             } else if after.len() <= before.len() {
-                format!(
+                ("F-187", format!(
                     "the split divided no face: the body has {} faces before and {} after. A plane within about 1e-5 mm of a face passes the app's own check and reports success while it splits nothing; near a face it also shrinks the body. Move the plane at least 1e-4 mm off the face or choose another plane (F-187).",
                     before.len(),
                     after.len()
-                )
+                ))
             } else {
                 continue;
             };
-            out.insert((node.id, message));
+            out.insert((node.id, code), message);
         }
         out
     }

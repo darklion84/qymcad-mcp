@@ -197,16 +197,21 @@ fn thicken_of_a_sheet_takes_either_sign_and_a_solid_stays_positive() {
         close(plate["volume_mm3"].as_f64().unwrap(), volume, "plate");
         assert!(bodies.iter().any(|b| b["sheet"] == true && b["name"] == "tube"), "the sheet stays in 0.2: {out}");
     }
-    // Beside the block the plate is welded onto it (inside the block here, so the block keeps its 16000 mm³) and the sheet stays.
+    // Beside the block the plate is welded onto it. Inside the block here it adds nothing (QymCAD 0.2 builds it green and
+    // the block keeps its 16000 mm³): refused (D2-11), the block and the sheet as they were. Was: accepted, 16000 mm³.
     let mut r = solid_then_sheet();
     // The solid keeps F-150.
     let e = refused(&mut r, "thicken", json!({"body": "block", "face": {"facing": "+z"}, "thickness": -1}));
     assert!(e.contains("F-150"), "{e}");
-    let out = call(&mut r, "thicken", json!({"body": "tube", "face": {"facing": "+x"}, "thickness": 1}));
-    let bodies = out["rebuild"]["bodies"].as_array().unwrap();
-    assert_eq!(bodies.len(), 2, "{out}");
-    close(body(&out["rebuild"], false)["volume_mm3"].as_f64().unwrap(), 16000., "block with the welded plate");
-    assert_eq!(body(&out["rebuild"], true)["name"], "tube");
+    let before = call(&mut r, "doc_info", json!({}));
+    let e = refused(&mut r, "thicken", json!({"body": "tube", "face": {"facing": "+x"}, "thickness": 1}));
+    assert!(e.contains("the plate adds no material to the solid it is welded into (16000.0 mm3 before, 16000.0 after)"), "{e}");
+    let info = call(&mut r, "doc_info", json!({}));
+    assert_eq!(info, before);
+    let bodies = info["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2, "{info}");
+    close(bodies.iter().find(|b| b["sheet"] == false).unwrap()["volume_mm3"].as_f64().unwrap(), 16000., "the block");
+    assert!(bodies.iter().any(|b| b["sheet"] == true && b["name"] == "tube"), "{info}");
 }
 
 /// TR 5, 7, 10: what the tool texts say about sheets (they are all the model has): the exact default-body rule, back-face culling in

@@ -38,7 +38,7 @@ pub(crate) fn read_checked(path: &Path, label: &str, limit: u64) -> Result<Vec<u
     if before.len() > limit {
         return Err(too_large(before.len().to_string()));
     }
-    let file = std::fs::File::open(path).map_err(cannot)?;
+    let file = open_final(path).map_err(cannot)?;
     let after = file.metadata().map_err(cannot)?;
     if !after.is_file() || after.dev() != before.dev() || after.ino() != before.ino() {
         return Err(Error::Invalid(format!("{label} changed while it was opened: {}", path.display())));
@@ -54,6 +54,85 @@ pub(crate) fn read_checked(path: &Path, label: &str, limit: u64) -> Result<Vec<u
     Ok(bytes)
 }
 
+/// `O_NOFOLLOW | O_NONBLOCK` of the platform (std names no such constants and the server takes no `libc`): the open
+/// refuses a symbolic link in the last component and does not wait on a FIFO (D2-6, R4-6).
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+const NO_FOLLOW_NO_WAIT: i32 = 0x0100 | 0x0004;
+#[cfg(target_os = "linux")]
+const NO_FOLLOW_NO_WAIT: i32 = 0o400000 | 0o4000;
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "linux")))]
+const NO_FOLLOW_NO_WAIT: i32 = 0;
+
+/// Opens `path` for reading without following a symbolic link at its end and without waiting on a FIFO; the caller
+/// checks the type and the size on the open file. The swap of a folder above it is not closed here (as in 0.1.1).
+fn open_final(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(NO_FOLLOW_NO_WAIT).open(path)
+}
+
+/// The entity types of a STEP file whose external references the pinned OCCT follows while QymCAD 0.2 transfers the
+/// file (`STEPConstruct_ExternRefs::LoadExternRefs` gathers exactly these, then `STEPCAFControl_Reader::Transfer` opens
+/// each file they name with `ReadFile`, outside the checked path, its folder and its byte limit: D2-1, R4-1), with the
+/// short names the reader also takes (`RWStepAP214_ReadWriteModule`).
+const STEP_EXTERNAL_REFERENCES: [&str; 4] =
+    ["APPLIED_DOCUMENT_REFERENCE", "APDCRF", "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS", "PDWAD"];
+
+/// The first entity type of the STEP text `bytes` through which the app's reader would open another file, if any. The
+/// keywords of the exchange structure are read outside its strings and comments; the geometry is not.
+pub(crate) fn step_external_reference(bytes: &[u8]) -> Option<&'static str> {
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\'' => {
+                // A string; '' inside it is one quote.
+                at += 1;
+                while at < bytes.len() {
+                    if bytes[at] == b'\'' {
+                        if bytes.get(at + 1) == Some(&b'\'') {
+                            at += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            b'"' => at += bytes[at + 1..].iter().position(|&b| b == b'"').map_or(bytes.len(), |end| end + 2),
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at += bytes[at + 2..].windows(2).position(|pair| pair == b"*/").map_or(bytes.len(), |end| end + 4);
+            }
+            byte if byte.is_ascii_alphabetic() => {
+                let start = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                // An enumeration (`.MILLI.`) or the exponent of a number (`1.E-07`) is no keyword.
+                let keyword = start == 0 || !matches!(bytes[start - 1], b'.' | b'0'..=b'9');
+                if keyword {
+                    let word = &bytes[start..at];
+                    if let Some(kind) = STEP_EXTERNAL_REFERENCES.iter().find(|kind| kind.as_bytes().eq_ignore_ascii_case(word)) {
+                        return Some(kind);
+                    }
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// Refuses a STEP file holding external references before the app reads it: QymCAD 0.2 offers no switch that keeps
+/// its reader from opening the files they name (D2-1). `what` names the file in the refusal, `exit` says what to do.
+pub(crate) fn refuse_step_external_references(bytes: &[u8], what: &str, exit: &str) -> Result<()> {
+    match step_external_reference(bytes) {
+        None => Ok(()),
+        Some(kind) => Err(Error::Invalid(format!(
+            "{what} holds external references ({kind}); external references are not read: QymCAD 0.2 would open the files they name itself, past the checked path, its folder and the byte limit; nothing was read, {exit}"
+        ))),
+    }
+}
+
 /// The side files a mesh names, for the app's reader: one name directly in the mesh's folder, a regular file and no
 /// symbolic link, read once, all of them together within `room` bytes. A name this refuses is told to the reader as
 /// missing and the refusal is kept, so the import is refused even where the reader would skip the file (an OBJ's
@@ -62,11 +141,25 @@ pub(crate) struct GuardedSide<'a> {
     folder: &'a Path,
     room: Cell<u64>,
     refused: RefCell<Option<Error>>,
+    /// The extensions a side file of this mesh may have (D2-8): `mtl` for an OBJ, `bin` for a glTF; and whether the
+    /// mesh needs them (a glTF's buffers hold its geometry: one of another kind is refused, not skipped).
+    kinds: &'static [&'static str],
+    needed: bool,
+    /// The bytes given for each name, so that a name read twice gives the reader and the document the same bytes.
+    given: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
+    /// Names the mesh gives that are no side file of its kind: not read.
+    skipped: RefCell<Vec<String>>,
 }
 
 impl<'a> GuardedSide<'a> {
-    pub(crate) fn new(folder: &'a Path, room: u64) -> Self {
-        Self { folder, room: Cell::new(room), refused: RefCell::new(None) }
+    pub(crate) fn new(folder: &'a Path, room: u64, kinds: &'static [&'static str], needed: bool) -> Self {
+        let (given, skipped) = (RefCell::default(), RefCell::default());
+        Self { folder, room: Cell::new(room), refused: RefCell::new(None), kinds, needed, given, skipped }
+    }
+
+    /// The names the mesh gave that were not read, each once.
+    pub(crate) fn skipped(&self) -> Vec<String> {
+        self.skipped.borrow().clone()
     }
 
     /// The first side file refused, if any.
@@ -85,6 +178,21 @@ impl SideFiles for GuardedSide<'_> {
             )));
             Err(missing.clone())
         };
+        if let Some(bytes) = self.given.borrow().get(&written) {
+            return Ok(bytes.clone());
+        }
+        let kind = Path::new(&written).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if !kind.is_some_and(|kind| self.kinds.contains(&kind.as_str())) {
+            if self.needed {
+                let kinds = self.kinds.iter().map(|k| format!(".{k}")).collect::<Vec<_>>().join(", ");
+                return refuse(format!("a side file of this mesh is a {kinds} file"));
+            }
+            let mut skipped = self.skipped.borrow_mut();
+            if !skipped.contains(&written) {
+                skipped.push(written.clone());
+            }
+            return Err(missing);
+        }
         let [file] = name.parts() else { return refuse("in a subfolder".into()) };
         let path = self.folder.join(file);
         match std::fs::symlink_metadata(&path) {
@@ -97,6 +205,7 @@ impl SideFiles for GuardedSide<'_> {
         match read_checked(&path, "mesh input", self.room.get()) {
             Ok(bytes) => {
                 self.room.set(self.room.get() - bytes.len() as u64);
+                self.given.borrow_mut().insert(written, bytes.clone());
                 Ok(bytes)
             }
             Err(Error::Invalid(why)) if why.contains("byte limit") => {
@@ -135,8 +244,9 @@ impl Session {
     /// Bring the staged model in through the import door and answer the app's question about its factor; `path` is the
     /// file asked for, named in refusals. The active part stays the one worked in (QymCAD 0.2 enters the part a model
     /// lands as; the server keeps the 0.1.1 behaviour, where tools without `body` keep their part). Call inside an edit
-    /// group, and drop any question left waiting afterwards.
-    pub(crate) fn land_model(&mut self, path: &Path, staged: &Path, factor: f64) -> Result<Vec<AnyId>> {
+    /// group, and drop any question left waiting afterwards. Returns what landed and the warnings the app said of this
+    /// import on its board (the products of a model file that came in empty: D2-12).
+    pub(crate) fn land_model(&mut self, path: &Path, staged: &Path, factor: f64) -> Result<(Vec<AnyId>, Vec<String>)> {
         let (told, names, context) = {
             let read = self.native.read();
             (read.board().told(), ShownNames::of(&read.doc(), &|name| words().name(name)), read.context().clone())
@@ -185,7 +295,7 @@ impl Session {
                 return Err(Error::Invalid(format!("cannot read import source: {why}")));
             }
         }
-        let health = self.health();
+        let health = self.measured_health();
         let scale = if factor == 1.0 { ImportScale::AsFile } else { ImportScale::Factor(ValueInput::Literal(factor)) };
         let outcome = self.native.answer(PendingAnswer::Scale(scale));
         self.settle()?;
@@ -198,12 +308,23 @@ impl Session {
         if self.native.read().context() != &context {
             self.native.navigate(ContextChange::To(context));
         }
-        Ok(made)
+        let warned = self
+            .native
+            .read()
+            .board()
+            .told_since(told)
+            .filter(|entry| entry.notice.tone == Tone::Warning)
+            .map(|entry| words().say(&entry.notice.phrase))
+            .collect();
+        Ok((made, warned))
     }
 
     /// Wait for the import job: until the app asks its question (it shows the model landed at the factor it starts
     /// from as a preview gesture, whose revision is not the head's, so [`Self::settle`] would not end) or, with nothing
-    /// asked, until the document settles.
+    /// asked, until the document settles. The 30 s are a limit on a wait without progress, not on the read: the session
+    /// runs its jobs inline (`RunMode::Inline`), so the native read itself runs inside `file()` before this wait, and the
+    /// server's own pre-read of a mesh (`read_mesh`, under the triangle and byte caps) runs before that; neither is cut
+    /// short by a clock (D2-7).
     fn settle_read(&mut self) -> Result<()> {
         let inactivity = std::time::Duration::from_secs(30);
         let mut last_progress = std::time::Instant::now();
@@ -251,5 +372,58 @@ impl Session {
             return Err(Error::Invalid(format!("object name `{name}` is interpreted as an id; choose a nonnumeric name")));
         }
         Ok(Some(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_external_reference;
+
+    /// D2-6 (R4-6): the open of the file read neither waits on a FIFO put in its place nor follows a link put there (the
+    /// type is checked before the open, and a swap in between is the race this closes); it answers at once.
+    #[test]
+    fn the_open_neither_waits_on_a_fifo_nor_follows_a_link() {
+        let dir = crate::test_scratch::path("d2-6-open");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("swapped.step");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let (sent, got) = std::sync::mpsc::channel();
+        let at = fifo.clone();
+        std::thread::spawn(move || sent.send(super::open_final(&at).map(|file| file.metadata().unwrap().is_file())));
+        let opened = got.recv_timeout(std::time::Duration::from_secs(3)).expect("the open of a FIFO answers at once");
+        assert!(!opened.unwrap_or(false), "a FIFO is no file");
+        // Unblock an open left waiting (without the fix), so that the thread ends; a writer that finds no reader is
+        // refused at once rather than waited for.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new().write(true).custom_flags(super::NO_FOLLOW_NO_WAIT).open(&fifo);
+        }
+        let target = dir.join("target.step");
+        std::fs::write(&target, "x").unwrap();
+        let link = dir.join("link.step");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::open_final(&link).is_err(), "a link put in the file's place is not followed");
+    }
+
+    /// D2-1: the keywords through which the reader opens another file are found in any spelling it takes; the same
+    /// words inside a string, a comment, or other entity types are not.
+    #[test]
+    fn external_references_are_told_by_the_entity_types_the_reader_follows() {
+        let found = |text: &str| step_external_reference(text.as_bytes());
+        assert_eq!(found("#90 = APPLIED_DOCUMENT_REFERENCE(#68,'',(#31));"), Some("APPLIED_DOCUMENT_REFERENCE"));
+        assert_eq!(
+            found("#74=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('1','',#70,#75,(#76));"),
+            Some("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS")
+        );
+        assert_eq!(
+            found("#5=(PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('1','',#70,#75,(#76)) X());"),
+            Some("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS")
+        );
+        assert_eq!(found("#9 = pdwad('1','',#70,#75,(#76));"), Some("PDWAD"));
+        assert_eq!(found("#9 = APDCRF(#68,'',(#31));"), Some("APDCRF"));
+        assert_eq!(found("#7 = PRODUCT('APPLIED_DOCUMENT_REFERENCE','it''s PDWAD','',(#8));"), None);
+        assert_eq!(found("/* APPLIED_DOCUMENT_REFERENCE */ #3 = DOCUMENT_FILE('x.stp','',$,#77,'',$);"), None);
+        assert_eq!(found("#24 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) ); #1 = X(1.E-07, \"0PDWAD\");"), None);
+        assert_eq!(found("#1 = EXTERNAL_SOURCE(IDENTIFIER('a.stp')); #2 = APPLIED_DOCUMENT_REFERENCE_X(#1);"), None);
     }
 }

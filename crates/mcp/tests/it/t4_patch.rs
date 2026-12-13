@@ -94,14 +94,23 @@ fn patch_over_a_hole_rim_and_thicken_close_the_loop() {
     assert_eq!(ring.len(), 1);
     let disc = call(&mut r, "patch", json!({"edges": ring}));
     assert!(disc["rebuild"].get("errors").is_none(), "{disc}");
-    // QymCAD 0.2: `area_mm2` is the area of the app's display mesh, a polygon inscribed in the circle: 312.989, 0.37 % below
-    // pi r^2. Was (0.1.1, the 0.005 mm reporting mesh): pi r^2 = 314.159 within 0.2.
+    // QymCAD 0.2: `area_mm2` is the area of the app's display mesh, a polygon inscribed in the circle, so it reads below pi r^2
+    // (312.989 here, 0.37 % low, as a regular 42-gon). Checked against pi r^2 (D2-14): an inscribed regular n-gon falls short
+    // by about 2 pi^2 / (3 n^2), under 0.5 % for n >= 37 (a chord per <= 9.7 degrees). Was: the observed 312.9888 within 0.01;
+    // before that (0.1.1, the 0.005 mm reporting mesh) pi r^2 within 0.2.
     let disc_area = area(&mut r, &disc["body"]);
-    assert!((disc_area - 312.9888).abs() < 0.01 && disc_area < std::f64::consts::PI * 100., "disc r10: {disc_area}");
+    let exact = std::f64::consts::PI * 100.;
+    assert!(disc_area < exact && exact - disc_area < 0.005 * exact, "disc r10: {disc_area} against pi r^2 {exact}");
     let info = call(&mut r, "doc_info", json!({}));
     assert_eq!(info["bodies"].as_array().unwrap().len(), 2);
-    // The lid: a plate of the disc closes the hole (thicken of a sheet takes the whole sheet).
-    let lid = call(&mut r, "thicken", json!({"body": disc["body"], "face": "largest", "thickness": 2}));
+    // A plate of the disc grown up out of the hole touches the block along the rim only: QymCAD 0.2 welds it into one body
+    // of two separate solids (D2-11): refused, the document unchanged. Was: accepted as one body of 9486.7 mm³.
+    let before = call(&mut r, "doc_info", json!({}));
+    let e = refused(&mut r, "thicken", json!({"body": disc["body"], "face": "largest", "thickness": 2}));
+    assert!(e.contains("2 separate solids (8858.4 mm3 before, 9486.7 after"), "{e}");
+    assert_eq!(call(&mut r, "doc_info", json!({})), before);
+    // The plug: a plate of the disc grown down into the hole closes it (thicken of a sheet takes the whole sheet).
+    let lid = call(&mut r, "thicken", json!({"body": disc["body"], "face": "largest", "thickness": -2}));
     assert!(lid["rebuild"].get("errors").is_none(), "{lid}");
     let info = call(&mut r, "doc_info", json!({}));
     let solids: Vec<&Value> = info["bodies"].as_array().unwrap().iter().filter(|b| b["sheet"] == false).collect();

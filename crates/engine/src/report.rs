@@ -185,7 +185,8 @@ pub(crate) struct Health {
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), and Split faces
     /// nodes that split nothing ([`Session::split_face_faults`]).
-    ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
+    /// Keyed by node and finding: an old fault whose counts change is not a new one (D2-15).
+    ranges: crate::result_checks::Defects,
     /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
     splits: crate::split::SplitBounds,
     array_sizes: BTreeMap<Id, u64>,
@@ -196,6 +197,10 @@ pub(crate) struct Health {
     conflicts: std::collections::BTreeSet<qymcad_doc::Id<qymcad_doc::JointRec>>,
     /// Profiles of operations and driven projections ([`Session::profile_health`]).
     pub(crate) profiles: crate::profile_rebind::ProfileHealth,
+    /// Results built green that are not what their operation means ([`Session::result_defects`]).
+    defects: crate::result_checks::Defects,
+    /// Stored selections of sheet tools, read only by [`Session::measured_health`] (empty otherwise).
+    picks: crate::result_checks::Picks,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -221,12 +226,19 @@ impl Session {
             axes: self.axis_sources(),
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
-            ranges: self.feature_ranges().into_iter().chain(self.split_face_faults()).collect(),
+            ranges: self
+                .feature_ranges()
+                .into_iter()
+                .map(|(node, message)| ((node, "range"), message))
+                .chain(self.split_face_faults())
+                .collect(),
             splits: self.split_bounds(),
             array_sizes: self.array_copy_faults(),
             cuts: self.split_face_cuts(),
             conflicts: self.joint_conflicts(),
             profiles: self.profile_health(),
+            defects: self.result_defects(),
+            picks: Default::default(),
         }
     }
 
@@ -261,12 +273,24 @@ impl Session {
         cascade
     }
 
-    pub(crate) fn check_health(&self, before: &Health) -> Result<()> {
+    pub(crate) fn check_health(&mut self, before: &Health) -> Result<()> {
         self.check_health_at_boundary(before, false)
     }
 
-    pub(crate) fn check_health_at_boundary(&self, before: &Health, batch: bool) -> Result<()> {
-        let now = self.health();
+    /// The pieces every built Split faces node cuts at the start of a call, remembered past its suppression (D2-3).
+    pub(crate) fn remember_split_cuts(&mut self, health: &Health) {
+        self.split_cuts_seen.extend(health.cuts.iter().map(|(node, cut)| (*node, cut.clone())));
+    }
+
+    /// [`Self::health`] with the kernel measurements of this revision read first, as the result checks need them.
+    pub(crate) fn measured_health(&mut self) -> Health {
+        self.refresh_volumes();
+        let picks = self.stored_picks();
+        Health { picks, ..self.health() }
+    }
+
+    pub(crate) fn check_health_at_boundary(&mut self, before: &Health, batch: bool) -> Result<()> {
+        let now = self.measured_health();
         let mut problems: Vec<_> = now
             .faults
             .iter()
@@ -301,11 +325,12 @@ impl Session {
             Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: was.moved_to(node.raw(), source) }.to_string())
         }));
         problems.extend(now.cuts.iter().filter_map(|(node, cut)| {
-            let was = before.cuts.get(node).filter(|was| *was != cut)?;
+            // A node not built before the call (suppressed, past the marker) is judged against what it cut last (D2-3).
+            let was = before.cuts.get(node).or_else(|| self.split_cuts_seen.get(node)).filter(|was| *was != cut)?;
             let message = crate::split_face::cuts_moved(was.len(), cut.len());
             Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string())
         }));
-        problems.extend(now.ranges.difference(&before.ranges).map(|(node, message)| {
+        problems.extend(now.ranges.iter().filter(|(key, _)| !before.ranges.contains_key(key)).map(|((node, _), message)| {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
         }));
         problems.extend(now.conflicts.difference(&before.conflicts).map(|joint| {
@@ -319,6 +344,10 @@ impl Session {
             let message = format!("hole point {point} produced no non-zero-area bore face");
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
         }));
+        problems.extend(now.defects.iter().filter(|(key, _)| !before.defects.contains_key(key)).map(|((node, _), message)| {
+            NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
+        }));
+        problems.extend(self.pick_problems(&before.picks, &now.picks));
         problems.extend(self.split_identity_changes(&before.splits, &now.splits));
         problems.extend(self.profile_problems(&before.profiles, &now.profiles));
         for (id, total) in now.array_sizes.iter().filter(|(id, count)| before.array_sizes.get(id) != Some(*count)) {
@@ -382,6 +411,11 @@ impl Session {
         }
         errors.extend(rebuild_problem(&health.ended).map(|message| NodeIssue { node: 0, name: "Document".into(), message }));
         warnings.extend(self.rounded_prism_sides());
+        warnings.extend(health.defects.iter().map(|((node, _), message)| NodeIssue {
+            node: node.raw(),
+            name: self.native_node_name(*node),
+            message: message.clone(),
+        }));
         let read = self.native.read();
         for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
             let message =
@@ -414,7 +448,10 @@ impl Session {
             return;
         }
         let mut pending = Vec::new();
-        for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none() && body.sheet != Sheetness::Mesh) {
+        let measured = |key: &BodyKey, body: &qymcad_rebuild::BodyDerived| {
+            (body.consumed_by.is_none() || self.measured_consumed(*key)) && body.sheet != Sheetness::Mesh
+        };
+        for (key, body) in read.derived().bodies().iter().filter(|(key, body)| measured(key, body)) {
             let Ok(kernel) = key.kernel() else {
                 continue;
             };

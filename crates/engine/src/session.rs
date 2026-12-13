@@ -82,6 +82,9 @@ pub struct Session {
     /// Shell and solid counts of current solid bodies, read with the volumes (sealed-void diagnostic).
     pub(crate) shells: BTreeMap<qymcad_rebuild::BodyKey, (u32, u32)>,
     pub(crate) volume_revision: Option<DocRev>,
+    /// The new pieces each Split faces node cut when it was last built at a call's start: kept while the node is
+    /// suppressed or past the rollback marker, so that building it again is judged against them (F-188, D2-3).
+    pub(crate) split_cuts_seen: BTreeMap<qymcad_doc::Id<qymcad_doc::Node>, std::collections::BTreeSet<u64>>,
 }
 
 impl fmt::Debug for Session {
@@ -128,6 +131,7 @@ impl Session {
             body_bounds: BTreeMap::new(),
             shells: BTreeMap::new(),
             volume_revision: None,
+            split_cuts_seen: BTreeMap::new(),
         };
         session.settle()?;
         Ok(session)

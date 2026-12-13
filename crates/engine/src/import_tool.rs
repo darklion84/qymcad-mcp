@@ -3,7 +3,7 @@
 
 use crate::error::Error;
 use crate::error::Result;
-use crate::session::{words, Rebuild, Session};
+use crate::session::{words, NodeIssue, Rebuild, Session};
 use crate::Id;
 use qymcad_doc::{AnyId, ComponentRec, FeatureKind, Id as NativeId, Name, Node};
 use serde::Serialize;
@@ -50,6 +50,15 @@ impl Session {
             _ => return Err(Error::Invalid("import path must end in .step, .stp, .iges or .igs".into())),
         }
         let bytes = crate::import_files::read_checked(path, "import source", MAX_EXACT_BYTES)?;
+        if qymcad_io::format_of_extension(&path.extension().unwrap_or_default().to_string_lossy())
+            .is_some_and(|format| format.id == qymcad_io::FormatId::Step)
+        {
+            crate::import_files::refuse_step_external_references(
+                &bytes,
+                &format!("import source {}", path.display()),
+                "the document is unchanged; export the assembly as one STEP file that holds its parts and import that",
+            )?;
+        }
         if !(scale.is_finite() && scale > 0.0) {
             return Err(Error::Invalid(format!("scale must be finite and positive, got {scale}")));
         }
@@ -64,7 +73,8 @@ impl Session {
         let result = self.edit_group("import", arguments, |s| {
             let landed = s.land_model(path, &staged, scale);
             s.drop_pending();
-            let landed = s.name_landing(&landed?, name)?;
+            let (made, warned) = landed?;
+            let landed = s.name_landing(&made, name)?;
             let indexes = s.landed_solids(&landed.nodes);
             if let Some(wanted) = &wanted {
                 let have: BTreeSet<u32> = indexes.values().copied().collect();
@@ -98,7 +108,9 @@ impl Session {
                     bbox: report.bbox_world,
                 });
             }
-            Ok(ImportResult { source: landed.source, feature: landed.top, bodies, warnings: rebuild.warnings.clone(), rebuild })
+            let mut warnings = rebuild.warnings.clone();
+            warnings.extend(warned.into_iter().map(|message| NodeIssue { node: landed.top, name: s.node_name(landed.top), message }));
+            Ok(ImportResult { source: landed.source, feature: landed.top, bodies, warnings, rebuild })
         });
         drop(stage);
         result

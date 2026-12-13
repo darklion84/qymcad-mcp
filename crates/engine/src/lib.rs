@@ -43,6 +43,7 @@ mod rename;
 mod render;
 mod reorder;
 mod report;
+mod result_checks;
 mod revolve;
 mod rollback;
 mod selection;

@@ -140,42 +140,8 @@ impl Session {
             sheets: parts.into_iter().map(Into::into).collect(),
             tolerance: qymcad_doc::Value::typed(tol.input()?),
         });
-        self.edit_group("stitch", json!({"name":name}), |s| {
-            let (id, report) = s.create_feature(owner, spec, name, "stitch", json!(null))?;
-            s.collapsed_stitch(id)?;
-            Ok((id, report))
-        })
-    }
-
-    /// F-198, as QymCAD 0.2 still shows it: a tolerance wider than the gap between two sheets glues them into a SOLID
-    /// that encloses nothing (two parallel 60 x 40 sheets 5 apart at tolerance 5.1: kernel volume 4000 mm³, area 4800
-    /// mm², green). A solid's kernel volume and the volume its own display mesh encloses agree within the mesh's error;
-    /// here they do not. Measured on the result, never built: the stitch is refused and rolled back.
-    fn collapsed_stitch(&mut self, feature: Id) -> Result<()> {
-        self.refresh_volumes();
-        let read = self.native.read();
-        let Some((key, body)) = read.derived().bodies().iter().find(|(key, _)| key.node.raw() == feature && key.slot.index == 0) else {
-            return Ok(());
-        };
-        let Some(kernel) = self.volumes.get(key).copied().filter(|_| body.sheet == Sheetness::Solid) else {
-            return Ok(());
-        };
-        let mesh: f64 = body
-            .built
-            .mesh()
-            .placed_triangles()
-            .map(|t| {
-                let [a, b, c] = t.corners;
-                (a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x)) / 6.0
-            })
-            .sum();
-        let (kernel, mesh) = (kernel.abs(), mesh.abs());
-        if (kernel - mesh).abs() <= 0.05 * kernel.max(mesh) + 1e-6 {
-            return Ok(());
-        }
-        Err(Error::Invalid(format!(
-            "the stitch gave a solid that is not one (kernel volume {kernel:.1} mm3, its faces enclose {mesh:.1} mm3): most likely the tolerance is wider than the gap between the sheets' edges, so it joined sheets that do not meet; use a smaller `tolerance` (F-198)"
-        )))
+        // F-198 (a false solid) is judged at the call boundary, on this and every later edit (`result_checks.rs`).
+        self.create_feature(owner, spec, name, "stitch", json!({"name":name}))
     }
 
     /// Replace the sheets of an existing Stitch node; the tolerance formula stays.
@@ -183,17 +149,18 @@ impl Session {
         let (node, kind) = self.surface_node(feature, "stitch")?;
         let FeatureKind::Stitch(mut spec) = kind else { unreachable!("checked kind") };
         spec.sheets = self.stitch_parts(parts, Some(node))?.into_iter().map(Into::into).collect();
-        self.edit_group("stitch", json!({"feature":feature}), |s| {
-            s.change_finish(node, FeatureKind::Stitch(spec), "stitch")?;
-            s.collapsed_stitch(feature)
-        })?;
+        self.change_finish(node, FeatureKind::Stitch(spec), "stitch")?;
         Ok((feature, self.current_rebuild()))
     }
 
     /// The body that cuts: a solid or a sheet (the app takes either), live, built before the node, not the trimmed sheet
-    /// itself and in the same Part as it (the kernel works in one part-local frame).
-    fn trim_tool(&self, tool: BodyId, sheet: BodyKey, node: Option<qymcad_doc::Id<Node>>) -> Result<BodyKey> {
-        let key = self.live_input(tool, node)?;
+    /// itself and in the same Part as it (the kernel works in one part-local frame). The cutter a Trim node holds already
+    /// is not judged live again: the Trim keeps it, and a later operation may consume it (D2-13).
+    fn trim_tool(&self, tool: TrimTool, sheet: BodyKey, node: Option<qymcad_doc::Id<Node>>) -> Result<BodyKey> {
+        let (key, tool) = match tool {
+            TrimTool::Given(tool) => (self.live_input(tool, node)?, tool),
+            TrimTool::Stored(key) => (key, BodyId::from(key)),
+        };
         if key == sheet {
             return Err(Error::Invalid(format!("body {tool} cannot trim itself; `tool` is another body that cuts the sheet")));
         }
@@ -208,7 +175,7 @@ impl Session {
     /// and the report.
     pub fn trim(&mut self, body: BodyId, tool: BodyId, keep: [f64; 3], name: Option<&str>) -> Result<(Id, Rebuild)> {
         let sheet = self.sheet_input(body, None, "the body to trim")?;
-        let tool = self.trim_tool(tool, sheet, None)?;
+        let tool = self.trim_tool(TrimTool::Given(tool), sheet, None)?;
         let keep = trim_keep(keep)?;
         let spec = FeatureKind::Trim(TrimFeature { sheet: sheet.into(), tool: tool.into(), keep });
         self.create_feature(self.body_owner(sheet), spec, name, "trim", json!({"name":name}))
@@ -232,7 +199,7 @@ impl Session {
             Some(body) => self.sheet_input(body, Some(node), "the body to trim")?,
             None => spec.sheet.into(),
         };
-        let tool = self.trim_tool(tool.unwrap_or_else(|| BodyKey::from(spec.tool).into()), sheet, Some(node))?;
+        let tool = self.trim_tool(tool.map_or(TrimTool::Stored(spec.tool.into()), TrimTool::Given), sheet, Some(node))?;
         if let Some(keep) = keep {
             spec.keep = trim_keep(keep)?;
         }
@@ -240,6 +207,12 @@ impl Session {
         self.change_finish(node, FeatureKind::Trim(spec), "trim")?;
         Ok((feature, self.current_rebuild()))
     }
+}
+
+/// The cutter of a Trim: one named by the call, or the one its node holds.
+enum TrimTool {
+    Given(BodyId),
+    Stored(BodyKey),
 }
 
 /// The point that says which piece of a trimmed sheet stays: three finite numbers, in the Part's own frame (the frame the
