@@ -6597,7 +6597,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Included flank angle, custom profile only, degrees (number or expression): 5° through 2.6 radians (about 148.97°). Default 60."
+      "description": "Included flank angle, custom profile only, degrees (number or expression): above 1° through 2.6 radians (about 148.97°). Default 60."
     },
     "body": {
       "anyOf": [

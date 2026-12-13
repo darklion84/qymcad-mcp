@@ -55,7 +55,7 @@ struct ThreadArgs {
     /// Root rounding radius, mm (number or expression). Default 0 uses the standard profile.
     #[serde(default)]
     root_r: Option<Num>,
-    /// Included flank angle, custom profile only, degrees (number or expression): 5° through 2.6 radians (about 148.97°). Default 60.
+    /// Included flank angle, custom profile only, degrees (number or expression): above 1° through 2.6 radians (about 148.97°). Default 60.
     #[serde(default)]
     angle: Option<Num>,
     /// Radial depth, custom profile only, mm (number or expression). Default 0 uses 0.6 pitch.

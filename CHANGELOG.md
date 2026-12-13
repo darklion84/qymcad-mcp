@@ -5,325 +5,314 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
-- Round F follow-up (review R9). Returning a Sweep after suppression or rollback compares path losses with the last
-  built path. Undo, redo and rejected edits restore that memory. An upgraded document can save to its original path
-  if the old file was moved away. An existing migration archive must match the opened original. The export
-  description distinguishes the reported Part override from written face colours.
-- Round F (review R8). An in-place save of a 0.1.x document checks that the target still matches the bytes opened before
-  replacing it or changing its backups. A previous backup kept after failed rollback survives startup cleanup.
-  Batch steps remember built splits even after Part copy and navigation, and deleting a split releases its memo
-  until undo. Sweep path checks run when the sweep builds, including when it comes back. Welded OBJ/3MF/GLB
-  preserve edges the input mesh already shares. STEP/3MF/GLB report the written Part colour override, or null
-  when absent, and warn if a repeated clone loses its override.
-- `docs/FINDINGS.md` is rewritten for QymCAD 0.2: every entry has a status on v0.2.0-dev.20261211 (fixed, live and
-  guarded, live and not guarded, property, not applicable, not rechecked), F-207 to F-223 are new, and a table of all
-  statuses closes the file.
-- Round E, group 2 (review R7: files, export, Part copies). `doc_open` reads the project once (at most 1 GiB, no
-  wait on a FIFO, no link followed once resolved) and QymCAD opens a private copy of exactly the bytes checked for
-  embedded STEP external references; the document's path stays the one given. A `doc_save` whose undoing fails too
-  says which backup is left changed and keeps the previous `.bak` where the error says. Joining points in OBJ/3MF/GLB
-  pairs two triangles on an edge only when they run it opposite ways, so a flipped triangle of a mesh body stays
-  apart. `export.bytes` is the size of the published (joined) file. A one-body clone written beside its source is
-  reported with the colour the file holds (the source's, in STEP/3MF/GLB) and a warning of what it lost (also the
-  name in 3MF). `part_copy` carries the names and hidden flags of consumed bodies too, so a body that comes back in
-  the copy keeps them. The several-body clone guard stays for every mesh format: QymCAD 0.2 writes the clone wrong in
-  OBJ and STL as well.
-- Round E1 (review R7, splits and call-boundary checks). The memory of splits (pieces and Split faces cuts) is kept at
-  every checked step: a split made, switched off, edited and switched on inside one `batch` is judged against the
-  pieces it had, and a refused batch or call takes its memory back. Undo and redo restore that memory with the
-  document, so a split brought back by undoing its deletion keeps its last pieces, and an undone edit past a split
-  never seen built leaves no mark. The side of a split piece is read from its own vertices, not the middle of its box
-  (an honest move of a tilted plane passed for a swap). `trim` with `feature` and a new `keep` while the stored
-  cutter stands past the rollback marker no longer panics. `dimension_set` on a thicken reads a built source's own
-  kind (a profile cut through a sheet leaves a sheet), and past the marker the operation's operand. A profile cut on a
-  sheet is called "untouched" only when the box and the edge ends also stay (a 1e-6 mm² corner trimmed off a
-  10 m sheet passed for a miss). A sweep path is checked pick by pick: a path already short that loses one more edge
-  is refused, and a short path is told as a warning.
+The server is now built on QymCAD v0.2.0-dev.20261211 and drives the app's own 0.2 operations. The tool list is the
+same 74 tools, but the same call can give another result in the places listed below (marked **Incompatible**). Files
+saved by QymCAD 0.2 and by this server are file format 3 and do not open in QymCAD 0.1.1. Files of QymCAD 0.1.x open
+here and are brought to format 3 (see the first section). The server and the QymCAD app must be the same release.
 
-- Round D1 (review R5, assemblies). `export` refuses a file holding a clone of a several-body Part together with its
-  source: QymCAD 0.2 writes every body of such a clone as the source's first body. `part_delete` refuses while other
-  Parts build on the Part (QymCAD 0.2 would delete them too) and names them. An edit, rollback or suppression that
-  takes away the face a joint, mate or relation stands on is refused atomically, as in 0.1.1.
-- A tool without `body` works in the active Part only (a body an import landed in its own Part still counts, as in
-  0.1.1); at the root of several Parts it asks for `body`. A mesh never becomes the default of a B-rep tool, and
-  `recognise` takes the last mesh.
-- Exact volumes stay after `part_new`, `part_place`, `part_instance`, `part_copy`, navigation and batches (they went
-  null). `part_copy` keeps body names and hidden flags, and refuses a source whose rollback marker puts operations
-  aside (QymCAD 0.2 copies without the marker). `part_copy`/`part_instance` refuse a name that reads as an id.
-  `part_place` refuses a Part a pattern of components lays, and any placement the solve does not reach.
-- doc_info describes its boxes as QymCAD 0.2 gives them (the kernel's exact B-rep box; bbox_world from the display
-  mesh) and says when the placement fields appear; the render caption no longer prints `-0`.
+### Files and upgrade of 0.1.x files
+- `doc_open` accepts files of QymCAD 0.1.x (file format 2), brings them to format 3 and rebuilds them with the 0.2
+  kernel. The result reports a note that says so and, when something has no place in 0.2, a warning naming what was
+  left out. Check volumes and bounding boxes against what you expect: a rebuild can differ.
+- Opening never writes to the file. `doc_open` reads the file once (a regular file, at most 1 GiB, never waiting on a
+  FIFO) and QymCAD opens a private copy of exactly those bytes; the document's path stays the one given. A document
+  whose embedded STEP holds external references (see Import) is refused.
+- The first `doc_save` over that same file writes format 3 and keeps the original: `<name>.qcad.pre-0.2.bak` holds the
+  original 0.1.x bytes (made once, never replaced) and `<name>.qcad.bak` the previous bytes, as on every save over an
+  existing file. The `doc_save` result carries a `note` naming the first. Saving to another path leaves the original
+  untouched and makes no `.pre-0.2.bak`.
+- That first save is refused, with nothing changed, when the file at the path no longer holds the bytes that were
+  opened (another program or session wrote it) or when a `.pre-0.2.bak` there already holds a different original: save
+  to another path or move the backup away. If the original was moved away, the file is saved without a migration
+  backup.
+- `doc_save` prepares the document and both backups beside the target before publishing, so a failed save changes no
+  backup. If putting the backups back also fails, the error says which backup is left changed and where the previous
+  `.bak` is kept. A replacement keeps the target's permissions. A document with no bodies replaces a file that holds
+  authored content (bodies, or sketches without bodies) only with `allow_empty: true`.
+- Known differences of upgraded files: a datum plane with two nonzero tilts, or a tilted plane on a turned parent, is
+  laid the 0.2 way and can stand elsewhere (F-208); the splines of a 0.1.0 file are not read, and the server warns per
+  sketch where drawn points stand on no curve and are tied by nothing (F-075); a formula dimension of zero size is left
+  out with a warning that says the parameter no longer drives that point.
+- The save note about edge anchors lost on open (F-166) is gone: QymCAD 0.2 opens them holding.
+- The server remembers the pieces of each `split` (and the cuts of `split_face`) for the session only. A document saved
+  with a split suppressed opens without that memory.
 
-- Joints (review R5 items 5-8, 12, 13): `joint_delete`, and `part_delete` of a joint's end, write the poses the solve
-  reached for the remaining Parts in the same call (native Pull, one undo step), so a door driven to -90° stays
-  turned instead of returning to its stored placement. `joint_limits` replacing both bounds writes the one that keeps
-  the range valid first, so `[0, 300]` → `{min: 400, max: 500}` and back pass. A Slider held as built travels along
-  the promised axis in the frame QymCAD measures it in (B's connector; its normal is reversed when that gives the
-  promised sense), or is refused before writing. A described joint anchor is stored as the pick it resolved to, and a
-  consumed body id is refused. An angle drive or limit formula outside (-180, 180] is refused at `joint_create` and at
-  any later call that takes it out (F-158). `joint_set`/`joint_limits` refuse joint kinds the server does not make
-  (Cylindrical and the like, from the app). The `joint_limits` description says which of at_limit/clamped is reported.
-- Round D2 (R4 review). `import` refuses a STEP holding external references (APPLIED_DOCUMENT_REFERENCE,
-  PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS): QymCAD 0.2's reader opens the files they name itself, past the path
-  check; `doc_open` refuses a document whose embedded STEP holds them, as its rebuild re-reads the source.
-- Edits are refused when they turn a result false: a stitch that becomes a solid enclosing another volume (F-198), the
-  base of a boolean turned a sheet (F-205), a thicken welded into a solid that adds
-  no material or leaves separate solids, a recognised mesh no longer solid, a face_copy / offset_surface /
-  surface_replace / patch that keeps fewer of its stored faces or edges, a patch whose edges no longer close, a split
-  whose cuts are forgotten after a suppress or rollback (F-188; the server remembers them for the session only: a
-  document saved with the split suppressed opens without that memory). A profile operation on a sheet passes when
-  it changes the sheet (a hole cut in a surface) and is refused when it reports success with the sheet unchanged. `doc_open` reports a false stitch as a warning.
-  A fault a document already holds is matched by its finding, not its text: changed counts are not a new fault.
-- `recognise` is no longer refused for another node's old error. `trim` with only `keep` changed no longer needs its
-  cutter alive. `split_face` reads its result faces inside the call.
-- Import reads open without following a link and without waiting on a FIFO. `import_mesh` reads beside an OBJ only
-  `.mtl` files and beside a glTF only `.bin` buffers, one copy per name, and lists them in `side_files`; a 3MF whose
-  nested components multiply vertices past three a triangle is refused. `import` and `import_mesh` pass on QymCAD's
-  warning of products it did not read. `doc_info` `area_mm2` is described as measured on the display mesh.
-- Round D3. Sketch-pattern edits: a profile cut from a grid copy keeps its row and column (a vanished cell is
-  refused); an extrude made without `profiles` takes the rings a pattern gains or loses; contour losses are compared
-  by id; a kept id that now names a region of other copies is refused; a projection of a modifier's own edge is
-  refused when the modifier is suppressed (its body passes through without that edge).
-- Round D3. `split` pieces coming back from past the history marker or from suppression are checked against their
-  last pieces (refused: recreate the split); a plane moved through the body keeps its sides instead of a false
-  refusal. `facing` is always stored as the planar faces it found (picks).
-- Round D3. Refused at the call boundary: a revolve axis that leaves the sketch plane, a sweep path that loses
-  edges, a sketch pattern grown past 1000 by `param_set`, a depth formula on a standard thread. A sheet thickened
-  past the marker is judged as a sheet. The native-history reserve covers one projection step per sketch.
-- Round D3. `doc_save` prepares the document and both backups before publishing; a failed save changes no backup.
-  Tangency left out as held is measured as the angle between the selected curves; ellipses and splines say
-  "not verified". Texts: circular-array whole turn (within 0.001 deg), export of a hidden body, thread fit,
-  feature_suppress/feature_delete projections, split timeout, the 0.1.0 spline guess, the corner refusal.
-
-- `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
-  every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
-  manifold, one part). Names, colours, the Part tree, placements and units stay as QymCAD writes them; STL is
-  unchanged. An export the server cannot lay exactly as QymCAD did is refused and nothing is published.
-- `dimension_set` resizes text through its `height` key (value, formula or name): QymCAD 0.2 names letter contours
-  by text and loop, so the edit matches a fresh build (F-097, F-098 fixed in 0.2).
-- Port native sketch drawing and constraints, extrusion, topology, selection, fillets and staged exchange export
-  to QymCAD 0.2. Descriptive fillets keep native queries where supported.
-- Face, edge and vertex IDs use decimal strings. Secondary output bodies use `{"node": n, "slot": k}`.
-- A reversed `extrude` exposes its signed first length. The second length `down` is positive at creation.
-  Both direct and parameter edits accept negative `down`, with magnitude greater than 1e-9 mm.
-- **Incompatible:** sketch-pattern step results give the spacing that formulas read and the row's direction.
-  A negative literal or formula at creation or edit sets the direction against the sketch axis.
-- Model edits stop before native history can evict their rollback boundary. Selected-body exports publish
-  only after restoring visibility.
-- Hole, shell and sweep store the persistent picks resolved at creation. Rebuilds reject invalid hole
-  recesses, chamfer reference faces and thread profiles. Split guards the identities of its output slots.
-- Circular arrays use Part axes, accept 1..=360°, and count a span from 359.9° as a full turn.
-  The 1000-copy cap applies to parameter edits.
-- A sketch has one id and one name: the id of its timeline node (also in `sketch_*`, `doc_info`, `feature_delete`,
-  history and `batch.created`); a name given at creation goes to both the node and the sketch record, as the app's
-  rename does.
-- Selections refuse explicit ids that are not current faces/edges of the addressed body (with the 0.1.1 message),
-  at any depth, and picks QymCAD would not resolve back to the same elements. Topology ids accept only the canonical
-  decimal form. `"largest"` edges refuses a body with an edge QymCAD gives no length.
-- The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
-- `export` lists shown bodies a STEP file leaves out (`left_out`) and marks bodies a mesh file takes from their
-  display mesh (`written_from_display_mesh`).
+### Sketches
+- A sketch has one id and one name: the id of its timeline node (in `sketch_*`, `doc_info`, `feature_delete`, history
+  and `batch.created`). A name given at creation goes to both; renaming either renames both (see Rename, colour and
+  measure). `sketch_create` refuses a name with leading or trailing whitespace.
+- **Incompatible:** `sketch_create` on a face gives x/y as the face is seen from outside: -Z: +X/-Y, -X: -Y/+Z,
+  +Y: -X/+Z (0.1.1: -Z: +Y/+X, -X: +Z/+Y, +Y: +Z/+X; the other faces are as before). Read `sketch_info.world_frame`.
 - **Incompatible:** QymCAD 0.2 has no zero distance dimension. A sketch coordinate given as a formula that is 0 is
   refused (pass the number 0 instead), and a later `param_set` or `dimension_set` that takes a formula coordinate to
-  zero is refused and rolled back; QymCAD 0.1.1 accepted both. A formula coordinate that would change sign is
-  refused as before. A 0.1.1 file that holds a formula dimension of zero size opens with that dimension left out
-  and a warning that says so: the parameter no longer drives that point.
-- A change of a sketch pattern's count or step (`param_set`, `dimension_set`, `sketch_pattern` update, also in a
-  batch) keeps the operations built on it whole, as 0.1.1 did: QymCAD 0.2 lays the copies again under new contour ids
-  and an operation would keep the source contour alone, so the server takes each profile up again in the same call
-  and undo step, by pattern instance. An operation that held every contour of the pattern holds every contour of the
-  new count; a picked copy follows its instance.
-- An edit after which an operation would lose contours of its profile (an instance a picked copy no longer has, a
-  removed curve, an island made construction: 0.1.1 F-168) or a projection would lose the edges it follows (F-140, a
-  removed edge) is refused atomically with what happened and what to do. A document opened with such losses is
-  reported, not refused; an edit that does not add to them passes.
-- `facing` selects planar faces only, as 0.1.1 did in effect: QymCAD 0.2 judges a face by its mean mesh normal, so a
-  rounded rim (mean normal along the axis) or a full cylinder or torus (sign set by mesh noise) could land in `+z`.
-  While the app's query finds planes alone it is stored as a description; otherwise as the picked planes.
-- `sketch_constrain` tangent that QymCAD 0.2 judges held already while the curves still cross (a line ending on an
-  arc's end, F-041) is refused atomically instead of answered "the constraint already holds".
-- A sketch corner (`sketch_edit` op corner) that would add redundant constraints (the new centre on a point standing
-  there, F-090) is refused atomically; 0.1.1 set such a point aside by 1 µm.
-- Opening a file brought from an earlier format warns per sketch of drawn points on no curve and tied by nothing: in
-  a QymCAD 0.1.0 file they are the nodes of splines QymCAD 0.2 does not read (F-075), as 0.1.1 warned.
-- `part_place` warns when other Parts hold projections from the placed Part: they keep their place until it rebuilds
-  (F-109).
-- **Incompatible:** `feature_delete` refuses while a surviving parameter or formula reads a named dimension of a
-  feature it would delete ("named dimension `x` is used by parameter `y`; change those first"): QymCAD 0.2 takes the
-  names off with the feature. 0.1.1 deleted and kept the stale name.
-- `sketch_edit` offset refuses a `toward` point equally near both sides again ("offset side is ambiguous"), where
-  QymCAD 0.2 alone would take the left side.
-- `sketch_import` lays a drawing on a planar face (`plane: {body, face}`), as the QymCAD 0.2 import does.
-- `sketch_project` takes an edge of a body built after the sketch, as the QymCAD 0.2 app does; a projection whose
-  source edge is gone stays associated (`projection_state: "unknown"`, `driven: true`), 0.1.1 detached it.
-- An offset circle's distance is the app's edge distance between the centres (`edge_distance` in `sketch_info`);
-  0.1.1 rewrote it to `curve_distance`.
-- Port `revolve`, `plane_offset` (base, datum plane and face), `datum_point`, `datum_axis`, `chamfer`, `hole` (face and
-  sketch points), `shell`, `primitive` and `body_boolean` to QymCAD 0.2. Results of picks report `selection_storage`.
-- **Incompatible:** `primitive` makes one native node that adds to the Part's body, as the QymCAD 0.2 primitive
-  command does; there are no separate Move and union nodes, `body` is the primitive's node, and `feature_delete` of
-  a primitive needs no cascade. A primitive apart from the Part's body becomes slot 1 of its node (0.1.1: one body
-  of two pieces).
-- **Incompatible:** primitive sizes follow QymCAD 0.2's limits: lengths up to 10000 mm (0.1.1: 100000), a torus tube
-  under its ring, a cone with equal radii builds (0.1.1 refused it, F-182), and a fractional side count reached through
-  a parameter is rounded by QymCAD (a typed one is still refused); the result's `rebuild.warnings` names the number
-  the formula gives and the side count built. A vertex placement takes any vertex QymCAD builds,
-  the single vertex of a circle and of a seam included.
-- **Incompatible:** `shell` with `side` outward or centred closes the wall with sharp joins (QymCAD 0.2 has no join
-  choice): an open-top 40×30×20 box, 2 mm outward, is 8912 mm³ (0.1.1: 8707.906 with rounded edges and corners).
-- **Incompatible:** a `datum_point` vertex or a `datum_axis` edge/face must lie on the active Part's body (its last
-  solid): QymCAD 0.2 holds a Part's datum to that body. A datum on another body of the Part is refused as not
-  available in QymCAD 0.2.
-- **Incompatible:** hole recesses, diameters and depths below 0.1 mm are refused by QymCAD 0.2 (0.1.1 took any positive
-  value). A hole given by `at` is stored as a shift from the face's centre, the only position a QymCAD 0.2 face
-  hole has: when a later edit grows the face on one side, the hole moves with the face's centre.
-- `dimension_set` reaches a manual `datum_axis`'s point and direction (keys `ox`, `oy`, `oz`, `dx`, `dy`, `dz`, numbers
-  or formulas), which QymCAD 0.2 holds as values; a zero direction is refused. Axes on points, an edge or a face hold no
-  numbers and stay refused.
-- Edits that QymCAD 0.2 builds but the 0.1.1 server refused are refused again, atomically: a later edit that changes
-  the number of pieces of a `body_boolean` ("output count changed from 2 to 1 … recreate the boolean"); an edit that
-  leaves a sketch-point `hole` site without a bore; an edit that takes away the face (or edge) a `datum_axis` follows
-  while the body stays, where QymCAD 0.2 would move the axis to a neighbouring face with only a warning (F-176). An
-  edit that collapses the two points of an axis (F-172) or removes the edge under an axis or a vertex point is refused
-  by QymCAD 0.2 itself ("could not be placed", "not found") and rolled back.
-- A `revolve` about a world axis or `origin` + `dir` makes its own datum axis each time (0.1.1 reused an identical
-  one).
-- `chamfer_info.reference_face` is a face id string, like every face id.
-- **Incompatible:** a reversed `revolve` angle is QymCAD's signed angle in `dimension_set` and `named_dimensions`,
-  like the height of a reversed `extrude`.
-- **Incompatible:** a reversed `extrude` height is QymCAD's signed distance everywhere: `dimension_set`, its result
-  and `named_dimensions` show the negative number formulas read (`Depth` of a reversed height 4 is -4), and a
-  positive value grows along the sketch normal. QymCAD 0.2 has no side flag on a one-sided prism; 0.1.1 and the first
-  port showed a positive length.
-- A pattern's `dx`/`dy` keep their sign in `sketch_pattern`, `dimension_set` and its result
-  (QymCAD stores the length and the row's way); `dimension_set` on `count`/`count2` keeps the 2..=1000 rules.
+  zero is refused and rolled back; 0.1.1 accepted both. A formula coordinate that would change sign is refused as
+  before.
 - A polar `arc` holds its radius formula as the app's radius dimension and its ends on their rays; formula end angles
   are refused, as are formulas in a dimensioned `ellipse_arc` and its `w`/`h`/`turn` edits (QymCAD 0.2 holds no end
   angle of an elliptical arc).
-- A call that changes nothing adds no undo step.
-- Port `linear_array`, `circular_array`, `mirror`, `move`, `split`, `measure`, `rename` and `appearance` to QymCAD
-  0.2. Their body arguments take output slots (`{"node": n, "slot": k}`) in arrays, mirror, move and split; measure,
-  rename and appearance find a piece by its name. `dimension_set` edits array `dx`/`dy`/`dz`/`count` (`dx2`…`count2`),
-  circular `count`/`angle`, Move `dx`/`dy`/`dz` and split `offset`.
+- `dimension_set` resizes text through its `height` key (value, formula or name); QymCAD 0.2 names letter contours by
+  text and loop, so the edit matches a fresh build (F-097, F-098).
+- `sketch_constrain` tangent that QymCAD judges held already while the curves still cross (a line ending on an arc's
+  end, F-041) is refused atomically instead of answered "the constraint already holds". A tangency left out as held is
+  measured as the angle between the selected curves; for ellipses and splines the reply says it is not verified.
+- `sketch_edit` corner that would add redundant constraints (the new centre on a point standing there, F-090) is
+  refused atomically; 0.1.1 set such a point aside by 1 µm. `offset` refuses a `toward` point equally near both sides
+  ("offset side is ambiguous"), where QymCAD 0.2 alone would take the left side. An offset circle's distance is the
+  app's edge distance between the centres (`edge_distance` in `sketch_info`); 0.1.1 rewrote it to `curve_distance`.
+- `sketch_import` lays a drawing on a planar face (`plane: {body, face}`), as the QymCAD 0.2 import does.
+- `sketch_project` takes an edge of a body built after the sketch, as the app does, and a body of another Part is
+  carried through the Parts' placements. A projection whose source edge is gone stays associated
+  (`projection_state: "unknown"`, `driven: true`); 0.1.1 detached it. A projection of a modifier's own edge is refused
+  when the modifier is suppressed (its body passes through without that edge).
+- **Incompatible:** sketch-pattern step results give the spacing that formulas read and the row's direction. `dx`/`dy`
+  keep their sign in `sketch_pattern`, `dimension_set` and its result; a negative literal or formula, at creation or on
+  edit, sets the direction against the sketch axis. `count`/`count2` keep the 2..=1000 rule, and a pattern grown past
+  1000 copies by `param_set` is refused.
+- A change of a sketch pattern's count or step (`param_set`, `dimension_set`, `sketch_pattern` update, also in a
+  batch) keeps the operations built on it whole, as 0.1.1 did: QymCAD 0.2 lays the copies again under new contour ids,
+  so the server takes each profile up again in the same call and undo step, by pattern instance. An operation that
+  held every contour of the pattern holds every contour of the new count; a picked copy follows its instance; a profile
+  cut from a grid copy keeps its row and column (a vanished cell is refused). An `extrude` made without `profiles`
+  takes the rings a pattern gains or loses.
+- An edit after which an operation would lose contours of its profile (an instance a picked copy no longer has, a
+  removed curve, an island made construction: F-168; a kept id that now names a region of other copies) or a projection
+  would lose the edges it follows (F-140) is refused atomically with what happened and what to do. A document opened
+  with such losses is reported, not refused; an edit that does not add to them passes.
+
+### Features
+- A tool without `body` works in the active Part only, on its last solid; a sheet is the default only when it is the
+  document's only body. A body an import landed in its own Part still counts. At the root of several Parts a tool asks
+  for `body`. A mesh never becomes the default of a B-rep tool, and `recognise` takes the last mesh.
+- Body arguments also take an output slot, `{"node": n, "slot": k}`, in arrays, `mirror`, `move` and `split`;
+  `measure`, `rename` and `appearance` find a piece by its name.
+- **Incompatible:** the height of a reversed `extrude` is QymCAD's signed distance everywhere (`dimension_set`, its
+  result and `named_dimensions`): `Depth` of a reversed height 4 is -4, and a positive value grows along the sketch
+  normal. QymCAD 0.2 has no side flag on a one-sided prism; 0.1.1 showed a positive length. The second length `down`
+  is positive at creation (greater than 1e-9 mm); on later edits, direct or by parameter, both lengths are signed: a
+  negative height goes to the other side and a negative `down` lifts the body off the sketch plane. A reversed
+  `revolve` angle is signed in the same way. A `revolve` axis that leaves the sketch plane is refused. A `revolve`
+  about a world axis or `origin` + `dir` makes its own datum axis each time (0.1.1 reused an identical one).
+- `sweep` refuses a path that loses edges after an edit, comparing with the last built path (also when the sweep comes
+  back from suppression or rollback); a path already short that loses one more edge is refused, and a short path is
+  told as a warning.
+- `hole`, `shell` and `sweep` store the persistent picks resolved at creation. Rebuilds refuse invalid hole recesses,
+  chamfer reference faces and thread profiles. `chamfer_info.reference_face` is a face id string.
+- **Incompatible:** hole recesses, diameters and depths below 0.1 mm are refused (0.1.1 took any positive value). A hole
+  given by `at` is stored as a shift from the face's centre, the only position a 0.2 face hole has: when a later edit
+  grows the face on one side, the hole moves with the face's centre. A hole whose face was given by a description keeps
+  the description; moving it where the description matches several faces is refused (pick the face by id). An edit that
+  leaves a sketch-point hole site without a bore is refused.
+- **Incompatible:** `shell` with `side` outward or centred closes the wall with sharp joins (QymCAD 0.2 has no join
+  choice): an open-top 40×30×20 box, 2 mm outward, is 8912 mm³ (0.1.1: 8707.906 with rounded edges and corners).
+- **Incompatible:** `primitive` makes one native node that adds to the Part's body, as the app's primitive command does;
+  there are no separate Move and union nodes, `body` is the primitive's node, and `feature_delete` of a primitive needs
+  no cascade. A primitive apart from the Part's body becomes slot 1 of its node (0.1.1: one body of two pieces).
+- **Incompatible:** primitive sizes follow QymCAD 0.2's limits: lengths 0.1..=10000 mm (0.1.1: up to 100000), a torus
+  tube under its ring, a cone with equal radii builds (0.1.1 refused it, F-182). A fractional side count reached
+  through a parameter is rounded by QymCAD (a typed one is still refused); `rebuild.warnings` names the number the
+  formula gives and the side count built. A vertex placement takes any vertex QymCAD builds, the single vertex of a
+  circle and of a seam included.
+- **Incompatible:** a `datum_point` vertex or a `datum_axis` edge/face must lie on the active Part's body (its last
+  solid); a datum on another body of the Part is refused as not available in QymCAD 0.2. `dimension_set` reaches a
+  manual `datum_axis`'s point and direction (keys `ox`, `oy`, `oz`, `dx`, `dy`, `dz`, numbers or formulas; a zero
+  direction is refused); axes on points, an edge or a face hold no numbers. An edit that takes away the face or edge a
+  `datum_axis` follows while the body stays is refused atomically (F-176); one that collapses the two points of an axis
+  (F-172) or removes the edge under an axis or a vertex point is refused by QymCAD ("could not be placed",
+  "not found") and rolled back.
+- **Incompatible:** `plane_offset` tilts by the QymCAD 0.2 rule: Tilt Y turns about the plane's Y axis as Tilt X left
+  it (0.1.1: about the original Y), and a child datum is laid on its parent's frame with the parent's Turn. The same
+  numbers give another plane when both tilts are nonzero or a tilted child has a turned parent; a 0.1.1 file opens with
+  its numbers kept, laid the 0.2 way.
 - **Incompatible:** a `circular_array` angle under a full turn is the span of the copies: QymCAD 0.2 spaces them
-  angle/(count−1) apart, the last one at the angle (3 copies over 90° stand at 0°, 45°, 90°; 0.1.1: 0°, 30°, 60°).
-- **Incompatible:** a `mirror` or `split` plane given by a face must be a face of the body it acts on; QymCAD 0.2
-  reads the plane face on that body. A face of another body is refused as not available in QymCAD 0.2.
+  angle/(count-1) apart, the last at the angle (3 copies over 90 degrees stand at 0, 45 and 90; 0.1.1: 0, 30, 60).
+  Arrays use the Part's axes, `angle` is 1..=360, and a span within 0.001 degrees of 360 is a whole turn
+  (angle/count apart). The 1000-copy cap also applies to parameter edits. `dimension_set` edits array
+  `dx`/`dy`/`dz`/`count` (`dx2`..`count2`), circular `count`/`angle`, Move `dx`/`dy`/`dz` and split `offset`.
+- A repeated numeric `move` stores the sum as a number, as the app's own accumulation does; a formula step keeps
+  `(previous) + (step)`. **Incompatible:** `move` of a mesh body is refused ("... is not available in QymCAD 0.2"):
+  recognise the mesh first.
+- **Incompatible:** `mirror` or `split` with a plane given by a face needs a face of the body it acts on (QymCAD 0.2
+  reads the plane face on that body); a face of another body is refused.
 - **Incompatible:** `split` pieces are the output slots of the split node, bottom to top along the plane normal; the
-  first piece has the node's id, the others `{"node", "slot"}`. In results a piece's `name` is its piece name.
+  first piece has the node's id, the others `{"node", "slot"}`; a piece's `name` is its piece name. A later edit that
+  changes the piece count, or after which the pieces can no longer be told apart, is refused (recreate the split), as
+  is a piece coming back from past the rollback marker or from suppression that differs from its last pieces. A plane
+  moved honestly through the body keeps its sides. A `split_face` edit that moves the plane out of the body fails with
+  QymCAD's own reason ("The plane does not cross any face of the body ...").
+- A later edit that changes the number of pieces of a `body_boolean` is refused ("output count changed from 2 to 1 ...
+  recreate the boolean").
+- **Incompatible:** a negative `draft` angle is refused ("not available in QymCAD 0.2"): `draft` takes 0 < angle <= 60;
+  use `flip: true` for the other lean (0.1.1: angle -a equals angle a with flip).
+- **Incompatible:** `thicken` of a sheet keeps the sheet and welds the plate onto the Part's solid (alone when the Part
+  has none), as the app does; 0.1.1 consumed the sheet and joined only a touching solid. A sheet's thickness is limited
+  to 1000 mm (0.1.1: 100000). Draft angle, thicken thickness, push distance and every thread number reach
+  `dimension_set` and `named_dimensions`.
+- **Incompatible:** `thread` no longer lowers the default fit 0.2 to keep the groove open, and an explicit fit above
+  the old relief limit is accepted: QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for
+  (`radial_relief`). `fit_reason` says "App default 0.2 mm" or "Explicit fit". A depth formula on a standard thread is
+  refused. A custom flank angle must be above 1 degree and at most 2.6 rad (about 149 degrees); runouts and rounding
+  radii are checked by QymCAD itself.
+- **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole (0.1.1 refused the
+  re-pick).
+
+### Selections and topology ids
+- Face, edge and vertex ids are decimal strings of QymCAD's persistent names (0.1.1: small integers); a JSON number is
+  refused and only the canonical decimal form is accepted. An id is valid for one body: re-read `topology` after every
+  feature, as before.
+- Selections refuse explicit ids that are not current faces/edges of the addressed body (with the 0.1.1 message), at
+  any depth, and picks QymCAD would not resolve back to the same elements. `"largest"` edges refuses a body with an edge
+  QymCAD gives no length.
+- A description is stored as a native query that follows the model; `facing`, `kind`, `along` and edge
+  `extreme`/`largest` are frozen to picks when made. Results report `selection_storage`. `concave`/`convex` use the
+  app's smooth-junction limit (about 1.5 degrees).
+- `facing` selects planar faces only, as 0.1.1 did in effect: QymCAD 0.2 judges a face by its mean mesh normal, so a
+  rounded rim or a full cylinder or torus could otherwise land in `+z`.
+- `topology` face areas come from the display mesh (a cylinder side reads 0.085% low).
+
+### Assemblies and joints
+- Anchor `body` takes a body id, `{node, slot}` or a name; anchor faces and edges are decimal strings. A described
+  anchor is stored as the pick it resolved to; a consumed body id is refused.
+- **Incompatible:** a Part name a sibling Part already shows is refused (the app's rename door); `part_copy` and
+  `part_instance` also refuse a name that reads as an id. `joint_create` with `name` and `rename` of a joint are
+  refused: QymCAD 0.2 names a joint by its kind and number ("Slider 1").
+- **Incompatible:** `joint_create` grounds A's Part when nothing is grounded and no longer requires a grounded A or a
+  free B, as the app does. Grounding a jointed Part (or any edit) after which the solve cannot hold a joint is refused
+  as a conflict. An edit, rollback or suppression that takes away the face a joint, mate or relation stands on is
+  refused atomically.
+- An angle drive or limit formula outside (-180, 180] is refused at `joint_create` and at any later call that takes it
+  out (F-158). `joint_set` and `joint_limits` refuse joint kinds the server does not make (Cylindrical and the like,
+  from the app).
+- A Slider held as built travels along the promised axis in the frame QymCAD measures it in (B's connector; its normal
+  is reversed when that gives the promised sense), or is refused before writing.
+- **Incompatible:** a number past a joint limit is refused with the app's words (0.1.1 clamped it). A formula past a
+  limit, or a limit narrowed under a drive, is held at the limit and reported as `clamped`; a bound past the current
+  travel moves the Part to it (`at_limit`). Crossed limits are refused with the app's words. `joint_limits` with
+  `null` takes the bound off with its formula; `dormant_limit_formulas` is always `{}`. Replacing both bounds writes the
+  one that keeps the range valid first, so `[0, 300]` to `{min: 400, max: 500}` and back pass.
+- Deleting a joint or a Part takes the joint's connectors and formulas (`native_leftovers` is empty). `joint_delete`,
+  and `part_delete` of a joint's end, write the poses the solve reached for the remaining Parts in the same call (one
+  undo step), so a door driven to -90 degrees stays turned. `joint_set` with `release` likewise keeps every Part where
+  the solve left it. `signed_world_axis` is the axis the solve measures the slot along, with the joint's side.
+- `part_delete` refuses the root, a nested Part and a Part other Parts build on (a clone's source: delete the clones
+  first), and names them.
+- **Incompatible:** `part_select` is not an undo step and is not saved (QymCAD 0.2 keeps the Part worked in in the
+  session); undo and redo return to the Part worked in at that step. `datum_point` with the root selected is refused
+  (part_select a Part first).
+- **Incompatible:** `part_copy` without `translation_mm` stands beside its source, as the app pastes; it keeps body
+  names and hidden flags, and refuses a source whose rollback marker puts operations aside (QymCAD 0.2 copies without
+  the marker). `part_instance` accepts a multi-body source (its clone repeats every body) and stands beside it too.
+- `part_place` refuses a Part a pattern of components lays and any placement the solve does not reach. It warns when
+  other Parts hold projections from the placed Part: they keep their place until it rebuilds (F-109).
+
+### Import
+- `import` (STEP, IGES), `import_mesh` (STL, OBJ, PLY, glTF/GLB, 3MF, AMF) and `recognise` (exact, polyhedron) run on
+  QymCAD 0.2's import door and its mesh recognition. The file and the side files a mesh reads are embedded; a saved
+  document reopens without them. Recognition values are `dimension_set` keys `tol`, `sharp`, `simplify`.
+- A file is opened without following a link and without waiting on a FIFO; a symbolic link, a non-regular file and a
+  file over 64 MiB (STEP/IGES) or 16 MiB (mesh) are refused. A mesh is also limited to 200,000 triangles and a 3MF
+  entry to 64 MiB; a 3MF whose nested components copy vertices no triangle uses (past three a triangle) is refused.
+- `import_mesh` reads beside an OBJ only `.mtl` files and beside a glTF only `.bin` buffers, one copy per name, and
+  lists them in `side_files`. `import` and `import_mesh` pass on QymCAD's warning of products it did not read.
+- **Incompatible:** `import` lands every solid of the file, as QymCAD 0.2 does; `solids` naming a subset is refused.
+  Several solids land as parts with the file's own names, numbered ("Part 1 1", "Part 1 2"; 0.1.1: the file stem),
+  under a group that takes the given name.
+- `import` refuses a STEP holding external references (APPLIED_DOCUMENT_REFERENCE,
+  PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS): QymCAD 0.2's reader would open the files they name itself, past the
+  path check. `doc_open` refuses a document whose embedded STEP holds them.
+
+### Export and render
+- **Incompatible:** `export` (without a `bodies` list) and `render` refuse while any current body is hidden, unless
+  `visible_only` is true (0.1.1 included hidden bodies); a hidden body named in `bodies` is refused even then.
+  `render` also judges a body shown by the app's scene rule (its own tick, its Part and the Parts above it): a body of
+  a hidden Part is refused by default and skipped with `visible_only`; the caption lists only bodies the scene drew.
+- `export` with a `bodies` list that is not the whole shown set writes just those bodies (for example one piece of a
+  `split`): the other shown bodies are hidden for the write and shown again afterwards, on success or failure. The
+  document, its undo history and every body's visibility are as before.
+- `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
+  every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
+  manifold, one part). Two triangles are paired on an edge only when they run it in opposite ways, so a flipped
+  triangle of a mesh body stays apart, and edges the input mesh already shares are kept. Names, colours, the Part tree,
+  placements and units stay as QymCAD writes them; STL is unchanged. An export the server cannot lay exactly as
+  QymCAD did is refused and nothing is published. `export.bytes` is the size of the published file.
+- `export` lists shown bodies a STEP file leaves out (`left_out`) and marks bodies a mesh file takes from their display
+  mesh (`written_from_display_mesh`).
+- In STEP/3MF/GLB `color_rgb` is the Part colour override the file holds (`null` and `color_source: "none"` without
+  one); in STL/OBJ it is the document display colour. A one-body clone written beside its source is reported with the
+  colour the file holds (the source's; also its name in 3MF) and a warning of what it lost.
+- **Incompatible:** `export` refuses a file holding a clone of a several-body Part together with its source: QymCAD 0.2
+  writes every body of such a clone as the source's first body, in every mesh format and in STEP. Make the copy with
+  `part_copy` or export the clone apart (`bodies`).
+- `render` draws with QymCAD 0.2's own CPU renderer (the app's scene, camera, light, edges and Part colours, the light
+  palette's 3D-view background); the PNG is 8-bit RGBA. Views, sizes and the caption are as before, except that the
+  `bottom` view shows -X to the right and +Y up (QymCAD's bottom view; the old caption said +X right, -Y up), and the
+  caption no longer prints `-0`.
+
+### Surfaces and sheets
+- `face_copy`, `offset_surface`, `surface_replace`, `stitch`, `trim`, `patch` and `split_face` run on the native 0.2
+  operations, with the 0.1.1 checks (F-187, F-188, F-189, F-198, F-199, F-200) and messages. A feature name that reads
+  as an id is refused for every feature. `trim` with only `keep` changed no longer needs its cutter alive.
+- **Incompatible:** suppressing a face copy that a later `stitch` consumed leaves the stitch unbuilt and the other
+  copies show again as sheets (0.1.1 kept them hidden under the unbuilt stitch).
+- **Incompatible:** a `patch` sheet's `area_mm2` is the app's display mesh area: a disc r 10 reports 312.99 mm² (0.1.1:
+  314.16). A tangent patch over a 36 × 26 rim reports 948.83 mm².
+- Edits are refused when they turn a result false: a stitch that becomes a solid enclosing another volume (F-198), the
+  base of a boolean turned a sheet (F-205), a thicken welded into a solid that adds no material or leaves separate
+  solids, a recognised mesh no longer solid, a `face_copy`, `offset_surface`, `surface_replace` or `patch` that keeps
+  fewer of its stored faces or edges, a patch whose edges no longer close, a split whose cuts are forgotten after a
+  suppress or rollback (F-188). A profile operation on a sheet passes when it changes the sheet (a hole cut in a
+  surface) and is refused when it reports success with the sheet unchanged. `doc_open` reports a false stitch as a
+  warning. A fault a document already holds is matched by its finding, not its text: changed counts are not a new
+  fault. `dimension_set` on a thicken reads the source's own kind (a profile cut through a sheet leaves a sheet).
+- `recognise` is no longer refused for another node's old error. The chamfer refusal on a sheet cites F-197.
+
+### Rename, colour and measure
+- **Incompatible:** `rename` of a sketch renames its timeline node, and of a sketch's node renames the sketch (one name,
+  as the app's rename does); 0.1.1 kept them apart. A typed name is shown as typed, never looked up as a localisation
+  key, and an automatic body name's `previous_name` is the shown name ("Body 1"). Joints cannot be renamed and are
+  refused. `rename {feature: name}` looks the name up among timeline nodes only (a body's label no longer stands for its
+  feature); `rename.duplicates` lists a piece by its full address.
 - **Incompatible:** colour belongs to a Part in QymCAD 0.2. `appearance` colour applies to every body of the body's
-  Part; `lineage_root` is the Part id and `scope.color` is `"part"` (0.1.1: per lineage root body). `color_source`
-  says `manual` for a Part colour (the port said `part_override`).
-- **Incompatible:** renaming a sketch renames its timeline node, and renaming a sketch's node renames the sketch (one
-  name, as the app's rename does); 0.1.1 kept them apart. A typed name is shown as typed, never looked up as a
-  localisation key, and an automatic body name's `previous_name` is the shown name ("Body 1"). Joints cannot be
-  renamed in QymCAD 0.2 and are refused.
-- **Incompatible:** `measure` uses QymCAD 0.2's ruler: every pair of points, lines, circles, planes and cylinders
-  has a value (0.1.1 refused circle–plane, line–circle and similar pairs); circle pairs read the gap of the rims
+  Part; `lineage_root` is the Part id and `scope.color` is `"part"` (0.1.1: per lineage root body). `color_source` says
+  `manual` for a Part colour.
+- **Incompatible:** `measure` uses QymCAD 0.2's ruler: every pair of points, lines, circles, planes and cylinders has a
+  value (0.1.1 refused circle-plane, line-circle and similar pairs); circle pairs read the gap of the rims
   (`circle_rims`) and cylinder pairs the gap of the walls (`cylinder_walls`), never negative (0.1.1: centre distance
   and signed axis clearance).
-- Port `history_rollback`, `feature_suppress` and `feature_reorder` to QymCAD 0.2's native rollback bar, switch and
+
+### History, batch and undo
+- `history_rollback`, `feature_suppress` and `feature_reorder` use QymCAD 0.2's native rollback bar, switch and
   reorder; `feature_delete` and `batch` keep their contracts (one undo step, whole-batch rollback).
-- **Incompatible:** `history_rollback` moves the rollback marker of the active Part (QymCAD 0.2 keeps one per Part);
-  the reply and `doc_info.rollback` name it in `part{id,name}`, and its counts are of that Part. A marker after a sketch
-  or datum is refused with the nearest allowed positions: sketches and datums are outside the 0.2 history and always
+- **Incompatible:** `history_rollback` moves the rollback marker of the active Part (QymCAD 0.2 keeps one per Part); the
+  reply and `doc_info.rollback` name it in `part{id,name}`, and its counts are of that Part. A marker after a sketch or
+  datum is refused with the nearest allowed positions: sketches and datums are outside the 0.2 history and always
   built, so `position:"start"` keeps them active. A node made under the marker goes in at it, sketches and datums
   included, so the timeline order differs from 0.1.1.
 - **Incompatible:** body names and visibility survive a rollback and a suppression: `lost_body_metadata` is always
   `[]` (0.1.1 listed them and restored native defaults).
 - **Incompatible:** `feature_suppress` and `feature_reorder` accept multi-output features (0.1.1 refused them): the
   switch passes the source through and gives every piece back. Suppressing a body a datum point or axis stands on is
-  still refused (F-169); `feature_delete` counts such datums as dependents. A new feature over a switched-off body is
-  refused (F-185) instead of coming out empty.
-- **Incompatible:** a hole whose face was given by a description keeps the description; moving it where the
-  description matches several faces is refused (pick the face by id).
-- `render` draws with QymCAD 0.2's own CPU renderer (`qymcad-raster`: the app's scene, camera, light, edges and
-  Part colours, the light palette's 3D-view background); the PNG is 8-bit RGBA. Views, sizes and the caption are as
-  before.
-- **Incompatible:** `render` cannot draw a hidden body in QymCAD 0.2: with hidden current bodies it is refused unless
-  `visible_only` is true (as `export`); a listed hidden body is refused. The `bottom` view shows −X to the right and
-  +Y up (QymCAD's bottom view; the old caption said +X right, −Y up).
-- `export` with a `bodies` list that is not the whole shown set writes just those bodies (for example one piece of a
-  `split`): the other shown bodies are hidden for the write by the app's visibility request, and that step is taken
-  back afterwards, on success or failure. The document, its undo history and every body's visibility are as before
-  (engine `redo` steps, which MCP does not expose, are dropped).
-- A repeated numeric `move` stores the sum as a number, as the app's own accumulation does; a formula step keeps
-  `(previous) + (step)`.
-- `sweep`, `loft` (also `surface: true`), `thread`, `draft`, `thicken`, `push_face` and `remove_face` with their
-  `feature:` re-picks run on QymCAD 0.2 native records. Draft angle, thicken thickness, push distance and every thread
-  number reach `dimension_set` and `named_dimensions`.
-- A tool without `body` takes the part's last solid; a sheet only when it is the document's only body.
-- **Incompatible:** a negative `draft` angle is refused ("not available in QymCAD 0.2"): QymCAD 0.2 drafts only by
-  a positive angle. Use `flip: true` for the other lean (0.1.1 angle −a equals angle a with flip).
-- **Incompatible:** `thicken` of a sheet keeps the sheet and welds the plate onto the part's solid (alone when the
-  part has none), as the QymCAD 0.2 app does; 0.1.1 consumed the sheet and joined only a touching solid. A sheet's
-  thickness is limited to 1000 mm (0.1.1: 100000).
-- **Incompatible:** `thread` no longer lowers the default fit 0.2 to keep the groove open, and an explicit fit above
-  the old relief limit is accepted: QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for
-  (`radial_relief`). The custom flank angle range is the app's 5..170 degrees; runouts and rounding radii are
-  checked by QymCAD 0.2 itself. `fit_reason` says "App default 0.2 mm" or "Explicit fit".
-- **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole on QymCAD 0.2
-  (0.1.1 refused the re-pick).
-- The chamfer refusal on a sheet cites FINDINGS F-197 again, as in 0.1.1.
-- Port `face_copy`, `offset_surface`, `surface_replace`, `stitch`, `trim`, `patch` and `split_face` to the native
-  QymCAD 0.2 operations, with the 0.1.1 checks (F-187, F-188, F-189, F-198, F-199, F-200) and messages. A feature
-  name that reads as an id is refused for every feature, as in 0.1.1.
-- **Incompatible:** suppressing a face copy that a later `stitch` consumed leaves the stitch unbuilt and the other
-  copies show again as sheets (QymCAD 0.2); 0.1.1 kept them hidden under the unbuilt stitch.
-- **Incompatible:** a `patch` sheet's `area_mm2` is the app's display mesh area: a disc r 10 reports 312.99 mm²
-  (0.1.1: 314.16 within 0.2). A tangent patch over a 36 × 26 rim reports 948.83 mm².
-- **Incompatible:** a `split_face` edit that moves the plane out of the body fails with QymCAD's own reason ("The
-  plane does not cross any face of the body …"); 0.1.1 reported "operation failed" with the server's hint.
-- Port `import` (STEP, IGES), `import_mesh` (STL, OBJ, PLY, glTF/GLB, 3MF, AMF) and `recognise` (exact, polyhedron)
-  to QymCAD 0.2's import door and its `MeshRecognised`/`MeshSolid` features, with the 0.1.1 caps and messages. The
-  file and the side files a mesh reads are embedded; a saved document reopens without them. A symbolic link, a
-  non-regular file and a file over 64 MiB (STEP/IGES) or 16 MiB (mesh) are refused. Recognition values are
-  `dimension_set` keys `tol`, `sharp`, `simplify`. `sketch_create` refuses a name with leading or trailing
-  whitespace again, as in 0.1.1.
-- **Incompatible:** `import` lands every solid of the file, as QymCAD 0.2 does; `solids` naming a subset is refused.
-  Several solids land as parts with the file's own names, numbered ("Part 1 1", "Part 1 2"; 0.1.1: the file stem),
-  under a group that takes the given name.
-- **Incompatible:** `move` of a mesh body is refused ("… is not available in QymCAD 0.2"): QymCAD 0.2's Move needs
-  an exact body. Recognise the mesh first.
-- Port the assembly tools (`part_new`, `part_select`, `part_place`, `ground`, `part_instance`, `part_copy`,
-  `part_delete`, `joint_create`, `joint_set`, `joint_limits`, `joint_delete`, `assembly_info`) to QymCAD 0.2 native
-  assembly operations. Anchor `body` takes a body id, `{node, slot}` or a name; anchor faces/edges are decimal strings.
-- **Incompatible:** `joint_create` with `name` and `rename` of a joint are refused: QymCAD 0.2 names a joint by its
-  kind and number ("Slider 1") and has no rename of it (`qymcad-ops/src/tree_doors.rs:39`).
-- **Incompatible:** `joint_create` grounds A's Part when nothing is grounded and no longer requires a grounded A or a
-  free B, as the app does (`qymcad-ops/src/assembly/joints.rs:339`). Grounding a jointed Part (or any edit) after
-  which the solve cannot hold a joint is refused as a conflict (0.1.1: F-159).
-- **Incompatible:** a number past a joint limit is refused with the app's words (`qymcad-ops/src/value_ops.rs:184`);
-  0.1.1 clamped it. A formula past a limit, or a limit narrowed under a drive, is held at the limit and reported as
-  `clamped`. Crossed limits are refused with the app's words (`qymcad-doc/src/evaluate.rs:133`), not F-157.
-- **Incompatible:** `joint_limits` with `null` takes the bound off with its formula; `dormant_limit_formulas` is
-  always `{}`. Deleting a joint or a Part takes the joint's connectors and formulas (`native_leftovers` is empty).
-- **Incompatible:** `part_select` is not an undo step and is not saved (QymCAD 0.2 keeps the Part worked in in the
-  session); undo and redo return to the Part worked in at that step.
-- **Incompatible:** a Part name a sibling Part already shows is refused (the app's rename door).
-- **Incompatible:** `part_copy` without `translation_mm` stands beside its source, as the app pastes
-  (`qymcad-ops/src/paste/mod.rs:4-5`); `part_instance` accepts a multi-body source (its clone repeats every body).
-- `joint_set` with `release` keeps every Part where the solve left it, in the step that clears the drive, as the
-  app's joint card does (`qymcad-assembly/src/joint_card.rs:46-66`); before, only the joint's second Part was written.
-  `signed_world_axis` is the axis the solve measures the slot along, with the joint's side.
-- The save note about edge anchors lost on open (F-166) is gone: QymCAD 0.2 opens them holding.
-- `datum_point` with the root selected is refused with the 0.1.1 words, not "there is no active part".
-- `render` judges a body shown by the app's scene rule (its own tick, its Part and the Parts above it): a body of a
-  hidden Part is refused by default and skipped with `visible_only`; the caption lists only bodies the scene drew.
-- `rename {feature: name}` looks the name up among timeline nodes only (a body's label no longer stands for its
-  feature). `rename`, `appearance`, `measure` and `render` take a body as `{node, slot}`; `rename.duplicates` lists a
-  piece by its full address.
-- **Incompatible:** `plane_offset` tilts by the QymCAD 0.2 rule (`qymcad-ops/src/feature/datum_frame.rs`): Tilt Y
-  turns about the plane's Y axis as Tilt X left it (0.1.1: about the original Y), and a child datum is laid on its
-  parent's frame with the parent's Turn (0.1.1 did not carry it). The same numbers give another plane when both
-  tilts are nonzero or a tilted child has a turned parent; a 0.1.1 file opens with its numbers kept, laid the 0.2 way.
+  still refused (F-169), and `feature_delete` counts such datums as dependents. A new feature over a switched-off body
+  is refused (F-185) instead of coming out empty. Suppressing a modifier whose own edges a sketch projects is refused.
+- **Incompatible:** `feature_delete` refuses while a surviving parameter or formula reads a named dimension of a
+  feature it would delete ("named dimension `x` is used by parameter `y`; change those first"): QymCAD 0.2 takes the
+  names off with the feature. 0.1.1 deleted and kept the stale name.
+- A call that changes nothing adds no undo step. A call that would push the app's native history past its limit
+  (a very long batch, for example) is refused before it changes anything; split it or save and reopen the document.
 
-- Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
-  also supports grouped redo.
-- Stage native saves away from the destination. Replacing a project retains the previous file as `.qcad.bak`.
-  Opening older projects reports the native migration notice. The first save over the original keeps it as
-  `.qcad.pre-0.2.bak`. Replacement preserves the target's permissions, and empty documents require permission
-  to replace authored content, including sketches without bodies.
+### Reports and checks
+- `doc_info` describes its boxes as QymCAD 0.2 gives them: `bbox` (`bbox_local`) is the kernel's exact B-rep box (a
+  mesh body or one the kernel did not measure falls back to its display mesh bounds), `bbox_world` and `area_mm2` come
+  from the display mesh, so `bbox_world` may slightly under-bound curves. The placement fields appear once there are
+  several Parts or a placed Part.
+- The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
+
+### Build
+- QymCAD 0.2 is built on its own fork of OpenCASCADE 8.0.1 (0.1.1: Homebrew 7.9.3); build it once with
+  `scripts/build-occt.sh` (about 25 minutes), then the server with Rust 1.89 or newer. The QymCAD crates are pinned by
+  tag v0.2.0-dev.20261211.
+- `docs/FINDINGS.md` is rewritten for QymCAD 0.2: every entry has a status on v0.2.0-dev.20261211 (fixed, live and
+  guarded, live and not guarded, property, not applicable, not rechecked), F-207 to F-223 are new, and a table of all
+  statuses closes the file.
 
 ## 0.1.1-dev.20261026.22 — bbox_world of a turned Part
 
