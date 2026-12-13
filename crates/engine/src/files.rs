@@ -97,6 +97,7 @@ impl Session {
     pub fn open(path: &Path) -> Result<(Self, Rebuild)> {
         let native_path = fs::canonicalize(path).map_err(|error| file_error(path, error))?;
         ordinary_file(&native_path)?;
+        refuse_embedded_external_references(&native_path)?;
         let mut session = Self::new_part()?;
         let told = session.native.read().board().told();
         session.file_job(FileRequest::Open(native_path.clone()), &native_path, told)?;
@@ -290,6 +291,24 @@ impl Session {
                     || !item.context_hidden.is_empty()
             })
     }
+}
+
+/// D2-1: a document whose embedded STEP holds external references is refused before the app opens it. A rebuild
+/// reads an embedded original again (a document opened without a cache it takes: one written by another build), and
+/// its reader then opens the files the references name. A file that is no bundle is left to the app to refuse.
+fn refuse_embedded_external_references(path: &Path) -> Result<()> {
+    let bytes = fs::read(path).map_err(|error| file_error(path, error))?;
+    let Ok(bundle) = qymcad_io::read_bundle(&bytes, &qymcad_io::ReadLimits::STANDARD) else { return Ok(()) };
+    for source in bundle.document.sources.values() {
+        if qymcad_io::format_of_extension(&source.extension).is_some_and(|format| format.id == qymcad_io::FormatId::Step) {
+            crate::import_files::refuse_step_external_references(
+                &source.bytes,
+                &format!("{}: its embedded STEP `{}`", path.display(), source.file_name),
+                "the file was not opened; open it in the QymCAD app, delete that import and import the parts from one STEP file that holds them",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn ordinary_file(path: &Path) -> Result<Option<fs::Metadata>> {

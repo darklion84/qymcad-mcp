@@ -331,7 +331,9 @@ impl Session {
         let before = self.boundary();
         self.history.editing_from = Some(before.undo);
         let context = self.native.read().context().clone();
-        Ok(Snapshot { before, health: self.health(), call: None, created_node: None, context })
+        let health = self.measured_health();
+        self.remember_split_cuts(&health);
+        Ok(Snapshot { before, health, call: None, created_node: None, context })
     }
 
     /// Validate the resulting head, then retain the whole call or take back every step it made.
@@ -466,7 +468,7 @@ impl Session {
     /// A mutation with checked native diagnostics, also atomic when used without the MCP registry.
     pub(crate) fn edit(&mut self, request: &OpRequest, tool: &str, arguments: serde_json::Value) -> Result<Vec<AnyId>> {
         self.edit_group(tool, arguments, |s| {
-            let health = s.health();
+            let health = s.measured_health();
             let made = s.run(request)?;
             s.rebind_profiles(&health.profiles)?;
             s.check_health(&health)?;

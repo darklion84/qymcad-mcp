@@ -103,6 +103,9 @@ pub struct MeshImportResult {
     pub pieces: Vec<MeshPieceResult>,
     pub unit: MeshUnit,
     pub scale: f64,
+    /// The side files read and embedded in the document with the mesh (material libraries, buffers), by the names the
+    /// mesh gives them (D2-8).
+    pub side_files: Vec<String>,
     pub warnings: Vec<crate::session::NodeIssue>,
     pub rebuild: Rebuild,
 }
@@ -165,7 +168,13 @@ impl Session {
         }
         let bytes = crate::import_files::read_checked(path, "mesh input", MAX_BYTES)?;
         let folder = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let guard = GuardedSide::new(folder, MAX_BYTES - bytes.len() as u64);
+        // Only what the format reads beside it: an OBJ's material libraries, a glTF's buffers (D2-8).
+        let (kinds, needed): (&[&str], bool) = match detected {
+            MeshFormat::Obj => (&["mtl"], false),
+            MeshFormat::Gltf | MeshFormat::Glb => (&["bin"], true),
+            MeshFormat::Stl | MeshFormat::Ply | MeshFormat::ThreeMf | MeshFormat::Amf => (&[], true),
+        };
+        let guard = GuardedSide::new(folder, MAX_BYTES - bytes.len() as u64, kinds, needed);
         let kept = KeptSide::new(&guard);
         let limits = ReadLimits {
             triangles: TriangleLimit { most: MAX_TRIANGLES as u64 },
@@ -180,7 +189,24 @@ impl Session {
         if tree.numbered_pieces().is_empty() {
             return Err(Error::Invalid("mesh contains no pieces".into()));
         }
+        // D2-7: QymCAD 0.2's 3MF reader counts the triangles of every placement but not the vertices it lays down first,
+        // so nested components multiply the vertices of one object past any triangle limit. Three corners a triangle
+        // bound every honest mesh; past them the read is refused before the app reads the file a second time to build it.
+        let (vertices, triangles) = tree
+            .numbered_pieces()
+            .iter()
+            .fold((0usize, 0usize), |(v, t), p| (v + p.piece.mesh.vertices().len(), t + p.piece.mesh.triangles().len()));
+        if vertices > 3 * MAX_TRIANGLES.max(triangles) {
+            return Err(Error::Invalid(format!(
+                "mesh input reads as {triangles} triangles over {vertices} vertices, more than three a triangle: its placements \
+                 copy vertices no triangle uses (QymCAD 0.2 counts the triangles of a 3MF placed by nested components, not \
+                 its vertices); nothing was imported, the document is unchanged; export the mesh with its instances \
+                 flattened and its unused vertices removed"
+            )));
+        }
         let side = kept.into_read();
+        let skipped = guard.skipped();
+        let side_files: Vec<String> = side.iter().map(|file| file.name.clone()).collect();
         let name = Self::given_name(name)?;
         let unit = if embedded { MeshUnit::Mm } else { chosen_unit };
         let factor = unit.factor() * scale;
@@ -189,7 +215,8 @@ impl Session {
         let result = self.edit_group("import_mesh", arguments, |s| {
             let landed = s.land_model(path, &staged, factor);
             s.drop_pending();
-            let landed = s.name_landing(&landed?, name)?;
+            let (made, warned) = landed?;
+            let landed = s.name_landing(&made, name)?;
             s.refresh_volumes();
             let rebuild = s.current_rebuild();
             let read = s.native.read();
@@ -220,7 +247,25 @@ impl Session {
                 pieces,
                 unit,
                 scale,
-                warnings: rebuild.warnings.clone(),
+                side_files: side_files.clone(),
+                warnings: rebuild
+                    .warnings
+                    .iter()
+                    .cloned()
+                    .chain(
+                        skipped
+                            .iter()
+                            .map(|name| {
+                                let kinds = kinds.iter().map(|k| format!(".{k}")).collect::<Vec<_>>().join(", ");
+                                format!(
+                                    "the mesh names `{name}` beside it; it was not read nor embedded: a side file of a .{} is a {kinds} file",
+                                    detected.name()
+                                )
+                            })
+                            .chain(warned)
+                            .map(|message| crate::session::NodeIssue { node: landed.top, name: s.node_name(landed.top), message }),
+                    )
+                    .collect(),
                 rebuild,
             })
         });

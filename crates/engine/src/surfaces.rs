@@ -56,14 +56,14 @@ fn is_ring(edge: &EdgeEnds) -> bool {
 
 /// WHETHER THE PICKED EDGES CLOSE A BOUNDARY, the app's rule (`Patch::check`, `qymcad-part/src/dress/sheets.rs:305-325`):
 /// a ring closes on itself, and every end of an open edge meets exactly one other end within the weld.
-fn patch_boundary(edges: &[EdgeEnds]) -> bool {
+pub(crate) fn patch_boundary(edges: &[EdgeEnds]) -> bool {
     let ends: Vec<[f64; 3]> = edges.iter().filter(|e| !is_ring(e)).flat_map(|e| [e.1, e.2]).collect();
     !edges.is_empty() && ends.iter().all(|at| ends.iter().filter(|other| dist(**other, *at) <= WELD).count() == 2)
 }
 
 /// How many separate boundaries the picked edges make: every ring is one, and the other edges join into one where their
 /// ends meet. A patch spans ONE (F-199).
-fn patch_loops(edges: &[EdgeEnds]) -> usize {
+pub(crate) fn patch_loops(edges: &[EdgeEnds]) -> usize {
     let open: Vec<&EdgeEnds> = edges.iter().filter(|e| !is_ring(e)).collect();
     let rings = edges.len() - open.len();
     let mut group: Vec<usize> = (0..open.len()).collect();

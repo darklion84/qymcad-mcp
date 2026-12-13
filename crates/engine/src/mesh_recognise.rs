@@ -136,7 +136,9 @@ impl Session {
             let key = BodyKey { node: session.node_id(feature)?, slot: qymcad_doc::BodySlot { index: 0 } };
             let (shells, solids) = session.shells.get(&key).copied().unwrap_or((0, 0));
             let solid = session.native.read().derived().body(key).is_some_and(|body| body.sheet == Sheetness::Solid);
-            if !solid || solids == 0 || !rebuild.errors.is_empty() {
+            // Only this node's own errors count: another node's old error is no fault of the recognition (D2-9). An edit
+            // that rebuilds the node later is judged by the call boundary (`result_checks.rs`).
+            if !solid || solids == 0 || rebuild.errors.iter().any(|issue| issue.node == feature) {
                 return Err(Error::Rebuild(vec![format!(
                     "recognition result has {shells} shells and {solids} solids; use polyhedron mode or a repaired mesh"
                 )]));
