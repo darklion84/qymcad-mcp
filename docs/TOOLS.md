@@ -320,31 +320,18 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -354,7 +341,8 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "ObjRef": {
       "description": "An object id or the name it was given.",
@@ -2788,31 +2776,18 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -2822,7 +2797,8 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "ImportFormatArg": {
       "enum": [
@@ -3070,31 +3046,18 @@ Create a datum plane offset from a base or datum plane, with optional native Til
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -3104,7 +3067,8 @@ Create a datum plane offset from a base or datum plane, with optional native Til
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
@@ -3213,31 +3177,18 @@ Extrude sketch contours: add material (the first add creates the part's body), c
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -3247,7 +3198,8 @@ Extrude sketch contours: add material (the first add creates the part's body), c
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "Direction": {
       "description": "Which way from the sketch plane, relative to its normal (XY: +Z, XZ: −Y, YZ: +X, a face: outward).",
@@ -3411,6 +3363,33 @@ Revolve sketch contours about an axis in the sketch plane: add material (the fir
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Direction": {
       "description": "Which way from the sketch plane, relative to its normal (XY: +Z, XZ: −Y, YZ: +X, a face: outward).",
       "oneOf": [
@@ -3552,7 +3531,7 @@ Revolve sketch contours about an axis in the sketch plane: add material (the fir
     "target": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -3903,31 +3882,18 @@ Round edges of a body. `edges` is a selection: ids from topology, or a descripti
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -3937,7 +3903,8 @@ Round edges of a body. `edges` is a selection: ids from topology, or a descripti
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
@@ -4036,6 +4003,33 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -4067,7 +4061,7 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -4193,6 +4187,33 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "HoleKind": {
       "description": "The kind of a hole.",
       "oneOf": [
@@ -4245,7 +4266,7 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -4396,6 +4417,33 @@ Hollow a solid with walls of `thickness`, removing `open_faces` (a sheet is refu
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -4436,7 +4484,7 @@ Hollow a solid with walls of `thickness`, removing `open_faces` (a sheet is refu
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -5648,31 +5696,18 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -5682,7 +5717,8 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "ObjRef": {
       "description": "An object id or the name it was given.",
@@ -5772,22 +5808,42 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
 
 ## datum_point
 
-Create a datum point, as the app's Datum point command does: by coordinates `at` [x, y, z] (numbers or formulas; formulas stay editable and follow parameters) or at a body vertex `vertex` {edge, end, body?} (the end of a persistent edge id from topology of a current body of the active Part; the point follows the vertex). Exactly one of the two. Coordinates are in the Part's frame and limited to ±1e7 mm, also after later edits. A point is used by datum_axis `points` (an axis through two points that follows them); the app does not use a point anywhere else. Not offered while the assembly root is the active context (part_select a Part first). Returns point (its id), name, def (manual|vertex), at (after the rebuild), vertex {body, edge, end} for vertex points, and rebuild. Edit x, y, z with dimension_set (feature: point id, key x|y|z); a vertex point has no editable coordinates.
+Create a datum point, as the app's Datum point command does: by coordinates `at` [x, y, z] (numbers or formulas; formulas stay editable and follow parameters) or at a body vertex `vertex` {edge, end, body?} (the end of a persistent edge id from topology of the active Part's body, its last solid; the point follows the vertex). Exactly one of the two. Coordinates are in the Part's frame and limited to ±1e7 mm, also after later edits. A point is used by datum_axis `points` (an axis through two points that follows them); the app does not use a point anywhere else. Not offered while the assembly root is the active context (part_select a Part first). Returns point (its id), name, def (manual|vertex), at (after the rebuild), vertex {body, edge, end} for vertex points, and rebuild. Edit x, y, z with dimension_set (feature: point id, key x|y|z); a vertex point has no editable coordinates.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
         "number",
-        "string"
-      ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
         "string"
       ]
     },
@@ -5801,13 +5857,13 @@ Create a datum point, as the app's Datum point command does: by coordinates `at`
         "body": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ObjRef"
+              "$ref": "#/$defs/BodyArg"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Body id or name; default: the current body of the active Part. Must be a current body of the active Part."
+          "description": "Body id or name; default: the current body of the active Part. Must be the active Part's body (its last solid): QymCAD 0.2 holds a datum to it."
         },
         "edge": {
           "$ref": "#/$defs/TopoId",
@@ -5871,18 +5927,45 @@ Create a datum point, as the app's Datum point command does: by coordinates `at`
 
 ## datum_axis
 
-Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge` {edge, body?} (a straight, non-seam, non-smooth edge of a current body of the active Part; the axis follows the edge), `face` {face, body?} (a cylindrical or conical face; the axis follows it), `points` [a, b] (two different datum points from datum_point, direction a to b; the axis follows them, and both points must belong to the active Part), or `origin` + `dir` (by hand, numbers only, not formulas; direction not zero). Use the axis as {"datum": id} in revolve and circular_array (the axis must belong to the active Part). Deleting an axis that a feature uses is refused without cascade; a datum point under an axis is refused likewise. A manual axis cannot be edited numerically: delete it and make a new one, or use `points` through two datum points whose coordinates are formulas. Not offered while the assembly root is the active context. Returns axis (its id), name, def (manual|two_points|edge|face), origin and dir after the rebuild (a point on the axis and its unit direction in the Part's frame), source and rebuild.
+Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge` {edge, body?} (a straight, non-seam, non-smooth edge of the active Part's body, its last solid; the axis follows the edge), `face` {face, body?} (a cylindrical or conical face; the axis follows it), `points` [a, b] (two different datum points from datum_point, direction a to b; the axis follows them, and both points must belong to the active Part), or `origin` + `dir` (by hand, numbers only, not formulas; direction not zero). Use the axis as {"datum": id} in revolve and circular_array (the axis must belong to the active Part). Deleting an axis that a feature uses is refused without cascade; a datum point under an axis is refused likewise. A manual axis cannot be edited numerically: delete it and make a new one, or use `points` through two datum points whose coordinates are formulas. Not offered while the assembly root is the active context. Returns axis (its id), name, def (manual|two_points|edge|face), origin and dir after the rebuild (a point on the axis and its unit direction in the Part's frame), source and rebuild.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "EdgeArgs": {
       "additionalProperties": false,
       "properties": {
         "body": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ObjRef"
+              "$ref": "#/$defs/BodyArg"
             },
             {
               "type": "null"
@@ -5906,7 +5989,7 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
         "body": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ObjRef"
+              "$ref": "#/$defs/BodyArg"
             },
             {
               "type": "null"
@@ -5959,7 +6042,7 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
           "type": "null"
         }
       ],
-      "description": "A straight edge of a current body of the active Part (not a seam, not smooth): the axis follows the edge."
+      "description": "A straight edge of the active Part's body (its last solid; not a seam, not smooth): the axis follows the edge."
     },
     "face": {
       "anyOf": [
@@ -5970,7 +6053,7 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
           "type": "null"
         }
       ],
-      "description": "A cylindrical or conical face of a current body of the active Part: the axis follows the face."
+      "description": "A cylindrical or conical face of the active Part's body (its last solid): the axis follows the face."
     },
     "name": {
       "description": "Name for the axis (timeline node and the app's tree row), usable instead of its id later.",
@@ -6010,11 +6093,38 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
 
 ## primitive
 
-Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=100000 mm, cylinder/sphere r 0.05..=100000, cone r1 0.01..=100000 (0 allowed on edit) and r2 0..=100000 with r1 different from r2, torus minor at most max(major - 0.001, 0.1), prism n a WHOLE number 3..=64. Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge that is neither closed nor smooth; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away or touching primitive makes one body of two pieces. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete of the united primitive needs cascade. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the Part's body after the action: the primitive's node when it stands unplaced in an empty Part; its placement Move node when placed into an empty Part; the union node when the Part already had a body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.
+Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=10000 mm, cylinder/sphere r 0.05..=10000, cone r1 0.01..=10000 and r2 0..=10000, torus minor under major, prism n a WHOLE number 3..=64. Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away primitive becomes a second piece, slot 1 of its node. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete takes a primitive out of the Part's body. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the primitive's node, which carries the Part's body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -6068,13 +6178,13 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         "body": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ObjRef"
+              "$ref": "#/$defs/BodyArg"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Body id or name; default: the current body of the active Part. Must be a current body of the active Part."
+          "description": "Body id or name; default: the current body of the active Part. Must be the active Part's body (its last solid): QymCAD 0.2 holds a datum to it."
         },
         "edge": {
           "$ref": "#/$defs/TopoId",
@@ -6106,15 +6216,15 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
       "properties": {
         "dx": {
           "$ref": "#/$defs/Num",
-          "description": "Length along X, mm: 0.1..=100000 (number or formula)."
+          "description": "Length along X, mm: 0.1..=10000 (number or formula)."
         },
         "dy": {
           "$ref": "#/$defs/Num",
-          "description": "Length along Y, mm: 0.1..=100000."
+          "description": "Length along Y, mm: 0.1..=10000."
         },
         "dz": {
           "$ref": "#/$defs/Num",
-          "description": "Height along Z, mm: 0.1..=100000."
+          "description": "Height along Z, mm: 0.1..=10000."
         },
         "kind": {
           "const": "box",
@@ -6153,7 +6263,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
       "properties": {
         "h": {
           "$ref": "#/$defs/Num",
-          "description": "Height, mm: 0.1..=100000."
+          "description": "Height, mm: 0.1..=10000."
         },
         "kind": {
           "const": "cylinder",
@@ -6179,7 +6289,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "r": {
           "$ref": "#/$defs/Num",
-          "description": "Radius, mm: 0.05..=100000."
+          "description": "Radius, mm: 0.05..=10000."
         }
       },
       "required": [
@@ -6217,7 +6327,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "r": {
           "$ref": "#/$defs/Num",
-          "description": "Radius, mm: 0.05..=100000."
+          "description": "Radius, mm: 0.05..=10000."
         }
       },
       "required": [
@@ -6232,7 +6342,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
       "properties": {
         "h": {
           "$ref": "#/$defs/Num",
-          "description": "Height, mm: 0.1..=100000."
+          "description": "Height, mm: 0.1..=10000."
         },
         "kind": {
           "const": "cone",
@@ -6258,11 +6368,11 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "r1": {
           "$ref": "#/$defs/Num",
-          "description": "Base radius, mm: 0.01..=100000 at creation (an edit may bring it to 0, an apex at the bottom). Must differ from r2."
+          "description": "Base radius, mm: 0.01..=10000."
         },
         "r2": {
           "$ref": "#/$defs/Num",
-          "description": "Top radius, mm: 0..=100000 (0 is a sharp cone). Must differ from r1; for equal radii use a cylinder."
+          "description": "Top radius, mm: 0..=10000 (0 is a sharp cone)."
         }
       },
       "required": [
@@ -6283,11 +6393,11 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "major": {
           "$ref": "#/$defs/Num",
-          "description": "Radius of the ring (centre of the tube), mm: 0.1..=100000."
+          "description": "Radius of the ring (centre of the tube), mm: 0.1..=10000."
         },
         "minor": {
           "$ref": "#/$defs/Num",
-          "description": "Radius of the tube, mm: 0.1 up to max(major - 0.001, 0.1) (the app's field)."
+          "description": "Radius of the tube, mm: from 0.1, under major."
         },
         "name": {
           "description": "Name for the primitive's node (what `dimension_set` targets); the resulting body keeps the id in `body`.",
@@ -6321,7 +6431,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
       "properties": {
         "h": {
           "$ref": "#/$defs/Num",
-          "description": "Height, mm: 0.1..=100000."
+          "description": "Height, mm: 0.1..=10000."
         },
         "kind": {
           "const": "prism",
@@ -6329,7 +6439,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "n": {
           "$ref": "#/$defs/Num",
-          "description": "Number of sides: a whole number 3..=64 (number or a formula that gives one, also after later edits)."
+          "description": "Number of sides: a whole number 3..=64 (a formula's value is rounded)."
         },
         "name": {
           "description": "Name for the primitive's node (what `dimension_set` targets); the resulting body keeps the id in `body`.",
@@ -6351,7 +6461,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "r": {
           "$ref": "#/$defs/Num",
-          "description": "Circumscribed radius, mm: 0.1..=100000."
+          "description": "Circumscribed radius, mm: 0.1..=10000."
         }
       },
       "required": [
@@ -6588,22 +6698,42 @@ Apply a native parametric boolean between two distinct current bodies in the sam
 ```json
 {
   "$defs": {
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     }
   },
   "additionalProperties": false,
   "properties": {
     "a": {
-      "$ref": "#/$defs/ObjRef",
+      "$ref": "#/$defs/BodyArg",
       "description": "Current base body A, by id or name. Must be distinct from B and in the same part."
     },
     "b": {
-      "$ref": "#/$defs/ObjRef",
+      "$ref": "#/$defs/BodyArg",
       "description": "Current tool body B, by id or name. Both inputs are consumed by the result."
     },
     "name": {
@@ -7120,31 +7250,18 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -7154,7 +7271,8 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "ExportFormat": {
       "description": "An export file format.",
@@ -8562,31 +8680,18 @@ List a body's native localised body_name and its part-local faces and edges with
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -8596,7 +8701,8 @@ List a body's native localised body_name and its part-local faces and edges with
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "EdgeKind": {
       "description": "The geometric kind of an edge.",
@@ -8758,31 +8864,18 @@ Preview what a part-local face or edge selection resolves to on a body right now
     "BodyArg": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BodyId"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "description": "A current body addressed by feature id, output slot, or name."
-    },
-    "BodyId": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         {
           "additionalProperties": false,
           "properties": {
             "node": {
-              "description": "Producing feature node.",
-              "minimum": 0,
               "type": "integer"
             },
             "slot": {
-              "description": "Output slot of the producing node.",
-              "minimum": 0,
               "type": "integer"
             }
           },
@@ -8792,7 +8885,8 @@ Preview what a part-local face or edge selection resolves to on a body right now
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     }
   },
   "additionalProperties": false,

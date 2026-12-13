@@ -40,58 +40,58 @@ macro_rules! primitive_args {
 primitive_args!(
     /// Box, standing on z = 0 and centred on XY.
     BoxArgs {
-        /// Length along X, mm: 0.1..=100000 (number or formula).
+        /// Length along X, mm: 0.1..=10000 (number or formula).
         dx,
-        /// Length along Y, mm: 0.1..=100000.
+        /// Length along Y, mm: 0.1..=10000.
         dy,
-        /// Height along Z, mm: 0.1..=100000.
+        /// Height along Z, mm: 0.1..=10000.
         dz
     }
 );
 primitive_args!(
     /// Cylinder along Z, base on z = 0, centred on XY.
     CylinderArgs {
-        /// Radius, mm: 0.05..=100000.
+        /// Radius, mm: 0.05..=10000.
         r,
-        /// Height, mm: 0.1..=100000.
+        /// Height, mm: 0.1..=10000.
         h
     }
 );
 primitive_args!(
     /// Sphere centred on the origin.
     SphereArgs {
-        /// Radius, mm: 0.05..=100000.
+        /// Radius, mm: 0.05..=10000.
         r
     }
 );
 primitive_args!(
     /// Cone or truncated cone along Z, base (r1) on z = 0.
     ConeArgs {
-        /// Base radius, mm: 0.01..=100000 at creation (an edit may bring it to 0, an apex at the bottom). Must differ from r2.
+        /// Base radius, mm: 0.01..=10000.
         r1,
-        /// Top radius, mm: 0..=100000 (0 is a sharp cone). Must differ from r1; for equal radii use a cylinder.
+        /// Top radius, mm: 0..=10000 (0 is a sharp cone).
         r2,
-        /// Height, mm: 0.1..=100000.
+        /// Height, mm: 0.1..=10000.
         h
     }
 );
 primitive_args!(
     /// Torus about Z, centred on the origin, tube centre circle in z = 0.
     TorusArgs {
-        /// Radius of the ring (centre of the tube), mm: 0.1..=100000.
+        /// Radius of the ring (centre of the tube), mm: 0.1..=10000.
         major,
-        /// Radius of the tube, mm: 0.1 up to max(major - 0.001, 0.1) (the app's field).
+        /// Radius of the tube, mm: from 0.1, under major.
         minor
     }
 );
 primitive_args!(
     /// Regular prism along Z, base on z = 0, circumscribed radius r, first vertex on +X.
     PrismArgs {
-        /// Circumscribed radius, mm: 0.1..=100000.
+        /// Circumscribed radius, mm: 0.1..=10000.
         r,
-        /// Height, mm: 0.1..=100000.
+        /// Height, mm: 0.1..=10000.
         h,
-        /// Number of sides: a whole number 3..=64 (number or a formula that gives one, also after later edits).
+        /// Number of sides: a whole number 3..=64 (a formula's value is rounded).
         n
     }
 );
@@ -110,7 +110,7 @@ pub enum PrimitiveArgs {
 pub fn tools() -> Vec<Tool> {
     vec![tool(
         "primitive",
-        "Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=100000 mm, cylinder/sphere r 0.05..=100000, cone r1 0.01..=100000 (0 allowed on edit) and r2 0..=100000 with r1 different from r2, torus minor at most max(major - 0.001, 0.1), prism n a WHOLE number 3..=64. Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge that is neither closed nor smooth; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away or touching primitive makes one body of two pieces. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete of the united primitive needs cascade. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the Part's body after the action: the primitive's node when it stands unplaced in an empty Part; its placement Move node when placed into an empty Part; the union node when the Part already had a body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.",
+        "Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=10000 mm, cylinder/sphere r 0.05..=10000, cone r1 0.01..=10000 and r2 0..=10000, torus minor under major, prism n a WHOLE number 3..=64. Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away primitive becomes a second piece, slot 1 of its node. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete takes a primitive out of the Part's body. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the primitive's node, which carries the Part's body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.",
         |st, a: PrimitiveArgs| {
             let s = st.doc()?;
             let (spec, place, name) = match a {
@@ -137,6 +137,7 @@ pub fn tools() -> Vec<Tool> {
             };
             let (info, r) = s.primitive(&spec, &placement, name.as_deref()).map_err(err)?;
             let mut out = json!(info);
+            if matches!(placement, Placement::Vertex { .. }) { out["selection_storage"] = json!("picks"); }
             out["rebuild"] = rebuild_json(&r);
             Ok(out)
         },

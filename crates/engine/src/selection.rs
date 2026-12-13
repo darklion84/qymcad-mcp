@@ -418,3 +418,39 @@ fn requires_both_signs(sel: &Sel) -> bool {
     }
     required(sel) == (true, true)
 }
+
+impl Session {
+    pub(crate) fn vertex_pick(&mut self, body: BodyKey, edge: TopoId, end: crate::VertexEnd) -> Result<(TopoRef, qymcad_math::Point3)> {
+        self.explicit_datum_pick(body, Element::Edges, edge)?;
+        let read = self.native.read();
+        let derived = read.derived();
+        let native = derived.body(body).expect("resolved body");
+        let wanted = match end {
+            crate::VertexEnd::Start => qymcad_kernel_port::EdgeEnds::Start,
+            crate::VertexEnd::End => qymcad_kernel_port::EdgeEnds::Finish,
+        };
+        let vertex = native
+            .vertices
+            .iter()
+            .find(|v| v.edges.iter().any(|e| e.edge.bits() == edge.0 && (e.ends == wanted || e.ends == qymcad_kernel_port::EdgeEnds::Both)))
+            .ok_or_else(|| Error::NotFound(format!("{} vertex of edge {edge} of body {}", end.label(), BodyId::from(body))))?;
+        let pick = crate::topology::one_pick(vertex.name.into());
+        let matches = derived.resolve(&pick, body).map_err(|error| Error::Invalid(words().say(&error.phrase())))?;
+        if matches.iter().copied().ne([vertex.name]) {
+            return Err(Error::Invalid(format!("the {} vertex of edge {edge} cannot be held by its persistent id", end.label())));
+        }
+        Ok((pick, vertex.at))
+    }
+
+    pub(crate) fn single_face(&mut self, body: BodyKey, selection: &Sel) -> Result<(TopoRef, TopoId, &'static str)> {
+        let (mut reference, ids, storage) = self.selection(body, Element::Faces, selection)?;
+        let [id] = ids.as_slice() else {
+            return Err(Error::Invalid(format!(
+                "the face selection must match exactly one face of body {}, it matched {ids:?}",
+                BodyId::from(body)
+            )));
+        };
+        reference.expect = Cardinality::One;
+        Ok((reference, *id, storage))
+    }
+}

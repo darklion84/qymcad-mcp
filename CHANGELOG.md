@@ -42,6 +42,27 @@ All notable changes to this project are documented here. The format follows
   source edge is gone stays associated (`projection_state: "unknown"`, `driven: true`), 0.1.1 detached it.
 - An offset circle's distance is the app's edge distance between the centres (`edge_distance` in `sketch_info`);
   0.1.1 rewrote it to `curve_distance`.
+- Port `revolve`, `plane_offset` (base, datum plane and face), `datum_point`, `datum_axis`, `chamfer`, `hole` (face and
+  sketch points), `shell`, `primitive` and `body_boolean` to QymCAD 0.2. Results of picks report `selection_storage`.
+- **Incompatible:** `primitive` makes one native node that adds to the Part's body, as the QymCAD 0.2 primitive
+  command does; there are no separate Move and union nodes, `body` is the primitive's node, and `feature_delete` of
+  a primitive needs no cascade. A primitive apart from the Part's body becomes slot 1 of its node (0.1.1: one body
+  of two pieces).
+- **Incompatible:** primitive sizes follow QymCAD 0.2's limits: lengths up to 10000 mm (0.1.1: 100000), a torus tube
+  under its ring, a cone with equal radii builds (0.1.1 refused it, F-182), and a fractional side count reached through
+  a parameter is rounded by QymCAD (a typed one is still refused). A vertex placement takes any vertex QymCAD builds,
+  the single vertex of a circle and of a seam included.
+- **Incompatible:** `shell` with `side` outward or centred closes the wall with sharp joins (QymCAD 0.2 has no join
+  choice): an open-top 40×30×20 box, 2 mm outward, is 8912 mm³ (0.1.1: 8707.906 with rounded edges and corners).
+- **Incompatible:** a `datum_point` vertex or a `datum_axis` edge/face must lie on the active Part's body (its last
+  solid): QymCAD 0.2 holds a Part's datum to that body. A datum on another body of the Part is refused as not
+  available in QymCAD 0.2.
+- **Incompatible:** hole recesses, diameters and depths below 0.1 mm are refused by QymCAD 0.2 (0.1.1 took any positive
+  value). A hole given by `at` is stored as a shift from the face's centre, the only position a QymCAD 0.2 face
+  hole has.
+- A `revolve` about a world axis or `origin` + `dir` makes its own datum axis each time (0.1.1 reused an identical
+  one).
+- `chamfer_info.reference_face` is a face id string, like every face id.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

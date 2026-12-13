@@ -1,5 +1,5 @@
 //! Printing feature tools. Native recipe edits and geometric validation live in the engine.
-use super::common::{err, rebuild_json, ObjRef};
+use super::common::{err, rebuild_json, BodyArg, ObjRef};
 use super::topology::SelArg;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -74,9 +74,9 @@ fn auto() -> String {
 #[serde(deny_unknown_fields)]
 struct BodyBooleanArgs {
     /// Current base body A, by id or name. Must be distinct from B and in the same part.
-    a: ObjRef,
+    a: BodyArg,
     /// Current tool body B, by id or name. Both inputs are consumed by the result.
-    b: ObjRef,
+    b: BodyArg,
     /// cut (default, A minus B), union, or intersect. Cut and intersect may return multiple separately addressable bodies.
     #[serde(default = "default_boolean_op")]
     op: String,

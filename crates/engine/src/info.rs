@@ -121,12 +121,22 @@ impl Session {
             })
             .collect();
         let crate::Rebuild { errors, warnings, notes, .. } = self.diagnostics();
+        let mut datums = DatumsInfo::default();
+        for node in doc.timeline().in_order() {
+            let id = node.id.raw();
+            match node.kind {
+                FeatureKind::Point(_) => datums.points.extend(self.datum_point_info(id).ok()),
+                FeatureKind::Axis(_) => datums.axes.extend(self.datum_axis_info(id).ok()),
+                _ => continue,
+            }
+            datums.errors.extend(errors.iter().filter(|issue| issue.node == id).cloned());
+        }
         DocInfo {
             qymcad_version: crate::QYMCAD_VERSION,
             path: self.path().map(|path| path.display().to_string()),
             components,
             active_component: read.context().active().map(qymcad_doc::Id::raw),
-            // PORT-STUB: detailed mechanisms and datums.
+            // PORT-STUB: detailed mechanisms.
             assembly: Value::Null,
             named_dimensions: self.named_dimensions(),
             sketches: doc
@@ -135,7 +145,7 @@ impl Session {
                 .filter(|node| matches!(node.kind, FeatureKind::Sketch(_)))
                 .filter_map(|node| self.sketch_detail(node.id.raw()).ok().map(|detail| detail.summary))
                 .collect(),
-            datums: DatumsInfo::default(),
+            datums,
             params: self.params(),
             // PORT-STUB: 0.2 has a bar per part; the old shape represents a single document-wide bar.
             rollback: doc.timeline().bars().all(|bar| bar.bar == RollbackBar::AtEnd).then_some(RollbackInfo {

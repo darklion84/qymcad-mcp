@@ -10,8 +10,8 @@ use crate::sketch::patterns::{input_text, layout_patterns, pattern_keys};
 use crate::value::Num;
 use crate::Id;
 use qymcad_doc::{
-    ConstraintKind, DatumNumber, DatumRec, DimMode, DimensionValue, EntityKind, FeatureField, FeatureKind, FeatureValue, FigureShape,
-    RoundSize, SketchItem, SketchItemValue, SketchRec, ValueInput, ValueKey,
+    Axis3, ConstraintKind, DatumNumber, DatumRec, DimMode, DimensionValue, EntityKind, FeatureField, FeatureKind, FeatureValue,
+    FigureShape, RoundSize, SketchItem, SketchItemValue, SketchRec, ValueInput, ValueKey,
 };
 use qymcad_ops::{GiveName, OpRequest, SetValue, ValueOp};
 use qymcad_value::Ident;
@@ -154,6 +154,11 @@ impl Session {
                 Ok((ValueKey::Dimension(DimensionValue { sketch: id, constraint: c.id }), label.into()))
             }
             DimensionTarget::Feature { feature, key } => {
+                if key == "__explicit" {
+                    return Err(Error::Invalid(format!(
+                        "`{key}` is the server's marker of an axis made on purpose by datum_axis, not a dimension"
+                    )));
+                }
                 if key.starts_with("datum_dist_")
                     || key.starts_with("datum_tilt_y_")
                     || key.starts_with("datum_turn_")
@@ -179,7 +184,20 @@ impl Session {
         let doc = read.doc();
         let keys = if let Some(node) = doc.timeline().nodes().iter().find(|node| node.id.raw() == raw) {
             let field = |field| ValueKey::Feature(FeatureValue { node: node.id, field });
+            let fields = |pairs: &[(&str, FeatureField)]| pairs.iter().map(|(name, key)| (name.to_string(), field(*key))).collect();
             match &node.kind {
+                FeatureKind::Revolve(_) => fields(&[("angle", FeatureField::Angle)]),
+                FeatureKind::Chamfer(_) => fields(&[("dist", FeatureField::ChamferDistance), ("d2", FeatureField::ChamferSecond)]),
+                FeatureKind::Shell(_) => fields(&[("thickness", FeatureField::Thickness)]),
+                FeatureKind::Hole(_) => fields(&[
+                    ("diameter", FeatureField::Diameter),
+                    ("depth", FeatureField::HoleDepth),
+                    ("dia2", FeatureField::SecondDiameter),
+                    ("depth2", FeatureField::SecondDepth),
+                    ("off_u", FeatureField::ShiftU),
+                    ("off_v", FeatureField::ShiftV),
+                ]),
+                FeatureKind::Primitive(spec) => fields(crate::primitive::primitive_fields(&spec.shape).1),
                 FeatureKind::Prism(_) => {
                     vec![("height".into(), field(FeatureField::Distance)), ("down".into(), field(FeatureField::SecondDistance))]
                 }
@@ -194,6 +212,22 @@ impl Session {
                     .into_iter()
                     .map(|(name, number)| (name.to_string(), datum.key(number)))
                     .collect(),
+                    Some(DatumRec::Point(point))
+                        if doc.point(point).is_some_and(|rec| matches!(rec.def, qymcad_doc::PointDef::AtVertex { .. })) =>
+                    {
+                        return Err(Error::Invalid(format!(
+                            "datum point {raw} stands on a body vertex; it holds no coordinates of its own, QymCAD 0.2 places it at the vertex (F-174). Make a new point with `at`, or move the body's geometry"
+                        )));
+                    }
+                    Some(datum @ DatumRec::Point(_)) => [("x", Axis3::X), ("y", Axis3::Y), ("z", Axis3::Z)]
+                        .into_iter()
+                        .map(|(name, axis)| (name.into(), datum.key(DatumNumber::At(axis))))
+                        .collect(),
+                    Some(DatumRec::Axis(_)) => {
+                        return Err(Error::Invalid(format!(
+                            "dimension_set does not reach the numbers of a datum axis (feature {raw}): make a new axis, or an axis through two datum points whose x, y, z are formulas"
+                        )));
+                    }
                     _ => {
                         return Err(Error::Invalid(format!(
                             "dimension_set does not reach the numbers of {} features in the QymCAD 0.2 port yet (feature {raw})",
@@ -233,12 +267,11 @@ impl Session {
             {
                 return Err(Error::Invalid(format!("a polygon needs an integral side count in 3..=64, got {evaluated}")));
             }
-            ValueKey::Datum(_) => crate::native_features::check_datum_value(label, evaluated)?,
-            ValueKey::Feature(FeatureValue { field: FeatureField::SecondDistance, .. }) if !evaluated.is_finite() || evaluated <= 1e-9 => {
-                return Err(Error::Invalid(format!(
-                    "down must be finite and greater than 1e-9, got {evaluated}; recreate the feature to return to one side"
-                )));
-            }
+            ValueKey::Datum(datum) => match datum.record() {
+                DatumRec::Point(_) => crate::datum_point::check_coordinate(label, evaluated)?,
+                _ => crate::native_features::check_datum_value(label, evaluated)?,
+            },
+            ValueKey::Feature(value) => self.check_feature_input(value, evaluated, label)?,
             _ => {}
         }
         if ["diameter", "radius", "arc length"].contains(&label) && evaluated <= 0.0 {
@@ -250,6 +283,51 @@ impl Session {
             _ if self.negated(key) => value.negated().input(),
             input => Ok(input),
         }
+    }
+
+    fn check_feature_input(&self, value: &FeatureValue, evaluated: f64, label: &str) -> Result<()> {
+        use FeatureField::*;
+        let read = self.native.read();
+        let doc = read.doc();
+        let Some(node) = doc.node(value.node) else {
+            return Ok(());
+        };
+        let number = |field| read.head().evaluation.number(&ValueKey::Feature(FeatureValue { node: value.node, field })).ok();
+        match (&node.kind, value.field) {
+            (FeatureKind::Prism(_), SecondDistance) if evaluated <= 1e-9 => {
+                return Err(Error::Invalid(format!(
+                    "down must be finite and greater than 1e-9, got {evaluated}; recreate the feature to return to one side"
+                )));
+            }
+            (FeatureKind::Revolve(_), Angle) if !(evaluated > 0.0 && evaluated <= 360.0) => {
+                return Err(Error::Invalid(format!("angle must be in (0, 360], got {evaluated}")));
+            }
+            (FeatureKind::Chamfer(spec), ChamferSecond) if matches!(spec.size, qymcad_doc::ChamferSize::DistanceAngle { .. }) => {
+                crate::native_finish::chamfer_angle(evaluated)?;
+            }
+            (FeatureKind::Chamfer(_), ChamferDistance | ChamferSecond) if evaluated <= 0.0 => {
+                let key = if value.field == ChamferDistance { "distance" } else { "d2" };
+                return Err(Error::Invalid(format!("chamfer {key} must be positive, got {evaluated}")));
+            }
+            (FeatureKind::Shell(_), Thickness) if evaluated <= 0.0 => {
+                return Err(Error::Invalid(format!("shell thickness must be positive, got {evaluated}")));
+            }
+            (FeatureKind::Hole(_), Diameter | HoleDepth | SecondDiameter | SecondDepth) if evaluated <= 0.0 => {
+                return Err(Error::Invalid(format!("{label} must be positive, got {evaluated}")));
+            }
+            (FeatureKind::Primitive(spec), _) => {
+                let (kind, fields) = crate::primitive::primitive_fields(&spec.shape);
+                let current = |key: &str| fields.iter().find(|(name, _)| *name == key).and_then(|(_, field)| number(*field));
+                // Only refuse newly introduced violations on imported bodies already outside the old limits.
+                let before = crate::primitive::primitive_faults(kind, &current);
+                let after = crate::primitive::primitive_faults(kind, &|key| if key == label { Some(evaluated) } else { current(key) });
+                if let Some(error) = after.into_iter().find(|error| !before.contains(error)) {
+                    return Err(error);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// A name for `key`: `None` when it already has it. Refuses an invalid name and one another value or a parameter
@@ -271,11 +349,17 @@ impl Session {
         Ok(Some(ident))
     }
 
-    /// Whether the server reads the key negated: the height of a prism built against the sketch normal.
+    /// One-sided reverse prism and revolve store their length or angle with a minus sign.
     fn negated(&self, key: &ValueKey) -> bool {
-        matches!(key, ValueKey::Feature(FeatureValue { field: FeatureField::Distance, node })
-            if matches!(self.native.read().doc().timeline().nodes().get(*node).map(|n| &n.kind), Some(FeatureKind::Prism(_))))
-            && self.native.read().head().evaluation.number(key).is_ok_and(|v| v < 0.0)
+        let ValueKey::Feature(FeatureValue { field, node }) = key else {
+            return false;
+        };
+        let read = self.native.read();
+        let kind = read.doc().node(*node).map(|node| &node.kind);
+        matches!(
+            (field, kind),
+            (FeatureField::Distance, Some(FeatureKind::Prism(_))) | (FeatureField::Angle, Some(FeatureKind::Revolve(_)))
+        ) && read.head().evaluation.number(key).is_ok_and(|v| v < 0.0)
     }
 
     /// The selector, value, formula, name and sketch freedom of a native value.
@@ -293,6 +377,19 @@ impl Session {
             ValueInput::Literal(_) => None,
         });
         let value = read.head().evaluation.number(key).ok().map(|v| if negated { -v } else { v });
+        let (mode, unit) = match key {
+            ValueKey::Feature(FeatureValue { node, field })
+                if matches!(field, FeatureField::ChamferDistance | FeatureField::ChamferSecond) =>
+            {
+                if let Some(FeatureKind::Chamfer(spec)) = doc.node(*node).map(|node| &node.kind) {
+                    let (mode, second_unit) = crate::native_finish::chamfer_mode(&spec.size);
+                    (Some(mode.into()), Some(if *field == FeatureField::ChamferSecond { second_unit } else { "mm" }.into()))
+                } else {
+                    (None, None)
+                }
+            }
+            _ => (None, None),
+        };
         DimensionInfo {
             target,
             references,
@@ -300,8 +397,8 @@ impl Session {
             value,
             expression,
             dof: sketch.and_then(|node| self.sketch_detail(node).ok()).map(|detail| detail.summary.dof),
-            mode: None,
-            unit: None,
+            mode,
+            unit,
         }
     }
 

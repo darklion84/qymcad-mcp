@@ -106,3 +106,14 @@ impl Session {
         }
     }
 }
+
+impl Session {
+    pub(crate) fn modifier_source(&self, body: Option<BodyId>) -> Result<BodyKey> {
+        let source = self.body_or_current(body)?;
+        self.require_current_body(source.into())
+    }
+
+    pub(crate) fn body_owner(&self, key: BodyKey) -> qymcad_doc::Id<qymcad_doc::ComponentRec> {
+        self.native.read().derived().body(key).expect("resolved body").owner
+    }
+}

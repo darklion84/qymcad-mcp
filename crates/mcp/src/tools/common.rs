@@ -25,11 +25,33 @@ impl ObjRef {
 }
 
 /// A current body addressed by feature id, output slot, or name.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 pub enum BodyArg {
     Id(BodyId),
     Name(String),
+}
+
+/// One flat definition per tool instead of `BodyArg` over a separate `BodyId` (tools/list budget): an id or a name,
+/// or the `{node, slot}` of an output slot. Serde still judges the value.
+impl JsonSchema for BodyArg {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BodyArg".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A current body addressed by feature id, output slot, or name.",
+            "anyOf": [
+                { "type": ["integer", "string"] },
+                {
+                    "type": "object",
+                    "properties": { "node": { "type": "integer" }, "slot": { "type": "integer" } },
+                    "required": ["node", "slot"],
+                    "additionalProperties": false
+                }
+            ]
+        })
+    }
 }
 
 impl BodyArg {

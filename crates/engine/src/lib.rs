@@ -26,6 +26,8 @@ mod mesh_recognise;
 mod modifiers;
 mod move_body;
 mod native_features;
+mod native_finish;
+mod native_hole;
 mod params;
 mod part_delete;
 mod patterns;

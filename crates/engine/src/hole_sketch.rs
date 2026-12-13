@@ -1,10 +1,6 @@
 //! Native hole placement at isolated sketch points and persisted parameter dependencies.
 
-use crate::error::Error;
-use crate::error::Result;
 use crate::modifiers::HoleKind;
-use crate::session::Rebuild;
-use crate::session::Session;
 use crate::value::Num;
 use crate::Id;
 
@@ -12,7 +8,7 @@ use crate::Id;
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoleSketch {
     /// Current stock body, defaulting to the active part.
-    pub body: Option<Id>,
+    pub body: Option<crate::BodyId>,
     /// Marker sketch in the same part as the stock.
     pub sketch: Id,
     /// Explicit complete isolated-point set; the pin cannot filter a subset.
@@ -31,13 +27,4 @@ pub struct HoleSketch {
     pub depth2: Option<Num>,
     /// Optional native feature name.
     pub name: Option<String>,
-}
-
-#[allow(unused_variables)]
-impl Session {
-    // PORT-STUB
-    /// Drill every isolated marker with the app's native sketch-hole recipe.
-    pub fn hole_by_sketch(&mut self, a: &HoleSketch) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("hole_by_sketch"))
-    }
 }

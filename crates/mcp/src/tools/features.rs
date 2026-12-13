@@ -100,7 +100,7 @@ pub struct RevolveArgs {
     /// Body to modify (id or name); must be a current body, not one consumed by a later feature. Default: the
     /// part's current body. Not allowed with op new_body.
     #[serde(default)]
-    pub target: Option<ObjRef>,
+    pub target: Option<BodyArg>,
     /// Name for the new feature, usable as its id; numeric names are refused.
     #[serde(default)]
     pub name: Option<String>,
@@ -223,7 +223,7 @@ pub struct FilletArgs {
 pub struct ChamferArgs {
     /// Body id or name. Default: the part's current body. Not accepted with `feature`.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// The edges to bevel: ids from `topology` (current body only) or a description, as for fillet.
     /// Seam edges are automatically dropped with a result note; a selection containing only seams is refused.
     /// With `feature`, resolved against that chamfer's source body and replaces its whole edge set.
@@ -257,7 +257,7 @@ pub struct ChamferArgs {
 pub struct HoleArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// The planar face to drill into; must match exactly one face, e.g. {"facing": "+z"} or a face id. The hole
     /// goes into the body, against the face's outward normal. Give exactly one of face or sketch.
     #[serde(default)]
@@ -316,7 +316,7 @@ pub struct HoleArgs {
 pub struct ShellArgs {
     /// Body id or name. Default: the part's current body; not accepted with `feature`.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// Faces to remove (the openings), at least one, e.g. {"facing": "+z"} for an open box. QymCAD has no closed
     /// hollow shell. With `feature`, replaces the complete opening-face selection on that shell.
     #[schemars(transform = super::topology::with_sel_brief)]
@@ -741,7 +741,9 @@ pub fn tools() -> Vec<Tool> {
                 let s = st.doc()?;
                 let base = a.base.resolve(s)?;
                 let (id, r) = s.plane_offset_tilt(&base, &a.dist, &a.tilt_x, &a.tilt_y, &a.turn, a.name.as_deref()).map_err(err)?;
-                Ok(json!({ "plane": id, "rebuild": rebuild_json(&r) }))
+                let mut out = json!({ "plane": id, "rebuild": rebuild_json(&r) });
+                if matches!(base, qymcad_engine::PlaneRef::Face { .. }) { out["selection_storage"] = json!("picks"); }
+                Ok(out)
             },
         ),
         tool(
@@ -789,10 +791,13 @@ pub fn tools() -> Vec<Tool> {
                     angle: a.angle.unwrap_or(Num::Value(360.0)),
                     direction: a.direction,
                     op: a.op,
-                    target: opt_body(s, &a.target)?,
+                    target: a.target.as_ref().map(|body| body.resolve(s)).transpose()?,
                     name: a.name,
                 };
-                feature_json(s.revolve(&x))
+                let (id, rebuild, storage) = s.revolve_with_selection(&x).map_err(err)?;
+                let mut out = json!({"body":id,"rebuild":rebuild_json(&rebuild)});
+                if let Some(storage) = storage { out["selection_storage"] = json!(storage); }
+                Ok(out)
             },
         ),
         tool(
@@ -881,17 +886,17 @@ pub fn tools() -> Vec<Tool> {
                         return Err("with `feature`, `body`, `dist`, `d2`, `angle`, `flip` and `name` are not accepted; change values with `dimension_set`".into());
                     }
                     let feature = feature.resolve(s)?;
-                    let (body, selected, rebuild) = s.repick_chamfer(feature, &edges, reference_face.as_ref()).map_err(err)?;
+                    let (body, selected, rebuild, storage) = s.repick_chamfer(feature, &edges, reference_face.as_ref()).map_err(err)?;
                     let chamfer = s.chamfer_info(feature).map_err(err)?;
-                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_edges": selected, "rebuild": rebuild_json(&rebuild), "chamfer": chamfer }))
+                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_edges": selected, "selection_storage": storage, "rebuild": rebuild_json(&rebuild), "chamfer": chamfer }))
                 } else {
                     let dist = a.dist.ok_or("`dist` is required unless `feature` is given")?;
-                    let (id, r) = s.chamfer_ex(&Chamfer {
-                        body: opt_body(s, &a.body)?, edges, dist, d2: a.d2, angle: a.angle,
+                    let (id, r, storage) = s.chamfer_with_selection(&Chamfer {
+                        body: a.body.as_ref().map(|body| body.resolve(s)).transpose()?, edges, dist, d2: a.d2, angle: a.angle,
                         reference_face, flip: a.flip, name: a.name,
                     }).map_err(err)?;
                     let chamfer = s.chamfer_info(id).map_err(err)?;
-                    Ok(json!({ "body": id, "rebuild": rebuild_json(&r), "chamfer": chamfer }))
+                    Ok(json!({ "body": id, "selection_storage": storage, "rebuild": rebuild_json(&r), "chamfer": chamfer }))
                 }
             },
         ),
@@ -911,17 +916,18 @@ pub fn tools() -> Vec<Tool> {
                             return Err("`points` and `flip` require sketch placement".into());
                         }
                         let h = Hole {
-                            body: opt_body(s, &a.body)?, face: face.resolve(s)?, at: a.at, offset: a.offset,
+                            body: a.body.as_ref().map(|body| body.resolve(s)).transpose()?, face: face.resolve(s)?, at: a.at, offset: a.offset,
                             diameter: a.diameter, depth, kind: a.kind, dia2: a.dia2, depth2: a.depth2, name: a.name,
                         };
-                        feature_json(s.hole(&h))
+                        let (id, rebuild, storage) = s.hole_with_selection(&h).map_err(err)?;
+                        Ok(json!({"body":id,"selection_storage":storage,"rebuild":rebuild_json(&rebuild)}))
                     }
                     (None, Some(sketch)) => {
                         if a.at.is_some() || a.offset.is_some() {
                             return Err("`at` and `offset` require face placement".into());
                         }
                         let h = HoleSketch {
-                            body: opt_body(s, &a.body)?, sketch: sketch.resolve(s)?, points: a.points, flip: a.flip.unwrap_or(false),
+                            body: a.body.as_ref().map(|body| body.resolve(s)).transpose()?, sketch: sketch.resolve(s)?, points: a.points, flip: a.flip.unwrap_or(false),
                             diameter: a.diameter, depth, kind: a.kind, dia2: a.dia2, depth2: a.depth2, name: a.name,
                         };
                         feature_json(s.hole_by_sketch(&h))
@@ -944,12 +950,13 @@ pub fn tools() -> Vec<Tool> {
                         return Err("with `feature`, `body`, `thickness`, `side` and `name` are not accepted; change values with `dimension_set`".into());
                     }
                     let feature = feature.resolve(s)?;
-                    let (body, selected_faces, rebuild) = s.repick_shell(feature, &faces).map_err(err)?;
-                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected_faces, "rebuild": rebuild_json(&rebuild) }))
+                    let (body, selected_faces, rebuild, storage) = s.repick_shell(feature, &faces).map_err(err)?;
+                    Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected_faces, "selection_storage": storage, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = a.body.as_ref().map(|body| body.resolve(s)).transpose()?;
                     let thickness = a.thickness.ok_or("`thickness` is required unless `feature` is given")?;
-                    feature_json(s.shell(body, &faces, &thickness, a.side.unwrap_or_default(), a.name.as_deref()))
+                    let (id, rebuild, storage) = s.shell_with_selection(body, &faces, &thickness, a.side.unwrap_or_default(), a.name.as_deref()).map_err(err)?;
+                    Ok(json!({"body":id,"selection_storage":storage,"rebuild":rebuild_json(&rebuild)}))
                 }
             },
         ),

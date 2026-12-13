@@ -23,7 +23,13 @@ impl Session {
         Ok(key)
     }
 
-    fn make_node(&mut self, request: FeatureOp, name: Option<&str>, tool: &str, args: serde_json::Value) -> Result<(Id, Rebuild)> {
+    pub(crate) fn make_node(
+        &mut self,
+        request: FeatureOp,
+        name: Option<&str>,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<(Id, Rebuild)> {
         self.edit_group(tool, args, |s| {
             let made = s.edit(&OpRequest::Feature(request), tool, serde_json::Value::Null)?;
             let id = qymcad_doc::first_node(&made).ok_or_else(|| Error::Internal("QymCAD did not create a feature".into()))?;
@@ -36,7 +42,7 @@ impl Session {
         })
     }
 
-    fn create_feature(
+    pub(crate) fn create_feature(
         &mut self,
         part: NativeId<ComponentRec>,
         spec: FeatureKind,
@@ -60,8 +66,7 @@ impl Session {
         for (key, value) in ["dist", "tilt_x", "tilt_y", "turn"].into_iter().zip([dist, tilt_x, tilt_y, turn]) {
             check_datum_value(key, self.eval_num(value)?)?;
         }
-        let read = self.native.read();
-        let part = read.context().active().ok_or_else(|| Error::Invalid("there is no active part".into()))?;
+        let part = self.datum_part()?;
         let (from, body) = match *base {
             PlaneRef::Base(base) => (
                 OffsetBase::World(match base {
@@ -73,7 +78,9 @@ impl Session {
             ),
             PlaneRef::Plane(raw) => (OffsetBase::Plane(self.plane_id(raw)?), DatumBody::OfPart),
             PlaneRef::Face { body, face } => {
-                (OffsetBase::Face(crate::topology::one_pick(face)), DatumBody::Of(self.body_key(body)?.into()))
+                let key = self.modifier_source(Some(body))?;
+                let picked = self.explicit_datum_pick(key, Element::Faces, face)?;
+                (OffsetBase::Face(picked), self.datum_body(part, key)?)
             }
         };
         let shape = DatumShape::Plane(PlaneShape {
@@ -101,27 +108,7 @@ impl Session {
             (_, Some(points)) => Some(self.contours_at(a.sketch, points)?),
             _ => None,
         };
-        let read = self.native.read();
-        let doc = read.doc();
-        let rec = doc.sketch(sketch).expect("resolved sketch");
-        let closed = |contour: &&qymcad_doc::ContourRec| contour.closure == ContourClosure::Closed;
-        let profiles = if let Some(ids) = picked {
-            ids.into_iter()
-                .map(|id| {
-                    rec.contours
-                        .iter()
-                        .filter(closed)
-                        .find(|contour| contour.id.raw() == id)
-                        .map(|contour| contour.id)
-                        .ok_or_else(|| Error::NotFound(format!("contour {id} in sketch {}", a.sketch)))
-                })
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            rec.contours.iter().filter(closed).filter(|contour| contour.parent.is_none()).map(|contour| contour.id).collect()
-        };
-        if profiles.is_empty() {
-            return Err(Error::Invalid(format!("sketch {} has no closed contour", a.sketch)));
-        }
+        let profiles = self.closed_profiles(sketch, a.sketch, picked.as_deref())?;
         let reverse = a.direction == Direction::Reverse;
         let symmetric = a.direction == Direction::Symmetric;
         let height = if a.through {
@@ -152,14 +139,56 @@ impl Session {
             (_, None) if symmetric => Extent::ThroughAllBothSides,
             (_, None) => Extent::ThroughAll { side: if reverse { Sides::AgainstNormal } else { Sides::AlongNormal } },
         };
-        let src = match (a.op, target) {
+        let combine = self.profile_combine(part, a.op, target, a.through)?;
+        self.create_feature(
+            part,
+            FeatureKind::Prism(PrismFeature { profiles, faces: Vec::new(), extent, combine }),
+            a.name.as_deref(),
+            "extrude",
+            json!(a),
+        )
+    }
+
+    pub(crate) fn closed_profiles(
+        &self,
+        sketch: NativeId<qymcad_doc::SketchRec>,
+        raw: Id,
+        picked: Option<&[Id]>,
+    ) -> Result<Vec<NativeId<qymcad_doc::ContourRec>>> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let rec = doc.sketch(sketch).expect("resolved sketch");
+        let closed = |contour: &&qymcad_doc::ContourRec| contour.closure == ContourClosure::Closed;
+        let profiles = if let Some(ids) = picked.filter(|ids| !ids.is_empty()) {
+            ids.iter()
+                .copied()
+                .map(|id| {
+                    rec.contours
+                        .iter()
+                        .filter(closed)
+                        .find(|contour| contour.id.raw() == id)
+                        .map(|contour| contour.id)
+                        .ok_or_else(|| Error::NotFound(format!("contour {id} in sketch {}", raw)))
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            rec.contours.iter().filter(closed).filter(|contour| contour.parent.is_none()).map(|contour| contour.id).collect()
+        };
+        if profiles.is_empty() {
+            return Err(Error::Invalid(format!("sketch {} has no closed contour", raw)));
+        }
+        Ok(profiles)
+    }
+
+    pub(crate) fn profile_combine(&self, part: NativeId<ComponentRec>, op: Op, target: Option<BodyId>, through: bool) -> Result<Combine> {
+        let src = match (op, target) {
             (Op::NewBody, Some(_)) => return Err(Error::Invalid("op new_body makes a separate body; omit `target`".into())),
             (Op::NewBody, None) => None,
             (_, Some(target)) => Some(self.require_current_body(target)?),
             (_, None) => self.current_body_for(Some(part)),
         };
-        let combine = match (a.op, src) {
-            (Op::NewBody | Op::Add, None) if a.through => {
+        Ok(match (op, src) {
+            (Op::NewBody | Op::Add, None) if through => {
                 return Err(Error::Invalid("`through` needs a body to go through; give a height".into()));
             }
             (Op::NewBody | Op::Add, None) => Combine::NewBody,
@@ -173,21 +202,14 @@ impl Session {
                     Op::NewBody => unreachable!("checked target"),
                 }
             }
-        };
-        self.create_feature(
-            part,
-            FeatureKind::Prism(PrismFeature { profiles, faces: Vec::new(), extent, combine }),
-            a.name.as_deref(),
-            "extrude",
-            json!(a),
-        )
+        })
     }
 
     pub fn extrude_body(&mut self, a: &Extrude, target: Option<BodyId>) -> Result<(Id, Rebuild)> {
         self.native_extrude(a, target)
     }
 
-    fn blend_edges(&mut self, source: BodyKey, edges: &Sel) -> Result<(TopoRef, Vec<TopoId>, &'static str, usize)> {
+    pub(crate) fn blend_edges(&mut self, source: BodyKey, edges: &Sel) -> Result<(TopoRef, Vec<TopoId>, &'static str, usize)> {
         let (mut reference, mut ids, mode) = self.selection(source, Element::Edges, edges)?;
         let body = source.node.raw();
         if ids.is_empty() {
@@ -308,8 +330,8 @@ pub(crate) fn check_datum_value(key: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-fn seam_note(report: &mut Rebuild, dropped: usize) {
+pub(crate) fn seam_note(report: &mut Rebuild, dropped: usize) {
     if dropped > 0 {
-        report.notes.push(format!("Skipped {dropped} seam edges"));
+        report.notes.push(format!("dropped {dropped} seam {}: not blendable", if dropped == 1 { "edge" } else { "edges" }));
     }
 }

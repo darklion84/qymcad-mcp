@@ -44,7 +44,7 @@ pub enum HoleKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chamfer {
     /// Current source body, or the current body when omitted.
-    pub body: Option<Id>,
+    pub body: Option<crate::BodyId>,
     /// Edges resolved to persistent picks; seam edges are dropped.
     pub edges: Sel,
     /// First setback in millimetres, positive.
@@ -67,7 +67,7 @@ pub struct ChamferInfo {
     /// `symmetric`, `two_dist` or `dist_angle`.
     pub mode: String,
     /// Persistent manually selected face, or native automatic selection.
-    pub reference_face: Option<u32>,
+    pub reference_face: Option<crate::TopoId>,
     /// Retained native side switch.
     pub flip: bool,
 }
@@ -76,7 +76,7 @@ pub struct ChamferInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hole {
     /// Body to drill (default: the current body).
-    pub body: Option<Id>,
+    pub body: Option<crate::BodyId>,
     /// The face to drill into; must resolve to exactly one planar face. The hole goes along −(outward normal).
     pub face: Sel,
     /// Centre, world mm. Projected onto the face plane along its normal, so only the in-plane position matters.
@@ -124,18 +124,6 @@ pub struct Draft {
 #[allow(unused_variables)]
 impl Session {
     // PORT-STUB
-    /// Bevel persistent picked edges using the native app adder and formula write path.
-    pub fn chamfer_ex(&mut self, a: &Chamfer) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("chamfer_ex"))
-    }
-
-    // PORT-STUB
-    /// Inspect the native retained chamfer mode and reference side.
-    pub fn chamfer_info(&self, id: Id) -> Result<ChamferInfo> {
-        Err(Error::NotPorted("chamfer_info"))
-    }
-
-    // PORT-STUB
     /// Tilt faces about a neutral face (see `Draft`). The app's recipe: `add_draft` with the angle formula kept.
     pub fn draft(&mut self, a: &Draft) -> Result<(Id, Rebuild)> {
         Err(Error::NotPorted("draft"))
@@ -150,12 +138,6 @@ impl Session {
     }
 
     // PORT-STUB
-    /// Drill a hole into a planar face (see `Hole`).
-    pub fn hole(&mut self, a: &Hole) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("hole"))
-    }
-
-    // PORT-STUB
     /// Move one planar face along its outward normal by `dist` (negative pushes it in).
     pub fn push_face(&mut self, body: Option<Id>, face: &Sel, dist: &Num, name: Option<&str>) -> Result<(Id, Rebuild)> {
         Err(Error::NotPorted("push_face"))
@@ -165,11 +147,6 @@ impl Session {
     /// Remove selected faces and heal the source body. Face witnesses are captured from the current topology before mutation.
     pub fn remove_face(&mut self, body: Option<Id>, faces: &Sel, name: Option<&str>) -> Result<(Id, Vec<u32>, Rebuild)> {
         Err(Error::NotPorted("remove_face"))
-    }
-
-    // PORT-STUB
-    pub fn repick_chamfer(&mut self, feature: Id, edges: &Sel, reference_face: Option<&Sel>) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("repick_chamfer"))
     }
 
     // PORT-STUB
@@ -196,23 +173,10 @@ impl Session {
     }
 
     // PORT-STUB
-    /// Replace the opening faces of an existing shell, preserving its dimensions and rebuilding dependents.
-    pub fn repick_shell(&mut self, feature: Id, open_faces: &Sel) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("repick_shell"))
-    }
-
-    // PORT-STUB
     /// Replace the face of an existing Thicken node, refreshing its centroid/normal witness (the app's edit
     /// keeps the old witness), preserving the thickness formula and rebuilding dependents.
     pub fn repick_thicken(&mut self, feature: Id, face: &Sel) -> Result<(Id, u32, Rebuild)> {
         Err(Error::NotPorted("repick_thicken"))
-    }
-
-    // PORT-STUB
-    /// Hollow a body leaving walls of `thickness`, removing `open_faces` (at least one: QymCAD has no closed
-    /// hollow shell, F-035).
-    pub fn shell(&mut self, body: Option<Id>, open_faces: &Sel, thickness: &Num, side: Side, name: Option<&str>) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("shell"))
     }
 
     // PORT-STUB

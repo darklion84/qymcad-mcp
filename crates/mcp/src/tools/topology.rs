@@ -354,7 +354,7 @@ pub enum AxisArg {
         /// Cylindrical or conical face id from the body's current topology.
         face: TopoId,
         /// Body id or name containing the face. Default: the part's current body.
-        body: Option<ObjRef>,
+        body: Option<BodyArg>,
     },
 }
 
@@ -395,7 +395,7 @@ impl AxisArg {
                         let face = topo_id(&o["face"])?;
                         let body = match o.get("body") {
                             Some(b) => Some(
-                                serde_json::from_value::<ObjRef>(b.clone())
+                                serde_json::from_value::<BodyArg>(b.clone())
                                     .map_err(|_| format!("body: expected an id or a name, got {b}"))?,
                             ),
                             None => None,

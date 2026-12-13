@@ -40,7 +40,7 @@ pub enum AxisRef {
     Through { origin: [f64; 3], dir: [f64; 3] },
     /// The axis of a cylindrical or conical face (creates a datum axis that follows the face). `body` defaults
     /// to the current body of the active part.
-    FaceAxis { body: Option<Id>, face: crate::TopoId },
+    FaceAxis { body: Option<crate::BodyId>, face: crate::TopoId },
 }
 
 #[allow(unused_variables)]

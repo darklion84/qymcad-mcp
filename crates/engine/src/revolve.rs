@@ -28,15 +28,95 @@ pub struct Revolve {
     /// Add (creates the first body), cut, intersect, or a new body.
     pub op: Op,
     /// Body to modify (default: the current body).
-    pub target: Option<Id>,
+    pub target: Option<crate::BodyId>,
     /// Name for the new feature, usable instead of its id later.
     pub name: Option<String>,
 }
 
-#[allow(unused_variables)]
+use crate::datum_axis::manual_axis;
+use crate::Axis;
+use qymcad_doc::{Axis2, AxisOnBody, BodyAxis, EntityKind, FeatureKind, RevolveAxis, RevolveFeature, Turn, Value, Way};
+use qymcad_ops::DatumShape;
+use serde_json::json;
+
 impl Session {
-    // PORT-STUB
     pub fn revolve(&mut self, a: &Revolve) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("revolve"))
+        self.revolve_with_selection(a).map(|(id, report, _)| (id, report))
+    }
+
+    pub fn revolve_with_selection(&mut self, a: &Revolve) -> Result<(Id, Rebuild, Option<&'static str>)> {
+        let sketch = self.sketch_id(a.sketch)?;
+        let part = self.native_sketch_owner(sketch)?;
+        let profiles = self.closed_profiles(sketch, a.sketch, a.profiles.as_deref())?;
+        let angle = self.eval_num(&a.angle)?;
+        if !(angle > 0.0 && angle <= 360.0) {
+            return Err(Error::Invalid(format!("angle must be in (0, 360], got {angle}")));
+        }
+        if let Some(target) = a.target.filter(|_| a.op != Op::NewBody) {
+            let source = self.require_current_body(target)?;
+            if self.body_owner(source) != part {
+                return Err(Error::Invalid(format!("target body {target} must belong to the sketch's part")));
+            }
+        }
+        let combine = self.profile_combine(part, a.op, a.target, false)?;
+        let degrees = if a.direction == Direction::Reverse { a.angle.negated() } else { a.angle.clone() };
+        let turn = Turn {
+            angle: Value::typed(degrees.input()?),
+            way: if a.direction == Direction::Symmetric { Way::BothWays } else { Way::OneWay },
+        };
+        self.edit_group("revolve", json!({"name":a.name}), |s| {
+            let mut storage = None;
+            let axis = match a.axis {
+                AxisRef::SketchX => RevolveAxis::Sketch(Axis2::X),
+                AxisRef::SketchY => RevolveAxis::Sketch(Axis2::Y),
+                AxisRef::Line(raw) => {
+                    let read = s.native.read();
+                    let line = read
+                        .doc()
+                        .sketch(sketch)
+                        .expect("resolved sketch")
+                        .entities
+                        .iter()
+                        .find(|e| e.id.raw() == raw && matches!(e.kind, EntityKind::Line(_)))
+                        .ok_or_else(|| Error::NotFound(format!("line {raw} in sketch {}", a.sketch)))?;
+                    RevolveAxis::Line(line.id)
+                }
+                AxisRef::Datum(id) => RevolveAxis::Datum(s.axis_record(id, part)?),
+                AxisRef::World(axis) => {
+                    let dir = match axis {
+                        Axis::X => [1., 0., 0.],
+                        Axis::Y => [0., 1., 0.],
+                        Axis::Z => [0., 0., 1.],
+                    };
+                    s.revolve_fixed_axis(part, [0.; 3], dir)?
+                }
+                AxisRef::Through { origin, dir } => s.revolve_fixed_axis(part, origin, dir)?,
+                AxisRef::FaceAxis { body, face } => {
+                    let body = s.part_pick_body(body, part, "faces", false)?;
+                    let reference = s.round_face_pick(body, face)?;
+                    storage = Some("picks");
+                    RevolveAxis::Body(AxisOnBody { body: body.into(), axis: BodyAxis::Face(reference) })
+                }
+            };
+            let (id, report) = s.create_feature(
+                part,
+                FeatureKind::Revolve(RevolveFeature { profiles, faces: Vec::new(), axis, turn, combine }),
+                a.name.as_deref(),
+                "revolve",
+                json!(null),
+            )?;
+            Ok((id, report, storage))
+        })
+    }
+
+    fn revolve_fixed_axis(
+        &mut self,
+        part: qymcad_doc::Id<qymcad_doc::ComponentRec>,
+        origin: [f64; 3],
+        dir: [f64; 3],
+    ) -> Result<RevolveAxis> {
+        let def = manual_axis(origin, dir)?;
+        let (id, _) = self.make_datum(part, DatumShape::Axis(def), None, "revolve")?;
+        Ok(RevolveAxis::Datum(self.axis_record(id, part)?))
     }
 }

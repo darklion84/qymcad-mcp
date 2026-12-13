@@ -132,7 +132,7 @@ fn chamfer_modes_reference_and_branch_aware_named_dimension() {
         if mode == "symmetric" {
             assert!(result["chamfer"]["reference_face"].is_null());
         } else {
-            assert!(result["chamfer"]["reference_face"].is_number());
+            assert!(result["chamfer"]["reference_face"].is_string());
         }
         volume(&mut r, expected);
         if mode != "symmetric" {

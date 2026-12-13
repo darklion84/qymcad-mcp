@@ -14,3 +14,5 @@ mod golden_stage3_rest_dimensions;
 mod golden_stage3_rest_patterns;
 mod golden_stage3_rest_projected;
 mod golden_stage3_rest_transform;
+mod golden_stage4a_body;
+mod golden_stage4a_parts;
