@@ -205,6 +205,32 @@ impl Session {
         Ok((info, report))
     }
 
+    /// A warning for each prism whose side count is a formula that does not give a whole number. QymCAD 0.2 builds the
+    /// nearest whole count without a word (`qymcad-doc` `evaluate/table.rs` `judge_given`); the server reads the formula's
+    /// own number beside the count the app took.
+    pub(crate) fn rounded_prism_sides(&self) -> Vec<crate::report::NodeIssue> {
+        let read = self.native.read();
+        let evaluation = read.head().evaluation.as_ref();
+        read.doc()
+            .timeline()
+            .nodes()
+            .iter()
+            .filter_map(|node| {
+                let FeatureKind::Primitive(PrimitiveFeature { shape: PrimitiveShape::Prism { sides, .. }, .. }) = &node.kind else {
+                    return None;
+                };
+                let given = sides.input().number(evaluation).ok()?;
+                let key = qymcad_doc::ValueKey::Feature(qymcad_doc::FeatureValue { node: node.id, field: FeatureField::Sides });
+                let taken = read.head().evaluation.number(&key).ok()?;
+                ((given - taken).abs() > FIELD_TOL).then(|| crate::report::NodeIssue {
+                    node: node.id.raw(),
+                    name: self.native_node_name(node.id),
+                    message: format!("prism n evaluates to {given}; QymCAD 0.2 builds the nearest whole number of sides, {taken}"),
+                })
+            })
+            .collect()
+    }
+
     /// The translation a placement asks for, in the Part's frame. As the app's click, a fixed point: the primitive does not
     /// follow the datum point or the vertex afterwards.
     fn primitive_place(&mut self, place: &Placement, part: qymcad_doc::Id<qymcad_doc::ComponentRec>) -> Result<Option<[f64; 3]>> {

@@ -19,3 +19,4 @@ mod golden_stage4a_parts;
 mod golden_stage4b_copies;
 mod golden_stage4b_pieces;
 mod review_fixes;
+mod stage4a_save_open;

@@ -82,7 +82,7 @@ fn an_axis_of_another_part_is_refused() {
     assert!(e.contains("another Part"), "{e}");
 }
 
-fn block_with_boss(r: &mut Registry) -> (Value, Value, Value, Value) {
+fn block(r: &mut Registry) -> (Value, Value) {
     call(r, "sketch_create", json!({"plane":"XY", "name":"base"}));
     call(r, "sketch_add", json!({"sketch":"base", "entities":[{"type":"rect", "w":10, "h":6}]}));
     let block = call(r, "extrude", json!({"sketch":"base", "height":4, "op":"new_body"}))["body"].clone();
@@ -94,26 +94,37 @@ fn block_with_boss(r: &mut Registry) -> (Value, Value, Value, Value) {
         .find(|e| e["kind"] == "line" && (e["a"][2].as_f64().unwrap() - e["b"][2].as_f64().unwrap()).abs() > 1.0)
         .unwrap()["id"]
         .clone();
+    (block, edge)
+}
+
+fn boss(r: &mut Registry) -> (Value, Value) {
     call(r, "sketch_create", json!({"plane":"XY", "name":"boss"}));
     call(r, "sketch_add", json!({"sketch":"boss", "entities":[{"type":"circle", "cx":30, "d":10}]}));
     let boss = call(r, "extrude", json!({"sketch":"boss", "height":10, "op":"new_body"}))["body"].clone();
     let faces = call(r, "topology", json!({"body":boss}))["faces"].clone();
     let face = faces.as_array().unwrap().iter().find(|f| f["kind"] == "cylinder").unwrap()["id"].clone();
-    (block, edge, boss, face)
+    (boss, face)
 }
 
+/// QymCAD 0.2 holds a Part's datum to the Part's body at the timeline bar, its last solid: the edge axis is made while
+/// the block is that body, the face axis on the boss once the boss is; an axis on the block after the boss is refused.
 #[test]
 fn edge_and_face_axes_over_the_registry_report_unit_directions_and_guard_their_bodies() {
     let mut r = Registry::new();
     call(&mut r, "doc_new", json!({}));
-    let (block, edge, boss, face) = block_with_boss(&mut r);
+    let (block, edge) = block(&mut r);
     let on_edge = call(&mut r, "datum_axis", json!({"edge":{"edge":edge, "body":block}, "name":"rim"}));
     assert_eq!(on_edge["def"], "edge");
     assert_eq!(on_edge["source"], json!({"body":block, "edge":edge}));
     assert_eq!(on_edge["dir"][2].as_f64().unwrap().abs(), 1.0, "the block's vertical edge: {on_edge}");
+    let (boss, face) = boss(&mut r);
     let on_face = call(&mut r, "datum_axis", json!({"face":{"face":face, "body":boss}}));
     assert_eq!(on_face["def"], "face");
     assert!((on_face["origin"][0].as_f64().unwrap() - 30.0).abs() < 1e-6, "{on_face}");
+    let before = call(&mut r, "doc_info", json!({}));
+    let refused = r.call("datum_axis", json!({"edge":{"edge":edge, "body":block}})).unwrap().unwrap_err();
+    assert!(refused.contains("is not available in QymCAD 0.2") && refused.contains(&format!("body {block}")), "{refused}");
+    assert_eq!(call(&mut r, "doc_info", json!({})), before, "the refusal changed nothing");
     // Over a seam or a plane face the tool says why.
     let refused = r.call("datum_axis", json!({"edge":{"edge":"999999", "body":block}})).unwrap().unwrap_err();
     assert!(refused.contains("edge 999999"), "{refused}");

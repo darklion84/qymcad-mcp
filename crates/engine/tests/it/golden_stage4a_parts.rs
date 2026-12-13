@@ -206,6 +206,35 @@ fn placement_refusals_leave_the_document_untouched() {
     assert!(z.abs() < 1e-6 || (z - 20.).abs() < 1e-6, "{z}");
 }
 
+/// A typed fractional side count is refused; one a parameter gives is built as QymCAD 0.2 builds it (the nearest whole
+/// number) and the answer says so in a warning, read from the formula's number beside the count the app took.
+#[test]
+fn a_prism_side_count_from_a_parameter_is_rounded_with_a_warning() {
+    let prism = |n: f64| n / 2. * 100. * (2. * PI / n).sin() * 5.;
+    let mut s = Session::new_part().unwrap();
+    s.param_set("k", &n(6.)).unwrap();
+    let info = make(&mut s, PrimitiveSpec::Prism { r: n(10.), h: n(5.), n: e("k") });
+    close(total(&s), prism(6.), 1e-6);
+    assert!(s.info().warnings.iter().all(|w| !w.contains("prism n")), "{:?}", s.info().warnings);
+    for (k, sides) in [(6.4, 6.), (6.6, 7.)] {
+        let rebuild = s.param_set("k", &n(k)).unwrap();
+        close(total(&s), prism(sides), 1e-6);
+        assert_eq!(s.topology(None, false).unwrap().faces.len(), sides as usize + 2);
+        let said = format!("prism n evaluates to {k}; QymCAD 0.2 builds the nearest whole number of sides, {sides}");
+        assert!(rebuild.warnings.iter().any(|w| w.node == info.feature && w.message == said), "{:?}", rebuild.warnings);
+    }
+    s.param_set("k", &n(5.)).unwrap();
+    assert!(s.info().warnings.iter().all(|w| !w.contains("prism n")), "{:?}", s.info().warnings);
+    let key = DimensionTarget::Feature { feature: info.feature, key: "n".into() };
+    refused(&mut s, "prism n must be a whole number", |s| s.dimension_set(&key, Some(&n(5.5)), None));
+    s.redo().unwrap();
+    refused(&mut s, "prism n must be a whole number", |s| make_prism(s, 2.5));
+}
+
+fn make_prism(s: &mut Session, sides: f64) -> Result<(PrimitiveInfo, Rebuild)> {
+    s.primitive(&PrimitiveSpec::Prism { r: n(10.), h: n(5.), n: n(sides) }, &Placement::Origin, None)
+}
+
 fn box_body(s: &mut Session, cx: f64, cy: f64, w: f64, h: f64, name: &str) -> BodyId {
     let sk = rect(s, &xy(), cx, cy, w, h);
     let args = json!({"sketch":sk,"height":20,"op":"new_body","name":name});
@@ -264,6 +293,44 @@ fn body_booleans_have_hand_volumes_named_pieces_and_refusals() {
     // A union of two apart bodies stays one body (of two solids), as the tool description says.
     assert_eq!((union.pieces.len(), s.result_bodies().len()), (1, 1));
     close(total(&s), 4000., 1e-5);
+}
+
+/// golden `cut_returns_named_pieces_and_refuses_changed_piece_count_atomically`: a later edit that would change the
+/// number of pieces of a boolean is refused atomically, before and after save and open. QymCAD 0.2 builds such an edit
+/// (a slot appears or goes, and what stood on it moves or is lost); the server keeps the 0.1.1 refusal.
+#[test]
+fn a_later_edit_that_changes_the_piece_count_is_refused_before_and_after_open() {
+    let mut s = Session::new_part().unwrap();
+    // The sketch keeps a formula's sign (QymCAD 0.2 has no zero dimension): the cut starts off centre at x = 1.
+    s.param_set("x", &n(1.)).unwrap();
+    let a = box_body(&mut s, 0., 0., 30., 10., "base");
+    let sk = s.sketch_create(&xy(), None).unwrap();
+    s.sketch_rectangle(sk, &serde_json::from_value(json!({"cx":"x","cy":0,"w":2,"h":12})).unwrap()).unwrap();
+    let args = json!({"sketch":sk,"height":20,"op":"new_body","name":"tool"});
+    let b: BodyId = s.extrude(&serde_json::from_value(args).unwrap()).unwrap().0.into();
+    let names = Some(vec!["east".to_string(), "west".to_string()]);
+    let result = s.body_boolean(&BodyBooleanOptions { a, b, op: BooleanOp::Cut, name: None, piece_names: names }).unwrap();
+    assert_eq!(result.pieces.len(), 2);
+    // Moving the cut within the base keeps two pieces: accepted.
+    s.param_set("x", &n(5.)).unwrap();
+    assert_eq!(s.result_bodies().len(), 2);
+    close(total(&s), 28. * 10. * 20., 1e-5);
+    let path = crate::scratch::path("piece-count.qcad");
+    s.save_with_overwrite(Some(&path), false, false).unwrap();
+    let (opened, rebuild) = Session::open(&path).unwrap();
+    assert!(rebuild.errors.is_empty(), "{:?}", rebuild.errors);
+    for mut s in [s, opened] {
+        // At x = 14.5 the tool spans 13.5..15.5 and only notches the end of the base: one piece.
+        let words = "body_boolean output count changed from 2 to 1";
+        let before = snap(&s);
+        let error = s.param_set("x", &n(14.5)).unwrap_err().to_string();
+        assert!(error.contains(words) && error.contains("recreate the boolean"), "{error}");
+        assert_eq!(snap(&s), before);
+        assert_eq!(s.result_bodies().len(), 2);
+        assert_eq!(s.resolve_body("west").unwrap(), BodyId::Piece { node: result.feature, slot: 1 });
+        s.param_set("x", &n(3.)).unwrap();
+        close(total(&s), 28. * 10. * 20., 1e-5);
+    }
 }
 
 /// golden `a_point_by_coordinates_keeps_its_formulas…`, `coordinates_beyond_the_apps_field_are_refused…`,
@@ -393,6 +460,114 @@ fn datum_axes_carry_revolves_follow_their_sources_and_refuse() {
     s.redo().unwrap();
     let marker = DimensionTarget::Feature { feature: round.id, key: "__explicit".into() };
     refused(&mut s, "marker", |s| s.dimension_set(&marker, Some(&n(0.)), None));
+}
+
+/// QymCAD 0.2 holds a manual axis's point and direction as values (`DatumNumber::At`, `DatumNumber::Direction`), so
+/// `dimension_set` reaches them under the old keys ox, oy, oz, dx, dy, dz; a formula follows its parameter; a zero
+/// direction or a coordinate beyond the field is refused atomically, also after save and open.
+#[test]
+fn a_manual_axis_takes_its_numbers_by_dimension_set_and_refuses_a_zero_direction() {
+    let mut s = Session::new_part().unwrap();
+    s.param_set("a", &n(4.)).unwrap();
+    let (axis, _) = s.datum_axis(&AxisSpec::Manual { origin: [0.; 3], dir: [0., 0., 1.] }, None).unwrap();
+    let key = |key: &str| DimensionTarget::Feature { feature: axis.id, key: key.into() };
+    let placed = |s: &Session| {
+        let axis = s.info().datums.axes.into_iter().find(|a| a.id == axis.id).unwrap();
+        (axis.origin, axis.dir)
+    };
+    s.dimension_set(&key("ox"), Some(&n(5.)), None).unwrap();
+    s.dimension_set(&key("oy"), Some(&e("a")), Some("axis_y")).unwrap();
+    s.dimension_set(&key("dx"), Some(&n(1.)), None).unwrap();
+    s.dimension_set(&key("dz"), Some(&n(0.)), None).unwrap();
+    let (origin, dir) = placed(&s);
+    for (got, want) in origin.into_iter().zip([5., 4., 0.]).chain(dir.into_iter().zip([1., 0., 0.])) {
+        close(got, want, 1e-9);
+    }
+    s.param_set("a", &n(7.)).unwrap();
+    close(placed(&s).0[1], 7., 1e-9);
+    let named = s.named_dimensions().into_iter().find(|d| d.name == "axis_y").unwrap();
+    assert_eq!((named.target, named.value, named.expression.as_deref()), (Some(key("oy")), Some(7.), Some("a")));
+    let path = crate::scratch::path("manual-axis.qcad");
+    s.save_with_overwrite(Some(&path), false, false).unwrap();
+    let (opened, rebuild) = Session::open(&path).unwrap();
+    assert!(rebuild.errors.is_empty(), "{:?}", rebuild.errors);
+    assert_eq!(placed(&opened), placed(&s));
+    assert_eq!(format!("{:?}", opened.named_dimensions()), format!("{:?}", s.named_dimensions()));
+    refused(&mut s, "no length", |s| s.dimension_set(&key("dx"), Some(&n(0.)), None));
+    s.redo().unwrap();
+    refused(&mut s, "within", |s| s.dimension_set(&key("oz"), Some(&n(1e8)), None));
+    s.redo().unwrap();
+    // The opened document has no undo history: the refusal leaves it as it was.
+    let mut opened = opened;
+    for (k, v, words) in [("dx", 0., "no length"), ("oz", 1e8, "within")] {
+        let before = (snap(&opened), placed(&opened));
+        let error = opened.dimension_set(&key(k), Some(&n(v)), None).unwrap_err().to_string();
+        assert!(error.contains(words), "{words}: {error}");
+        assert_eq!((snap(&opened), placed(&opened)), before);
+    }
+}
+
+/// golden `a_param_that_collapses_the_points_of_an_axis…` (F-172) and the three F-176 cases (an edge under an axis or a
+/// vertex point, a face under an axis that the edit takes away while the body stays). QymCAD 0.2 refuses the collapse
+/// and the lost edge itself (the datum is not placed, the rebuild fails and the server rolls back); a lost face it
+/// re-takes by place (the outer wall of the tube) with only a warning, so the server refuses that edit.
+#[test]
+fn lost_datum_supports_and_coincident_axis_points_are_refused_atomically() {
+    let mut s = Session::new_part().unwrap();
+    s.param_set("h", &n(10.)).unwrap();
+    let (p, _) = s.datum_point(&PointSpec::At([n(0.), n(0.), n(0.)]), None).unwrap();
+    let (q, _) = s.datum_point(&PointSpec::At([n(0.), n(0.), e("h")]), None).unwrap();
+    s.datum_axis(&AxisSpec::Points([p.id, q.id]), None).unwrap();
+    refused(&mut s, "could not be placed", |s| s.param_set("h", &n(0.)));
+    s.redo().unwrap();
+
+    let mut s = Session::new_part().unwrap();
+    s.param_set("n", &n(6.)).unwrap();
+    let sk = s.sketch_create(&xy(), None).unwrap();
+    s.sketch_polygon_sides(sk, &serde_json::from_value(json!({"cx":0,"cy":0,"r":10,"sides":6})).unwrap(), &e("n")).unwrap();
+    let body = extrude(&mut s, sk, 5.);
+    let upright: Vec<TopoId> =
+        s.topology(Some(body.into()), false).unwrap().edges.into_iter().filter(|e| (e.a[2] - e.b[2]).abs() > 1.).map(|e| e.id).collect();
+    assert_eq!(upright.len(), 6);
+    let mut doomed = Vec::new();
+    for edge in &upright {
+        let (axis, _) = s.datum_axis(&AxisSpec::Edge { edge: *edge, body: None }, None).unwrap();
+        // Some of the six edges stay on the square, the others go: those edits are refused by QymCAD 0.2 itself.
+        if let Some(error) = s.param_set("n", &n(4.)).err() {
+            assert!(error.to_string().contains("not found"), "{error}");
+            doomed.push((*edge, axis.id));
+        } else {
+            s.undo().unwrap();
+        }
+        s.feature_delete(axis.id, false).unwrap();
+    }
+    assert!(!doomed.is_empty() && doomed.len() < 6, "{doomed:?}");
+    let (lost, _) = s.datum_point(&PointSpec::Vertex { edge: doomed[0].0, end: VertexEnd::End, body: None }, None).unwrap();
+    refused(&mut s, "not found", |s| s.param_set("n", &n(4.)));
+    s.redo().unwrap();
+    s.feature_delete(lost.id, false).unwrap();
+    s.param_set("n", &n(4.)).unwrap();
+
+    let mut s = Session::new_part().unwrap();
+    s.param_set("ri", &n(3.)).unwrap();
+    let sk = s.sketch_create(&xy(), None).unwrap();
+    s.sketch_rectangle(sk, &serde_json::from_value(json!({"cx":"(ri+10)/2","cy":5,"w":"10-ri","h":10})).unwrap()).unwrap();
+    let rev = super::golden_stage4a_body::revolve(sk, AxisRef::SketchY, Direction::Normal, Op::NewBody, 360.);
+    let (tube, _) = s.revolve(&rev).unwrap();
+    let faces = s.topology(Some(tube.into()), false).unwrap().faces;
+    let bore = faces.iter().filter(|f| f.kind == FaceKind::Cylinder).min_by(|a, b| a.area.total_cmp(&b.area)).unwrap().id;
+    let (axis, _) = s.datum_axis(&AxisSpec::Face { face: bore, body: None }, None).unwrap();
+    let words = format!("datum axis {} follows face {} of body {tube}", axis.id, bore.0);
+    refused(&mut s, &words, |s| s.param_set("ri", &n(0.)));
+    s.redo().unwrap();
+    assert!(refused_text(&mut s, |s| s.param_set("ri", &n(0.))).contains("(F-176)"));
+    s.param_set("ri", &n(2.)).unwrap();
+    let after = s.info().datums.axes.into_iter().find(|a| a.id == axis.id).unwrap();
+    assert_eq!(after.source, Some(json!({"body": tube, "face": bore.0.to_string()})));
+}
+
+fn refused_text<T: std::fmt::Debug>(s: &mut Session, op: impl FnOnce(&mut Session) -> Result<T>) -> String {
+    op(s).unwrap_err().to_string()
 }
 
 /// golden `datum_only_param_moves_a_literal_extrusion` (the four ways a plane can stand on a parameter) and an offset

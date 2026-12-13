@@ -172,6 +172,12 @@ pub(crate) struct Health {
     faults: Arc<Vec<FaultRow>>,
     nodes: BTreeMap<qymcad_doc::Id<Node>, NodeOutcome>,
     ended: RebuildEnd,
+    /// Sketch-point hole sites without a bore ([`Session::boreless_hole_sites`]).
+    boreless: std::collections::BTreeSet<(qymcad_doc::Id<Node>, u64)>,
+    /// The number of pieces of every built body boolean ([`Session::boolean_pieces`]).
+    pieces: BTreeMap<qymcad_doc::Id<Node>, usize>,
+    /// The edge or face each datum axis on a body stands on now ([`Session::axis_sources`]).
+    axes: BTreeMap<qymcad_doc::Id<Node>, crate::datum_axis::AxisSource>,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -188,7 +194,14 @@ impl Session {
             .filter(|(_, node)| matches!(node.outcome, NodeOutcome::Failed { .. } | NodeOutcome::Unbuilt { .. }))
             .map(|(id, node)| (*id, node.outcome.clone()))
             .collect();
-        Health { faults: read.faults(), nodes, ended: derived.report().ended.clone() }
+        Health {
+            faults: read.faults(),
+            nodes,
+            ended: derived.report().ended.clone(),
+            boreless: self.boreless_hole_sites(),
+            pieces: self.boolean_pieces(),
+            axes: self.axis_sources(),
+        }
     }
 
     pub(crate) fn check_health(&self, before: &Health) -> Result<()> {
@@ -214,6 +227,21 @@ impl Session {
         if now.ended != before.ended {
             problems.extend(rebuild_problem(&now.ended));
         }
+        problems.extend(now.pieces.iter().filter_map(|(node, count)| {
+            let was = before.pieces.get(node).filter(|was| *was != count)?;
+            let message = format!(
+                "body_boolean output count changed from {was} to {count}; edit refused atomically because piece identities or downstream references would change; recreate the boolean"
+            );
+            Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string())
+        }));
+        problems.extend(now.axes.iter().filter_map(|(node, source)| {
+            let was = before.axes.get(node).filter(|was| *was != source)?;
+            Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: was.moved_to(node.raw(), source) }.to_string())
+        }));
+        problems.extend(now.boreless.difference(&before.boreless).map(|(node, point)| {
+            let message = format!("hole point {point} produced no non-zero-area bore face");
+            NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
+        }));
         if problems.is_empty() {
             Ok(())
         } else {
@@ -269,6 +297,7 @@ impl Session {
             }
         }
         errors.extend(rebuild_problem(&health.ended).map(|message| NodeIssue { node: 0, name: "Document".into(), message }));
+        warnings.extend(self.rounded_prism_sides());
         let read = self.native.read();
         for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
             let message =

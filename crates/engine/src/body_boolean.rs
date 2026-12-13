@@ -105,6 +105,24 @@ impl Session {
         })
     }
 
+    /// The pieces of every built body boolean. QymCAD 0.2 builds an edit that splits or joins the result into another
+    /// number of pieces (slots appear or go, and what stood on a slot moves or is lost); the old server refused such an
+    /// edit, and so does [`Self::check_health`] with the old text.
+    pub(crate) fn boolean_pieces(&self) -> std::collections::BTreeMap<qymcad_doc::Id<qymcad_doc::Node>, usize> {
+        let read = self.native.read();
+        let derived = read.derived();
+        read.doc()
+            .timeline()
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.kind, FeatureKind::BodyBoolean(_)))
+            .filter_map(|node| {
+                let built = derived.nodes().get(&node.id).filter(|n| n.outcome == qymcad_rebuild::NodeOutcome::Built)?;
+                Some((node.id, built.outputs.len()))
+            })
+            .collect()
+    }
+
     pub(crate) fn boolean_piece_names(&self, feature: Id, count: usize, requested: Option<&[String]>) -> Result<Vec<String>> {
         if requested.is_some_and(|names| names.len() != count) {
             return Err(Error::Invalid(format!("piece_names needs exactly {count} names for the result")));

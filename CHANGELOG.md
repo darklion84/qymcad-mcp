@@ -50,7 +50,8 @@ All notable changes to this project are documented here. The format follows
   of two pieces).
 - **Incompatible:** primitive sizes follow QymCAD 0.2's limits: lengths up to 10000 mm (0.1.1: 100000), a torus tube
   under its ring, a cone with equal radii builds (0.1.1 refused it, F-182), and a fractional side count reached through
-  a parameter is rounded by QymCAD (a typed one is still refused). A vertex placement takes any vertex QymCAD builds,
+  a parameter is rounded by QymCAD (a typed one is still refused); the result's `rebuild.warnings` names the number
+  the formula gives and the side count built. A vertex placement takes any vertex QymCAD builds,
   the single vertex of a circle and of a seam included.
 - **Incompatible:** `shell` with `side` outward or centred closes the wall with sharp joins (QymCAD 0.2 has no join
   choice): an open-top 40×30×20 box, 2 mm outward, is 8912 mm³ (0.1.1: 8707.906 with rounded edges and corners).
@@ -59,7 +60,16 @@ All notable changes to this project are documented here. The format follows
   available in QymCAD 0.2.
 - **Incompatible:** hole recesses, diameters and depths below 0.1 mm are refused by QymCAD 0.2 (0.1.1 took any positive
   value). A hole given by `at` is stored as a shift from the face's centre, the only position a QymCAD 0.2 face
-  hole has.
+  hole has: when a later edit grows the face on one side, the hole moves with the face's centre.
+- `dimension_set` reaches a manual `datum_axis`'s point and direction (keys `ox`, `oy`, `oz`, `dx`, `dy`, `dz`, numbers
+  or formulas), which QymCAD 0.2 holds as values; a zero direction is refused. Axes on points, an edge or a face hold no
+  numbers and stay refused.
+- Edits that QymCAD 0.2 builds but the 0.1.1 server refused are refused again, atomically: a later edit that changes
+  the number of pieces of a `body_boolean` ("output count changed from 2 to 1 … recreate the boolean"); an edit that
+  leaves a sketch-point `hole` site without a bore; an edit that takes away the face (or edge) a `datum_axis` follows
+  while the body stays, where QymCAD 0.2 would move the axis to a neighbouring face with only a warning (F-176). An
+  edit that collapses the two points of an axis (F-172) or removes the edge under an axis or a vertex point is refused
+  by QymCAD 0.2 itself ("could not be placed", "not found") and rolled back.
 - A `revolve` about a world axis or `origin` + `dir` makes its own datum axis each time (0.1.1 reused an identical
   one).
 - `chamfer_info.reference_face` is a face id string, like every face id.
