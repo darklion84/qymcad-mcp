@@ -3,7 +3,6 @@
 //! returned. Every numeric argument may be an expression; it is stored as a feature dimension so the GUI and
 //! `param_set` keep the feature parametric.
 
-use crate::error::Error;
 use crate::error::Result;
 use crate::session::Rebuild;
 use crate::session::Session;
@@ -106,29 +105,22 @@ pub struct Hole {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
     /// Body to draft (default: the current body).
-    pub body: Option<Id>,
-    /// Faces to tilt. Ids are stored as native picks, descriptions as the creation query (kind leaves frozen).
+    pub body: Option<crate::BodyId>,
+    /// Faces to tilt, stored as the app's picks of the persistent names they match now.
     pub faces: Sel,
     /// Exactly one planar face of the same body, not among `faces`: its outward normal is the pull direction and
     /// the plane through its centroid stays fixed.
     pub neutral: Sel,
-    /// Degrees, signed, `0 < |angle| <= 60` (the app's command range); a formula is kept as feature dimension
-    /// `angle`. Positive widens the solid moving against the pull direction.
+    /// Degrees, `0 < angle <= 60` (the app's range; QymCAD 0.2 takes no negative angle); a formula is kept as feature
+    /// dimension `angle`. The solid widens moving against the pull direction.
     pub angle: Num,
-    /// The app's flip switch: reverses the pull direction (the same as negating the angle).
+    /// The app's flip switch: reverses the pull direction (the other lean).
     pub flip: bool,
     /// Name of the new native feature.
     pub name: Option<String>,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// Tilt faces about a neutral face (see `Draft`). The app's recipe: `add_draft` with the angle formula kept.
-    pub fn draft(&mut self, a: &Draft) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("draft"))
-    }
-
     /// Round edges of a body. The selection (ids or a description) is resolved now and stored as a pick list of
     /// persistent edge names: QymCAD re-binds them across upstream edits (F-010) and warns `EdgesDropped` when
     /// some vanish. A stored edge *query* is not used: after the document is reopened in QymCAD.app it
@@ -137,52 +129,7 @@ impl Session {
         self.fillet_body(body.map(crate::BodyId::from), edges, radius, name).map(|(id, report, _)| (id, report))
     }
 
-    // PORT-STUB
-    /// Move one planar face along its outward normal by `dist` (negative pushes it in).
-    pub fn push_face(&mut self, body: Option<Id>, face: &Sel, dist: &Num, name: Option<&str>) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("push_face"))
-    }
-
-    // PORT-STUB
-    /// Remove selected faces and heal the source body. Face witnesses are captured from the current topology before mutation.
-    pub fn remove_face(&mut self, body: Option<Id>, faces: &Sel, name: Option<&str>) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("remove_face"))
-    }
-
-    // PORT-STUB
-    /// Replace the drafted faces (and the neutral face when given) of an existing Draft node, preserving its id,
-    /// angle formula and flip and rebuilding dependents. Returns the body, the face ids and the neutral face id.
-    pub fn repick_draft(&mut self, feature: Id, faces: &Sel, neutral: Option<&Sel>) -> Result<(Id, Vec<u32>, u32, Rebuild)> {
-        Err(Error::NotPorted("repick_draft"))
-    }
-
     pub fn repick_fillet(&mut self, feature: Id, edges: &Sel) -> Result<(Id, Vec<crate::TopoId>, Rebuild)> {
         self.replace_fillet_edges(feature, edges).map(|(id, edges, report, _)| (id, edges, report))
-    }
-
-    // PORT-STUB
-    /// Replace the face of an existing PushFace node, preserving its distance formula and rebuilding dependents.
-    pub fn repick_push_face(&mut self, feature: Id, face: &Sel) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("repick_push_face"))
-    }
-
-    // PORT-STUB
-    /// Replace the complete face set of an existing RemoveFace node, preserving its id and rebuilding dependents.
-    pub fn repick_remove_face(&mut self, feature: Id, faces: &Sel) -> Result<(Id, Vec<u32>, Rebuild)> {
-        Err(Error::NotPorted("repick_remove_face"))
-    }
-
-    // PORT-STUB
-    /// Replace the face of an existing Thicken node, refreshing its centroid/normal witness (the app's edit
-    /// keeps the old witness), preserving the thickness formula and rebuilding dependents.
-    pub fn repick_thicken(&mut self, feature: Id, face: &Sel) -> Result<(Id, u32, Rebuild)> {
-        Err(Error::NotPorted("repick_thicken"))
-    }
-
-    // PORT-STUB
-    /// Add a plate of `thickness` on one face, united with the part (native Thicken; the app's recipe). The face
-    /// is frozen to its persistent id: native Thicken stores a bare id, not a query.
-    pub fn thicken(&mut self, body: Option<Id>, face: &Sel, thickness: &Num, name: Option<&str>) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("thicken"))
     }
 }

@@ -184,6 +184,8 @@ pub(crate) struct Health {
     cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Every timeline node.
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
+    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::face_edit_ranges`]).
+    ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -209,6 +211,7 @@ impl Session {
             axes: self.axis_sources(),
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
+            ranges: self.face_edit_ranges(),
         }
     }
 
@@ -268,6 +271,9 @@ impl Session {
         problems.extend(now.axes.iter().filter_map(|(node, source)| {
             let was = before.axes.get(node).filter(|was| *was != source)?;
             Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: was.moved_to(node.raw(), source) }.to_string())
+        }));
+        problems.extend(now.ranges.difference(&before.ranges).map(|(node, message)| {
+            NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
         }));
         problems.extend(now.boreless.difference(&before.boreless).map(|(node, point)| {
             let message = format!("hole point {point} produced no non-zero-area bore face");

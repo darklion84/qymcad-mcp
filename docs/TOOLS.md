@@ -4711,7 +4711,7 @@ Move one planar face along its outward normal by `dist` (negative = into the bod
 
 ## draft
 
-Tilt faces by `angle` about a planar neutral face using native Draft, as the app's Draft command: e.g. faces {"union": [{"facing": "+x"}, {"facing": "-x"}, {"facing": "+y"}, {"facing": "-y"}]}, neutral {"facing": "-z"}, angle -3 tapers a block toward its top. The pull direction is the neutral face's outward normal (reversed by `flip`); positive angles widen the solid moving against it. The app's range 0 < |angle| <= 60 holds on creation and on every later edit. A neutral listed among the faces is removed from them, as the app does (said in `rebuild.notes`; the remaining faces are then stored as picks). Refused: a curved neutral, faces that hold only the neutral, a drafted face parallel to the neutral, and a result that lost faces. Draft before filleting adjacent edges: tangent fillets along vertical edges are drafted with the walls, walls under horizontal fillets fail. Give `feature` to replace the faces (and the neutral if given) of an existing draft; the angle formula and flip stay, values via `dimension_set` key `angle`. Refused on a sheet. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Tilt faces by `angle` about a planar neutral face using native Draft, as the app's Draft command: e.g. faces {"union": [{"facing": "+x"}, {"facing": "-x"}, {"facing": "+y"}, {"facing": "-y"}]}, neutral {"facing": "-z"}, angle 3, flip true tapers a block toward its top. The pull direction is the neutral face's outward normal (reversed by `flip`); the solid widens moving against it. The app's range 0 < angle <= 60 holds on creation and on every later edit. A neutral listed among the faces is removed from them, as the app does (said in `rebuild.notes`; the remaining faces are then stored as picks). Refused: a curved neutral, faces that hold only the neutral, a drafted face parallel to the neutral, and a result that lost faces. Draft before filleting adjacent edges: tangent fillets along vertical edges are drafted with the walls, walls under horizontal fillets fail. Give `feature` to replace the faces (and the neutral if given) of an existing draft; the angle formula and flip stay, values via `dimension_set` key `angle`. Refused on a sheet. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
@@ -4742,7 +4742,7 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
           "type": "null"
         }
       ],
-      "description": "Degrees (number or expression), signed, 0 < |angle| <= 60 (the app's range), also on later evaluated\nedits. Positive widens the solid moving against the pull direction: on a part standing on its bottom face\n(neutral {\"facing\": \"-z\"}) a taper toward the top is negative. Required without `feature`."
+      "description": "Degrees (number or expression), 0 < angle <= 60 (the app's range; QymCAD 0.2 takes no negative angle), also on\nlater evaluated edits. The solid widens moving against the pull direction: on a part standing on its bottom face\n(neutral {\"facing\": \"-z\"}) a taper toward the top needs flip. Required without `feature`."
     },
     "body": {
       "anyOf": [
@@ -4792,7 +4792,7 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
       "description": "Existing Draft feature id/name to re-pick. With this set, `body`, `angle`, `flip` and `name` are refused."
     },
     "flip": {
-      "description": "The app's flip switch: reverses the pull direction (same as negating the angle). Default false.",
+      "description": "The app's flip switch: reverses the pull direction (the other lean). Default false.",
       "type": [
         "boolean",
         "null"
@@ -4848,7 +4848,7 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
 
 ## thicken
 
-Grow a plate of `thickness` on one face (planar or curved) outward along its normal using native Thicken, as the app's Thicken command; the plate is united with the part (one body). A planar face is extruded along its normal, a curved one offset (cylinder side +2 = radius +2). The face is frozen to its persistent id at creation. thickness must be > 0 on creation and on every later edit. A SHEET (sheet:true) is thickened whole into a solid, consumed and joined to the part it came from if they touch; either sign (+ along the face normal, - against; a loft sheet's normals follow its section order, see `normal` in topology; one face offsets the whole sheet; 0 and |t| > 100000 refused). A plate into a cavity is not clipped. Give `feature` to replace the face; its thickness formula stays (edit via `dimension_set` key `thickness`). Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Grow a plate of `thickness` on one face (planar or curved) outward along its normal using native Thicken, as the app's Thicken command; the plate is united with the part (one body). A planar face is extruded along its normal, a curved one offset (cylinder side +2 = radius +2). The face is frozen to its persistent id at creation. thickness must be > 0 on creation and on every later edit. A SHEET (sheet:true) is thickened whole into a solid welded onto its part's solid (alone if none); the sheet stays; either sign (+ along the face normal, - against; a loft sheet's normals follow its section order, see `normal` in topology; one face offsets the whole sheet; 0 and |t| > 1000 refused). A plate into a cavity is not clipped. Give `feature` to replace the face; its thickness formula stays (edit via `dimension_set` key `thickness`). Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
@@ -6566,7 +6566,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
 
 ## thread
 
-Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm, lowered when necessary so radial relief stays at most 0.13 pitch. ISO internal bores also need diameter at least D1-.26*pitch+2*effective_relief (D1=nominal-1.082532*pitch; effective_relief is radial relief above 1e-6 mm, otherwise zero); external stock remains within nominal +/- max(.05*nominal,.5*pitch). Custom angle must be >1 and at most 148.969 degrees. Explicit fits above the relief limit and later unsafe edits are refused; the result reports the fit used and reason. Every numeric field remains editable through dimension_set's feature/key target; numeric strings retain the same full precision as JSON numbers. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.
+Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm; QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for. The rim's face must lie between the thread's minor and major diameters. Custom angle 5..170 degrees. Later edits are checked by the same rules; the result reports the fit and reason. Every numeric field remains editable through dimension_set's feature/key target; numeric strings retain the same full precision as JSON numbers. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.
 
 ```json
 {
@@ -6597,7 +6597,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Included flank angle, custom profile only, degrees (number or expression): greater than 1 and at most 148.969 (native ignores angles at or below 1 and clamps the half-angle at 1.3 rad). Default 60."
+      "description": "Included flank angle, custom profile only, degrees (number or expression): 5..170 (the app's range). Default 60."
     },
     "body": {
       "anyOf": [
@@ -6619,7 +6619,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Crest rounding radius, mm (number or expression). Default 0 uses the standard profile. Explicit radii must appear on their own crest/root arcs of the actual stock profile; clamped or missing arcs are refused."
+      "description": "Crest rounding radius, mm (number or expression). Default 0 uses the standard profile."
     },
     "depth": {
       "anyOf": [
@@ -6630,7 +6630,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Radial depth, custom profile only, mm (number or expression). Default 0 uses the native pitch-based depth. Refused when the profile cannot hold it (the flank angle would change) or when depth plus fit is so shallow that native would cut on the wrong side."
+      "description": "Radial depth, custom profile only, mm (number or expression). Default 0 uses 0.6 pitch."
     },
     "edge": {
       "anyOf": [
@@ -6666,7 +6666,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Modelling fit clearance, mm per side (number or expression). Default 0.2 is lowered to keep radial relief at most 0.13 pitch; explicit values beyond that limit are refused after every edit too. Result reports the fit and reason; no ISO tolerance class is implied."
+      "description": "Modelling fit clearance, mm per side (number or expression). Default 0.2 (the app's); QymCAD 0.2 moves the groove radially by what the pitch has no room for (radial_relief). Result reports the fit and reason; no ISO tolerance class is implied."
     },
     "kind": {
       "default": "auto",
@@ -6682,7 +6682,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Entry runout length, mm (number or expression). App default 1.5. 0, or above 1e-6; lead_in + lead_out at most 0.95 of length (native would drop or scale them)."
+      "description": "Entry runout length, mm (number or expression). App default 1.5."
     },
     "lead_out": {
       "anyOf": [
@@ -6693,7 +6693,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Exit runout length, mm (number or expression). App default 1.5. Same limits as lead_in."
+      "description": "Exit runout length, mm (number or expression). App default 1.5."
     },
     "left": {
       "default": false,
@@ -6742,7 +6742,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Root rounding radius, mm (number or expression). Default 0 uses the standard profile. Explicit radii must appear on their own crest/root arcs of the actual stock profile; clamped or missing arcs are refused."
+      "description": "Root rounding radius, mm (number or expression). Default 0 uses the standard profile."
     },
     "size": {
       "description": "Size alias: M8, M8x1.25 or Tr16x4. Excludes standard, nominal and pitch; never supplies length.",

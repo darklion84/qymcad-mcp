@@ -371,12 +371,12 @@ pub struct DraftArgs {
     /// with `feature`, optional: replaces the neutral face.
     #[serde(default)]
     pub neutral: Option<SelArg>,
-    /// Degrees (number or expression), signed, 0 < |angle| <= 60 (the app's range), also on later evaluated
-    /// edits. Positive widens the solid moving against the pull direction: on a part standing on its bottom face
-    /// (neutral {"facing": "-z"}) a taper toward the top is negative. Required without `feature`.
+    /// Degrees (number or expression), 0 < angle <= 60 (the app's range; QymCAD 0.2 takes no negative angle), also on
+    /// later evaluated edits. The solid widens moving against the pull direction: on a part standing on its bottom face
+    /// (neutral {"facing": "-z"}) a taper toward the top needs flip. Required without `feature`.
     #[serde(default)]
     pub angle: Option<Num>,
-    /// The app's flip switch: reverses the pull direction (same as negating the angle). Default false.
+    /// The app's flip switch: reverses the pull direction (the other lean). Default false.
     #[serde(default)]
     pub flip: Option<bool>,
     /// Existing Draft feature id/name to re-pick. With this set, `body`, `angle`, `flip` and `name` are refused.
@@ -979,7 +979,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected_faces, rebuild) = s.repick_push_face(feature, &face).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected_faces, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = a.body.as_ref().map(|b| b.resolve_body(s)).transpose()?;
                     let dist = a.dist.ok_or("`dist` is required unless `feature` is given")?;
                     feature_json(s.push_face(body, &face, &dist, a.name.as_deref()))
                 }
@@ -987,7 +987,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "draft",
-            concat!("Tilt faces by `angle` about a planar neutral face using native Draft, as the app's Draft command: e.g. faces {\"union\": [{\"facing\": \"+x\"}, {\"facing\": \"-x\"}, {\"facing\": \"+y\"}, {\"facing\": \"-y\"}]}, neutral {\"facing\": \"-z\"}, angle -3 tapers a block toward its top. The pull direction is the neutral face's outward normal (reversed by `flip`); positive angles widen the solid moving against it. The app's range 0 < |angle| <= 60 holds on creation and on every later edit. A neutral listed among the faces is removed from them, as the app does (said in `rebuild.notes`; the remaining faces are then stored as picks). Refused: a curved neutral, faces that hold only the neutral, a drafted face parallel to the neutral, and a result that lost faces. Draft before filleting adjacent edges: tangent fillets along vertical edges are drafted with the walls, walls under horizontal fillets fail. Give `feature` to replace the faces (and the neutral if given) of an existing draft; the angle formula and flip stay, values via `dimension_set` key `angle`. Refused on a sheet.", stale!()),
+            concat!("Tilt faces by `angle` about a planar neutral face using native Draft, as the app's Draft command: e.g. faces {\"union\": [{\"facing\": \"+x\"}, {\"facing\": \"-x\"}, {\"facing\": \"+y\"}, {\"facing\": \"-y\"}]}, neutral {\"facing\": \"-z\"}, angle 3, flip true tapers a block toward its top. The pull direction is the neutral face's outward normal (reversed by `flip`); the solid widens moving against it. The app's range 0 < angle <= 60 holds on creation and on every later edit. A neutral listed among the faces is removed from them, as the app does (said in `rebuild.notes`; the remaining faces are then stored as picks). Refused: a curved neutral, faces that hold only the neutral, a drafted face parallel to the neutral, and a result that lost faces. Draft before filleting adjacent edges: tangent fillets along vertical edges are drafted with the walls, walls under horizontal fillets fail. Give `feature` to replace the faces (and the neutral if given) of an existing draft; the angle formula and flip stay, values via `dimension_set` key `angle`. Refused on a sheet.", stale!()),
             |st, a: DraftArgs| {
                 let s = st.doc()?;
                 let faces = a.faces.resolve(s)?;
@@ -1000,7 +1000,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected_faces, neutral_face, rebuild) = s.repick_draft(feature, &faces, neutral.as_ref()).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected_faces, "neutral_face": neutral_face, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = a.body.as_ref().map(|b| b.resolve_body(s)).transpose()?;
                     let neutral = neutral.ok_or("`neutral` is required unless `feature` is given")?;
                     let angle = a.angle.ok_or("`angle` is required unless `feature` is given")?;
                     feature_json(s.draft(&Draft { body, faces, neutral, angle, flip: a.flip.unwrap_or(false), name: a.name }))
@@ -1009,7 +1009,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "thicken",
-            concat!("Grow a plate of `thickness` on one face (planar or curved) outward along its normal using native Thicken, as the app's Thicken command; the plate is united with the part (one body). A planar face is extruded along its normal, a curved one offset (cylinder side +2 = radius +2). The face is frozen to its persistent id at creation. thickness must be > 0 on creation and on every later edit. A SHEET (sheet:true) is thickened whole into a solid, consumed and joined to the part it came from if they touch; either sign (+ along the face normal, - against; a loft sheet's normals follow its section order, see `normal` in topology; one face offsets the whole sheet; 0 and |t| > 100000 refused). A plate into a cavity is not clipped. Give `feature` to replace the face; its thickness formula stays (edit via `dimension_set` key `thickness`).", stale!()),
+            concat!("Grow a plate of `thickness` on one face (planar or curved) outward along its normal using native Thicken, as the app's Thicken command; the plate is united with the part (one body). A planar face is extruded along its normal, a curved one offset (cylinder side +2 = radius +2). The face is frozen to its persistent id at creation. thickness must be > 0 on creation and on every later edit. A SHEET (sheet:true) is thickened whole into a solid welded onto its part's solid (alone if none); the sheet stays; either sign (+ along the face normal, - against; a loft sheet's normals follow its section order, see `normal` in topology; one face offsets the whole sheet; 0 and |t| > 1000 refused). A plate into a cavity is not clipped. Give `feature` to replace the face; its thickness formula stays (edit via `dimension_set` key `thickness`).", stale!()),
             |st, a: ThickenArgs| {
                 let s = st.doc()?;
                 let face = a.face.resolve(s)?;
@@ -1021,7 +1021,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected, rebuild) = s.repick_thicken(feature, &face).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": [selected], "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = a.body.as_ref().map(|b| b.resolve_body(s)).transpose()?;
                     let thickness = a.thickness.ok_or("`thickness` is required unless `feature` is given")?;
                     feature_json(s.thicken(body, &face, &thickness, a.name.as_deref()))
                 }
@@ -1038,7 +1038,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected, rebuild) = s.repick_remove_face(feature, &faces).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let (feature, selected, rebuild) = s.remove_face(opt_body(s, &a.body)?, &faces, a.name.as_deref()).map_err(err)?;
+                    let (feature, selected, rebuild) = s.remove_face(a.body.as_ref().map(|b| b.resolve_body(s)).transpose()?, &faces, a.name.as_deref()).map_err(err)?;
                     let body = feature;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 }

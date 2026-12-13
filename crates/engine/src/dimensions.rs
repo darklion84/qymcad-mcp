@@ -193,7 +193,10 @@ impl Session {
             match &node.kind {
                 FeatureKind::Revolve(_) => fields(&[("angle", FeatureField::Angle)]),
                 FeatureKind::Chamfer(_) => fields(&[("dist", FeatureField::ChamferDistance), ("d2", FeatureField::ChamferSecond)]),
-                FeatureKind::Shell(_) => fields(&[("thickness", FeatureField::Thickness)]),
+                FeatureKind::Shell(_) | FeatureKind::Thicken(_) => fields(&[("thickness", FeatureField::Thickness)]),
+                FeatureKind::Draft(_) => fields(&[("angle", FeatureField::Angle)]),
+                FeatureKind::PushFace(_) => fields(&[("dist", FeatureField::Distance)]),
+                FeatureKind::Thread(_) => fields(&crate::thread::THREAD_KEYS),
                 FeatureKind::Hole(_) => fields(&[
                     ("diameter", FeatureField::Diameter),
                     ("depth", FeatureField::HoleDepth),
@@ -368,6 +371,23 @@ impl Session {
             (FeatureKind::Chamfer(_), ChamferDistance | ChamferSecond) if evaluated <= 0.0 => {
                 let key = if value.field == ChamferDistance { "distance" } else { "d2" };
                 return Err(Error::Invalid(format!("chamfer {key} must be positive, got {evaluated}")));
+            }
+            (FeatureKind::Draft(_), Angle) => {
+                crate::face_edits::draft_angle(evaluated)?;
+            }
+            (FeatureKind::Thicken(spec), Thickness) if self.is_native_sheet(spec.source.into()) => {
+                crate::face_edits::sheet_thickness(evaluated)?;
+            }
+            (FeatureKind::Thicken(_), Thickness) => {
+                crate::face_edits::thicken_thickness(evaluated)?;
+            }
+            (FeatureKind::PushFace(_), Distance) if evaluated == 0.0 => {
+                return Err(Error::Invalid("push distance must not be zero".into()));
+            }
+            (FeatureKind::Thread(_), field) => {
+                if let Some((key, _)) = crate::thread::THREAD_KEYS.iter().find(|(_, f)| *f == field) {
+                    crate::thread::validate(key, evaluated)?;
+                }
             }
             (FeatureKind::Shell(_), Thickness) if evaluated <= 0.0 => {
                 return Err(Error::Invalid(format!("shell thickness must be positive, got {evaluated}")));

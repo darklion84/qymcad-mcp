@@ -68,7 +68,9 @@ fn setup() -> Client {
     let mut c = Client::start();
     c.init();
     c.ok("doc_new", json!({}));
-    c.ok("param_set", json!({"name":"a", "value":-5}));
+    // 0.1.1 took a signed angle (a = -5 tapered toward the top); QymCAD 0.2 takes only an angle above zero and leans by the
+    // pull, so the same taper is a = 5 with flip (same volume below).
+    c.ok("param_set", json!({"name":"a", "value":5}));
     c.ok("param_set", json!({"name":"t", "value":3}));
     c.ok("sketch_create", json!({"plane":"XY", "name":"profile"}));
     c.ok("sketch_add", json!({"sketch":"profile", "entities":[{"type":"rect", "w":20, "h":20}]}));
@@ -93,7 +95,11 @@ fn draft_and_thicken_over_stdio_registered_batchable_undoable() {
     assert!(error && text.as_str().unwrap().contains("bogus"), "{text}");
 
     let walls: Value = serde_json::from_str(WALLS).unwrap();
-    let draft = c.ok("draft", json!({"faces":walls, "neutral":{"facing":"-z"}, "angle":"a", "name":"taper"}));
+    let before = c.ok("doc_info", json!({}));
+    let (error, text) = c.tool("draft", json!({"faces":walls.clone(), "neutral":{"facing":"-z"}, "angle":-5}));
+    assert!(error && text.as_str().unwrap().contains("not available in QymCAD 0.2"), "{text}");
+    assert_eq!(c.ok("doc_info", json!({})), before, "the refused negative angle changed nothing");
+    let draft = c.ok("draft", json!({"faces":walls, "neutral":{"facing":"-z"}, "angle":"a", "flip":true, "name":"taper"}));
     assert!((volume(&draft) - 3660.2510).abs() < 1e-3, "{draft}");
     let thick = c.ok("thicken", json!({"face":{"facing":"+z"}, "thickness":"t", "name":"plate"}));
     // The drafted top is 18.2502² before the plate grows 3 mm on it.

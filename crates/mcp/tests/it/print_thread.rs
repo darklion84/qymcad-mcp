@@ -44,10 +44,11 @@ fn thread_alias_reports_basic_geometry_and_standalone_undo() {
     assert_eq!(result["nominal"], 8.0);
     assert_eq!(result["pitch"], 1.25);
     assert_eq!(result["lead"], 1.25);
+    // 0.1.1 lowered the app default 0.2 to 0.0525P + 0.13P·tan30 (0.15944 mm) to keep its cutter's groove open; QymCAD 0.2
+    // keeps the fit and moves the groove radially by what the pitch has no room for (`ThreadSpec::radial_relief`).
     let fit = result["fit"].as_f64().unwrap();
-    let limit = 0.0525 * 1.25 + 0.13 * 1.25 * 30_f64.to_radians().tan();
-    assert!((fit - limit).abs() < 1e-12);
-    assert!(result["fit_reason"].as_str().unwrap().contains("lowered"));
+    assert_eq!(fit, 0.2);
+    assert!(result["fit_reason"].as_str().unwrap().contains("default 0.2"));
     let fundamental_height = 3.0_f64.sqrt() * 1.25 / 2.0;
     // The upstream table stores six-decimal coefficients of pitch; allow their published precision.
     assert!((result["basic_pitch_diameter"].as_f64().unwrap() - (8.0 - 0.75 * fundamental_height)).abs() < 2e-6);
@@ -72,7 +73,8 @@ fn thread_canonical_arguments_are_strict_batchable_and_atomic() {
         (json!({"edge":{"kind":"circle"},"size":"M8","length":20}), "one"),
         (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"kind":"internal"}), "internal"),
         (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"starts":1.5}), "starts"),
-        (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"fit":0.2}), "0.15944"),
+        // 0.1.1 refused fit 0.2 here (over its groove limit 0.15944 mm); QymCAD 0.2 takes it, so a negative fit is the refusal.
+        (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"fit":-0.1}), "thread fit must be nonnegative"),
     ] {
         let error = registry.call("thread", args).unwrap().unwrap_err();
         assert!(error.contains(expected), "{error}");

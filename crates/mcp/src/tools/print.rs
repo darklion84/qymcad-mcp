@@ -34,13 +34,13 @@ struct ThreadArgs {
     /// auto (default) detects the material side; external or internal asserts that the detected side agrees.
     #[serde(default = "auto")]
     kind: String,
-    /// Modelling fit clearance, mm per side (number or expression). Default 0.2 is lowered to keep radial relief at most 0.13 pitch; explicit values beyond that limit are refused after every edit too. Result reports the fit and reason; no ISO tolerance class is implied.
+    /// Modelling fit clearance, mm per side (number or expression). Default 0.2 (the app's); QymCAD 0.2 moves the groove radially by what the pitch has no room for (radial_relief). Result reports the fit and reason; no ISO tolerance class is implied.
     #[serde(default)]
     fit: Option<Num>,
-    /// Entry runout length, mm (number or expression). App default 1.5. 0, or above 1e-6; lead_in + lead_out at most 0.95 of length (native would drop or scale them).
+    /// Entry runout length, mm (number or expression). App default 1.5.
     #[serde(default)]
     lead_in: Option<Num>,
-    /// Exit runout length, mm (number or expression). App default 1.5. Same limits as lead_in.
+    /// Exit runout length, mm (number or expression). App default 1.5.
     #[serde(default)]
     lead_out: Option<Num>,
     /// Number of starts (number or expression): an integer 1..64, checked again after every edit. Default 1.
@@ -49,16 +49,16 @@ struct ThreadArgs {
     /// Left-hand thread when true. Default false is right-hand.
     #[serde(default)]
     left: bool,
-    /// Crest rounding radius, mm (number or expression). Default 0 uses the standard profile. Explicit radii must appear on their own crest/root arcs of the actual stock profile; clamped or missing arcs are refused.
+    /// Crest rounding radius, mm (number or expression). Default 0 uses the standard profile.
     #[serde(default)]
     crest_r: Option<Num>,
-    /// Root rounding radius, mm (number or expression). Default 0 uses the standard profile. Explicit radii must appear on their own crest/root arcs of the actual stock profile; clamped or missing arcs are refused.
+    /// Root rounding radius, mm (number or expression). Default 0 uses the standard profile.
     #[serde(default)]
     root_r: Option<Num>,
-    /// Included flank angle, custom profile only, degrees (number or expression): greater than 1 and at most 148.969 (native ignores angles at or below 1 and clamps the half-angle at 1.3 rad). Default 60.
+    /// Included flank angle, custom profile only, degrees (number or expression): 5..170 (the app's range). Default 60.
     #[serde(default)]
     angle: Option<Num>,
-    /// Radial depth, custom profile only, mm (number or expression). Default 0 uses the native pitch-based depth. Refused when the profile cannot hold it (the flank angle would change) or when depth plus fit is so shallow that native would cut on the wrong side.
+    /// Radial depth, custom profile only, mm (number or expression). Default 0 uses 0.6 pitch.
     #[serde(default)]
     depth: Option<Num>,
     /// Name of the new thread feature/body, usable instead of its id later. Names interpreted as numeric ids are refused.
@@ -193,7 +193,7 @@ fn zero() -> Num {
 pub(super) fn tools() -> Vec<Tool> {
     vec![tool(
         "thread",
-        "Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm, lowered when necessary so radial relief stays at most 0.13 pitch. ISO internal bores also need diameter at least D1-.26*pitch+2*effective_relief (D1=nominal-1.082532*pitch; effective_relief is radial relief above 1e-6 mm, otherwise zero); external stock remains within nominal +/- max(.05*nominal,.5*pitch). Custom angle must be >1 and at most 148.969 degrees. Explicit fits above the relief limit and later unsafe edits are refused; the result reports the fit used and reason. Every numeric field remains editable through dimension_set's feature/key target; numeric strings retain the same full precision as JSON numbers. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.",
+        "Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm; QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for. The rim's face must lie between the thread's minor and major diameters. Custom angle 5..170 degrees. Later edits are checked by the same rules; the result reports the fit and reason. Every numeric field remains editable through dimension_set's feature/key target; numeric strings retain the same full precision as JSON numbers. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.",
         |st, a: ThreadArgs| {
             let session = st.doc()?;
             let body = a.body.as_ref().map(|body| body.resolve(session)).transpose()?;

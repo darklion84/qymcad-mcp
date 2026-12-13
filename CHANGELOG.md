@@ -133,6 +133,22 @@ All notable changes to this project are documented here. The format follows
   (engine `redo` steps, which MCP does not expose, are dropped).
 - A repeated numeric `move` stores the sum as a number, as the app's own accumulation does; a formula step keeps
   `(previous) + (step)`.
+- `sweep`, `loft` (also `surface: true`), `thread`, `draft`, `thicken`, `push_face` and `remove_face` with their
+  `feature:` re-picks run on QymCAD 0.2 native records. Draft angle, thicken thickness, push distance and every thread
+  number reach `dimension_set` and `named_dimensions`.
+- A tool without `body` takes the part's last solid; a sheet only when it is the document's only body.
+- **Incompatible:** a negative `draft` angle is refused ("not available in QymCAD 0.2"): QymCAD 0.2 drafts only by
+  a positive angle. Use `flip: true` for the other lean (0.1.1 angle −a equals angle a with flip).
+- **Incompatible:** `thicken` of a sheet keeps the sheet and welds the plate onto the part's solid (alone when the
+  part has none), as the QymCAD 0.2 app does; 0.1.1 consumed the sheet and joined only a touching solid. A sheet's
+  thickness is limited to 1000 mm (0.1.1: 100000).
+- **Incompatible:** `thread` no longer lowers the default fit 0.2 to keep the groove open, and an explicit fit above
+  the old relief limit is accepted: QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for
+  (`radial_relief`). The custom flank angle range is the app's 5..170 degrees; runouts and rounding radii are
+  checked by QymCAD 0.2 itself. `fit_reason` says "App default 0.2 mm" or "Explicit fit".
+- **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole on QymCAD 0.2
+  (0.1.1 refused the re-pick).
+- The chamfer refusal on a sheet cites FINDINGS F-197 again, as in 0.1.1.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

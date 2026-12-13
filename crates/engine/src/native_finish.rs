@@ -54,7 +54,7 @@ impl Session {
         let source = self.modifier_source(a.body)?;
         if self.is_native_sheet(source) {
             return Err(Error::Invalid(format!(
-                "body {} is a sheet (a surface without volume): QymCAD offers no chamfer on a sheet (FINDINGS F-200); thicken it first",
+                "body {} is a sheet (a surface without volume): QymCAD offers no chamfer on a sheet (FINDINGS F-197); thicken it first",
                 BodyId::from(source)
             )));
         }
@@ -218,7 +218,7 @@ impl Session {
         Ok((feature, ids, self.current_rebuild(), storage))
     }
 
-    fn change_finish(&mut self, node: qymcad_doc::Id<qymcad_doc::Node>, spec: FeatureKind, tool: &str) -> Result<()> {
+    pub(crate) fn change_finish(&mut self, node: qymcad_doc::Id<qymcad_doc::Node>, spec: FeatureKind, tool: &str) -> Result<()> {
         self.edit(&OpRequest::Feature(FeatureOp::Change(Box::new(ChangeFeature { node, spec }))), tool, json!({"feature":node.raw()}))?;
         self.refresh_volumes();
         Ok(())

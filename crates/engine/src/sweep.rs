@@ -9,6 +9,12 @@ use crate::session::Rebuild;
 use crate::session::Session;
 use crate::topology::Sel;
 use crate::Id;
+use crate::{BodyId, Element};
+use qymcad_doc::{
+    Combine, ContourClosure, ContourRec, EdgePath, FeatureKind, Id as NativeId, LoftFeature, LoftResult, LoftSection as LoftSectionRec,
+    LoftWalls, SweepFeature, SweepPath as NativePath,
+};
+use serde_json::json;
 
 /// What a sweep runs along.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,18 +78,109 @@ pub struct Loft {
     pub name: Option<String>,
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// Loft through closed section contours in order, as the app does (`add_loft`). Returns the new body id.
+    /// Loft through closed section contours in order: the app's Loft record (`LoftFeature::of_sections`), a solid
+    /// meeting the part's body by `op`, or with `surface` an open sheet of its own. Returns the new body id.
     pub fn loft(&mut self, a: &Loft) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("loft"))
+        if a.sections.len() < 2 {
+            return Err(Error::Invalid(format!("a loft needs at least two sections, got {}", a.sections.len())));
+        }
+        if a.surface && a.op != Op::NewBody {
+            return Err(Error::Invalid("a surface loft is a separate sheet body: use op new_body".into()));
+        }
+        let mut ordered = Vec::new();
+        let mut last: Option<(Id, NativeId<ContourRec>)> = None;
+        for section in &a.sections {
+            let sketch = self.sketch_id(section.sketch)?;
+            let contour = match section.profile {
+                Some(contour) => self.closed_profiles(sketch, section.sketch, Some(&[contour]))?[0],
+                None => {
+                    let read = self.native.read();
+                    let rec = read.doc().sketch(sketch).expect("resolved sketch");
+                    let closed: Vec<_> = rec.contours.iter().filter(|c| c.closure == ContourClosure::Closed).map(|c| c.id).collect();
+                    match closed.as_slice() {
+                        [one] => *one,
+                        [] => return Err(Error::Invalid(format!("sketch {} has no closed contour", section.sketch))),
+                        many => {
+                            let ids: Vec<Id> = many.iter().map(|c| c.raw()).collect();
+                            return Err(Error::Invalid(format!(
+                                "sketch {} has several closed contours {ids:?}; give `profile` for this section",
+                                section.sketch
+                            )));
+                        }
+                    }
+                }
+            };
+            if last == Some((section.sketch, contour)) {
+                return Err(Error::Invalid(format!("section contour {} is given twice in a row", contour.raw())));
+            }
+            last = Some((section.sketch, contour));
+            ordered.push(LoftSectionRec::Contour(contour));
+        }
+        let first = self.sketch_id(a.sections[0].sketch)?;
+        let part = self.native_sketch_owner(first)?;
+        let result = if a.surface { LoftResult::Surface } else { LoftResult::Solid(self.sweep_combine(part, a.op, a.target)?) };
+        let walls = if a.ruled { LoftWalls::Ruled } else { LoftWalls::Smooth };
+        let spec = LoftFeature::of_sections(ordered, walls, result, None);
+        self.create_feature(part, FeatureKind::Loft(spec), a.name.as_deref(), "loft", json!({"name":a.name}))
     }
 
-    // PORT-STUB
-    /// Sweep closed profile contours along a sketch path or a chain of body edges, as the app does
-    /// (`add_sweep_multi_op` / `add_sweep_along`). Returns the new body id.
+    /// Sweep closed profile contours along a contour of another sketch or a chain of body edges: the app's Sweep record.
+    /// Returns the new body id.
     pub fn sweep(&mut self, a: &Sweep) -> Result<(Id, Rebuild)> {
-        Err(Error::NotPorted("sweep"))
+        let sketch = self.sketch_id(a.sketch)?;
+        let part = self.native_sketch_owner(sketch)?;
+        let profiles = self.closed_profiles(sketch, a.sketch, a.profiles.as_deref())?;
+        let combine = self.sweep_combine(part, a.op, a.target)?;
+        let path = match &a.path {
+            SweepPath::Sketch { sketch: raw, profile } => {
+                if *raw == a.sketch {
+                    return Err(Error::Invalid("the path must be a contour of another sketch than the profile".into()));
+                }
+                let path_sketch = self.sketch_id(*raw)?;
+                let read = self.native.read();
+                let rec = read.doc().sketch(path_sketch).expect("resolved sketch");
+                let paths: Vec<NativeId<ContourRec>> = rec.contours.iter().map(|c| c.id).collect();
+                let raws: Vec<Id> = paths.iter().map(|c| c.raw()).collect();
+                let contour = match profile {
+                    Some(c) => *paths
+                        .iter()
+                        .find(|p| p.raw() == *c)
+                        .ok_or_else(|| Error::NotFound(format!("path contour {c} in sketch {raw} (candidates {raws:?})")))?,
+                    None => match paths.as_slice() {
+                        [one] => *one,
+                        [] => return Err(Error::Invalid(format!("sketch {raw} has no contour to sweep along"))),
+                        _ => {
+                            return Err(Error::Invalid(format!(
+                                "sketch {raw} has several path contours {raws:?}; give `profile` in `path`"
+                            )))
+                        }
+                    },
+                };
+                NativePath::Contour(contour)
+            }
+            SweepPath::Edges { body, edges } => {
+                let source = self.modifier_source(body.map(BodyId::from))?;
+                let (mut reference, ids, _) = self.selection(source, Element::Edges, edges)?;
+                if ids.is_empty() {
+                    return Err(Error::Invalid(format!("the edge selection matched no edge of body {}", BodyId::from(source))));
+                }
+                reference.expect = qymcad_doc::Cardinality::AtLeastOne;
+                NativePath::Edges(EdgePath { body: source.into(), edges: reference })
+            }
+        };
+        let spec = SweepFeature { profiles, faces: Vec::new(), path, combine };
+        self.create_feature(part, FeatureKind::Sweep(spec), a.name.as_deref(), "sweep", json!({"name":a.name}))
+    }
+
+    /// How a sweep or a solid loft meets the part: the extrude rule, the target in the profile's part.
+    fn sweep_combine(&self, part: NativeId<qymcad_doc::ComponentRec>, op: Op, target: Option<Id>) -> Result<Combine> {
+        if let Some(target) = target.filter(|_| op != Op::NewBody) {
+            let source = self.require_current_body(target.into())?;
+            if self.body_owner(source) != part {
+                return Err(Error::Invalid(format!("target body {target} must belong to the sketch's part")));
+            }
+        }
+        self.profile_combine(part, op, target.map(BodyId::from), false)
     }
 }

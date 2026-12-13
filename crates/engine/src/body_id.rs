@@ -82,6 +82,8 @@ impl Session {
         key.ok_or_else(|| Error::NotFound(format!("body {node} (slot {slot})")))
     }
 
+    /// The last current solid body of `part` (any part when `None`): a sheet is never the body a feature lands on by
+    /// default, as the app's `active_body_before` skips it.
     pub(crate) fn current_body_for(&self, part: Option<qymcad_doc::Id<qymcad_doc::ComponentRec>>) -> Option<BodyKey> {
         let read = self.native.read();
         let doc = read.doc();
@@ -91,7 +93,12 @@ impl Session {
                 read.derived()
                     .bodies()
                     .iter()
-                    .find(|(key, body)| key.node == node.id && body.consumed_by.is_none() && part.is_none_or(|part| body.owner == part))
+                    .find(|(key, body)| {
+                        key.node == node.id
+                            && body.consumed_by.is_none()
+                            && body.sheet != qymcad_rebuild::Sheetness::Sheet
+                            && part.is_none_or(|part| body.owner == part)
+                    })
                     .map(|(key, _)| *key)
             })
             .last()
@@ -100,14 +107,41 @@ impl Session {
     pub(crate) fn body_or_current(&self, body: Option<BodyId>) -> Result<BodyKey> {
         match body {
             Some(id) => self.body_key(id),
-            None => self
-                .current_body_for(self.native.read().context().active())
-                .ok_or_else(|| Error::Invalid("the part has no built body".into())),
+            None => match self.current_body_for(self.native.read().context().active()) {
+                Some(key) => Ok(key),
+                None => self.only_current_body(),
+            },
         }
     }
 }
 
 impl Session {
+    /// With no solid in the active part: the document's only current body (a sheet), else a refusal naming them all.
+    fn only_current_body(&self) -> Result<BodyKey> {
+        let read = self.native.read();
+        let current: Vec<(BodyKey, bool)> = read
+            .derived()
+            .bodies()
+            .iter()
+            .filter(|(_, body)| body.consumed_by.is_none())
+            .map(|(key, body)| (*key, body.sheet == qymcad_rebuild::Sheetness::Sheet))
+            .collect();
+        match current.as_slice() {
+            [] => Err(Error::Invalid("the part has no built body".into())),
+            [(only, _)] => Ok(*only),
+            many => {
+                let names: Vec<String> = many
+                    .iter()
+                    .map(|(key, sheet)| format!("{} ({}{})", self.body_name(*key), BodyId::from(*key), if *sheet { ", sheet" } else { "" }))
+                    .collect();
+                Err(Error::Invalid(format!(
+                    "the active part has no solid body to default to and the document holds several bodies; pass body: one of {}",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
+
     pub(crate) fn modifier_source(&self, body: Option<BodyId>) -> Result<BodyKey> {
         let source = self.body_or_current(body)?;
         self.require_current_body(source.into())

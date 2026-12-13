@@ -157,25 +157,46 @@ fn the_tools_the_gui_does_not_offer_on_a_sheet_are_refused_through_the_tools_f20
 
 // ---- (e) thicken of a sheet ----
 
+/// The tube sheet alone in its part (no block). QymCAD 0.2 reads the sheet, not consumes it, and welds the plate onto the
+/// part's solid when there is one (`plate_join`, `qymcad-part/src/dress/walls.rs:287`); 0.1.1 consumed the sheet and left this
+/// plate beside the block. The plate volumes are the 0.1.1 ones, measured on a lone sheet.
+fn sheet_alone() -> Registry {
+    let mut r = Registry::new();
+    call(&mut r, "doc_new", json!({}));
+    call(&mut r, "sketch_create", json!({"plane": "XY", "name": "low"}));
+    call(&mut r, "sketch_add", json!({"sketch": "low", "entities": [{"type": "rect", "w": 20, "h": 16}]}));
+    let plane = call(&mut r, "plane_offset", json!({"base": "XY", "dist": 10}));
+    call(&mut r, "sketch_create", json!({"plane": {"plane": plane["plane"]}, "name": "high"}));
+    call(&mut r, "sketch_add", json!({"sketch": "high", "entities": [{"type": "rect", "w": 20, "h": 16}]}));
+    call(
+        &mut r,
+        "loft",
+        json!({"sections": [{"sketch": "low"}, {"sketch": "high"}], "ruled": true, "surface": true, "op": "new_body", "name": "tube"}),
+    );
+    r
+}
+
 #[test]
 fn thicken_of_a_sheet_takes_either_sign_and_a_solid_stays_positive() {
-    let mut r = solid_then_sheet();
     for (thickness, volume) in [(-1.0, 680.0), (1.0, 760.0 - 10.0 * (4.0 - std::f64::consts::PI))] {
-        let mut r = solid_then_sheet();
+        let mut r = sheet_alone();
         let out = call(&mut r, "thicken", json!({"body": "tube", "face": {"facing": "+x"}, "thickness": thickness}));
         assert!(out["rebuild"].get("errors").is_none(), "{out}");
-        let plate = out["rebuild"]["bodies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|b| b["sheet"] == false && b["volume_mm3"].as_f64().unwrap() < 2000.)
-            .unwrap()
-            .clone();
+        let bodies = out["rebuild"]["bodies"].as_array().unwrap();
+        let plate = bodies.iter().find(|b| b["sheet"] == false && b["volume_mm3"].as_f64().unwrap() < 2000.).unwrap().clone();
         close(plate["volume_mm3"].as_f64().unwrap(), volume, "plate");
+        assert!(bodies.iter().any(|b| b["sheet"] == true && b["name"] == "tube"), "the sheet stays in 0.2: {out}");
     }
+    // Beside the block the plate is welded onto it (inside the block here, so the block keeps its 16000 mm³) and the sheet stays.
+    let mut r = solid_then_sheet();
     // The solid keeps F-150.
     let e = refused(&mut r, "thicken", json!({"body": "block", "face": {"facing": "+z"}, "thickness": -1}));
     assert!(e.contains("F-150"), "{e}");
+    let out = call(&mut r, "thicken", json!({"body": "tube", "face": {"facing": "+x"}, "thickness": 1}));
+    let bodies = out["rebuild"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2, "{out}");
+    close(body(&out["rebuild"], false)["volume_mm3"].as_f64().unwrap(), 16000., "block with the welded plate");
+    assert_eq!(body(&out["rebuild"], true)["name"], "tube");
 }
 
 /// TR 5, 7, 10: what the tool texts say about sheets (they are all the model has): the exact default-body rule, back-face culling in
@@ -186,7 +207,7 @@ fn the_tool_texts_say_what_a_sheet_does() {
     let list = Registry::new().list();
     let text = |name: &str| list.iter().find(|t| t["name"] == name).unwrap().to_string();
     assert!(text("render").contains("seen from behind is not drawn"));
-    assert!(text("thicken").contains("consumed and joined"));
+    assert!(text("thicken").contains("welded onto its part's solid") && text("thicken").contains("the sheet stays"));
     assert!(text("thicken").contains("section order") && text("thicken").contains("offsets the whole sheet"));
     assert!(text("patch").contains("(it is consumed)") && text("patch").contains("the source stays"));
     assert!(text("stitch").contains("glue sheets that do not meet"));
