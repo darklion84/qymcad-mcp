@@ -1,7 +1,7 @@
 //! Headless modelling engine facade for qymcad-mcp.
 //!
-//! The document, parameter and history path uses the QymCAD 0.2 session. Geometry authoring tools
-//! tagged PORT-STUB are pending the next port stages. The 0.1.1 engine is in `legacy/engine-0.1.1`.
+//! Every tool is a request to the QymCAD 0.2 session (`qymcad_session::Session`), checked at the call boundary
+//! (`history.rs`, `report.rs`). The 0.1.1 engine is kept for reference in `legacy/engine-0.1.1`.
 
 mod appearance;
 mod assembly;

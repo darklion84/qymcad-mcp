@@ -1,5 +1,5 @@
 //! Solid features. Each call is atomic: if the new feature does not build, the document is left unchanged and
-//! the error is returned (see `Session::atomic`).
+//! the error is returned (see `history.rs`).
 
 use crate::error::Result;
 use crate::session::Rebuild;

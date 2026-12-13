@@ -227,14 +227,7 @@ impl Session {
     }
 }
 
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    /// While set, [`Self::result_bodies`] skips the exact reporting tessellation: `bbox` is zero and `area` the cached
-    /// display mesh's, everything else as usual. For `batch`, which discards its steps' body reports (review item E2.5:
-    /// a quarter of a 50-step batch on an 8-body assembly); no decision may read those fields while it is set.
-    pub fn defer_body_metrics(&mut self, deferred: bool) {}
-
     /// Highest currently visible record id among the tool creation results.
     pub fn next_id(&self) -> Id {
         let read = self.native.read();

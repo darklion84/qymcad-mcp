@@ -319,7 +319,7 @@ All notable changes to this project are documented here. The format follows
   tilts are nonzero or a tilted child has a turned parent; a 0.1.1 file opens with its numbers kept, laid the 0.2 way.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
-  also supports grouped redo. Model authoring tools pending the port still report their current stage.
+  also supports grouped redo.
 - Stage native saves away from the destination. Replacing a project retains the previous file as `.qcad.bak`.
   Opening older projects reports the native migration notice. The first save over the original keeps it as
   `.qcad.pre-0.2.bak`. Replacement preserves the target's permissions, and empty documents require permission

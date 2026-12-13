@@ -1,5 +1,5 @@
 //! Modifiers of an existing body: fillet, chamfer, shell, push face, draft, thicken, hole. Each call is atomic (see
-//! `Session::atomic`): if the new feature does not build, the document is left unchanged and QymCAD's reason is
+//! `history.rs`): if the new feature does not build, the document is left unchanged and QymCAD's reason is
 //! returned. Every numeric argument may be an expression; it is stored as a feature dimension so the GUI and
 //! `param_set` keep the feature parametric.
 

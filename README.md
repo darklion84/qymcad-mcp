@@ -111,6 +111,9 @@ file format 3 and do not open in QymCAD 0.1.1 (QymCAD's own release notes say so
   leaves `<name>.qcad.pre-0.2.bak` (the original 0.1.x bytes; made once and never replaced) and `<name>.qcad.bak` (the
   previous bytes, as on every save over an existing file). The `doc_save` result carries a `note` naming the first.
   Saving to another path leaves the original untouched and makes no `.pre-0.2.bak`.
+- That first save is refused, with nothing changed, when the file at the path is no longer the one that was opened
+  (another program or session wrote it) or when a `.pre-0.2.bak` there already holds a different original: save to
+  another path, or move the backup away. A file that is gone is simply written anew.
 - Known differences of upgraded files: a datum plane with two nonzero tilts, or a tilted plane on a turned parent,
   is laid the 0.2 way and can stand elsewhere (FINDINGS F-208); the splines of a 0.1.0 file are not read, and the
   server warns per sketch where drawn points stand on no curve (F-075); a formula dimension of zero size is left out
@@ -141,7 +144,7 @@ The tool list is the same 74 tools. What differs, checked against [docs/TOOLS.md
 | `measure` | some pairs refused; centre distances | every pair of points, lines, circles, planes and cylinders has a value; circles report the gap of the rims, cylinders the gap of the walls |
 | `history_rollback` | one marker per document, could stand on a sketch | one marker per Part; sketches and datums are outside the history and always built, so a marker after one is refused with the nearest allowed position |
 | `feature_suppress`, `feature_reorder` | refused multi-output features | accept them; `lost_body_metadata` is always empty (names, visibility and colour survive) |
-| `export`, `render` | hidden bodies were included by default | refused while any current body is hidden, unless `visible_only` is true; `export` lists shown bodies a STEP file leaves out (`left_out`) and refuses a file that would hold a clone of a several-body Part together with its source |
+| `export`, `render` | hidden bodies were included by default; `color_rgb` was the colour shown | refused while any current body is hidden, unless `visible_only` is true; in STEP/3MF/GLB `color_rgb` is the Part colour the file holds (`null`, `color_source: "none"` without one); `export` lists shown bodies a STEP file leaves out (`left_out`) and refuses a file that would hold a clone of a several-body Part together with its source |
 | `joint_create`, `ground`, `joint_set`, `joint_limits` | A had to be grounded, B free; a number past a limit was clamped | with nothing grounded, A's Part is grounded, as in the app; a number past a limit is refused, a formula past it is held at the limit and reported as `clamped`; `null` takes a bound off with its formula; deleting a joint takes its connectors with it |
 | `part_instance`, `part_copy` | a clone needed a one-solid Part; a copy stood where its source stood | a clone repeats every body of the source; both stand beside the source, as the app places them |
 | `doc_info`, `topology` | boxes and areas from a fixed reporting mesh | `bbox` is the kernel's exact box; `area_mm2` and face areas come from the display mesh (in `topology` a cylinder side reads 0.085% low) |

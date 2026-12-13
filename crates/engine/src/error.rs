@@ -18,8 +18,6 @@ pub enum Error {
     Internal(String),
     /// The model did not rebuild; the operation was rolled back. One line per failing node.
     Rebuild(Vec<String>),
-    /// The operation is not ported to QymCAD 0.2 yet.
-    NotPorted(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,9 +52,6 @@ impl fmt::Display for Error {
                     "the model did not rebuild (operation rolled back): {}",
                     unique.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("; ")
                 )
-            }
-            Error::NotPorted(name) => {
-                write!(f, "`{name}` is not available yet: this build is a QymCAD 0.2 port in progress")
             }
         }
     }

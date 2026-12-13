@@ -671,10 +671,10 @@ impl Session {
                     color_rgb: [color.r, color.g, color.b],
                     // QymCAD 0.2 keeps one manual colour per Part (`Colours::parts`); without it the Part shows its palette turn.
                     color_source: if doc.colours().parts.contains_key(&body.owner) { "manual" } else { "palette" },
-                    // PORT-STUB: a bare mesh has no exact solid volume.
+                    // A bare mesh has no exact solid volume.
                     volume,
                     sheet,
-                    // PORT-STUB: the public display mesh is available, not the old fixed-deflection reporting mesh.
+                    // From the display mesh: QymCAD 0.2 gives no fixed-deflection reporting mesh.
                     area: mesh.placed_triangles().map(|triangle| triangle.area()).sum(),
                     bbox: bbox_local,
                     bbox_frame: "part_local",
