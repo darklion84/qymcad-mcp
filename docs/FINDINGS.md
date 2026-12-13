@@ -4185,7 +4185,7 @@ The same gap applies to a pattern whose source is a projection: the source moves
 - **Reproduce** (server tools): `doc_new`; `param_set r=4`; `sketch_create` XY; `sketch_add` circle (cx 0, cy 0, d `2*r`); `sketch_pattern` linear (count `floor(12/r)`, dx 0, dy 20); `param_set r=5` is refused. `r=3.9` and `r=3` are accepted.
 - **How we handle it:** the server passes the app's refusal on. Ways out for the user: change the size and the count in two edits where the model allows it, or remove the size dimensions of the copies (`sketch_remove`), after which the edit goes through. The state is in the file: a save and reopen does not clear it.
 - **Evidence:** observed: the steps above on 0.2 (refused) and on the 0.1.1 server (accepted), 2026-12-13. No test yet.
-- **Upstream:** not filed.
+- **Upstream:** QymIs-Tech/QymCAD#421.
 
 ## Summary on QymCAD 0.2
 
@@ -4417,4 +4417,4 @@ Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 
 | F-220 | Pasting a Part copies its operations and ignores the rollback marker | live in 0.2, server guards |  |
 | F-221 | A sketch coordinate or distance formula cannot be zero on 0.2 | live in 0.2, server guards |  |
 | F-222 | One edit can add many native history steps: the undo history is capped | live in 0.2, server guards |  |
-| F-223 | A parameter that resizes a sketch pattern's source and lowers its count in one edit is refused | live in 0.2, not guarded |  |
+| F-223 | A parameter that resizes a sketch pattern's source and lowers its count in one edit is refused | live in 0.2, not guarded | #421 |
