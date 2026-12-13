@@ -75,7 +75,7 @@ fn a_single_undo_takes_back_each_surface_tool() {
     call(&mut r, "shell", json!({"open_faces": {"facing": "+z"}, "thickness": 2, "name": "cup"}));
     let before = bodies(&mut r);
     let t = call(&mut r, "topology", json!({"body": "cup"}));
-    let outer: Vec<u64> = t["edges"]
+    let outer: Vec<String> = t["edges"]
         .as_array()
         .unwrap()
         .iter()
@@ -89,7 +89,7 @@ fn a_single_undo_takes_back_each_surface_tool() {
                     && (e["a"][1].as_f64().unwrap().abs() - 15.0).abs() < 1e-6
                     && (e["b"][1].as_f64().unwrap().abs() - 15.0).abs() < 1e-6
         })
-        .map(|e| e["id"].as_u64().unwrap())
+        .map(|e| e["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(outer.len(), 4, "the outer outline");
     call(&mut r, "patch", json!({"edges": outer, "name": "lid"}));
@@ -104,15 +104,18 @@ fn a_single_undo_takes_back_each_surface_tool() {
 #[test]
 fn suppress_and_delete_of_a_copy_that_a_stitch_consumed() {
     let mut r = plate();
+    let (block, front) = (bodies(&mut r)[0].0, bodies(&mut r)[2].0);
     call(&mut r, "stitch", json!({"parts": ["top", "front"], "name": "skin"}));
     let stitched = bodies(&mut r);
     assert_eq!(stitched.len(), 2, "block and skin");
-    // Suppress: the stitch has no input and goes unbuilt with it, reported; the document has no errors. (The other copy, `front`, is
-    // still consumed by the unbuilt node in the core's reading and does not show; undo brings everything back.)
+    // Suppress: the stitch has no input and goes unbuilt with it, reported; the document has no errors; undo brings everything back.
     let out = call(&mut r, "feature_suppress", json!({"feature": "top", "suppressed": true}));
     assert_eq!(out["rebuild"]["errors"], json!([]));
     assert_eq!(out["unbuilt"].as_array().unwrap().len(), 2, "the copy and the stitch: {out}");
-    assert_eq!(bodies(&mut r).iter().map(|b| b.1).collect::<Vec<_>>(), vec![false], "only the block is built");
+    // QymCAD 0.2: the unbuilt stitch no longer holds `front`, which shows again as a sheet with its own area. Was (0.1.1): only the
+    // block, `front` still consumed by the unbuilt node.
+    let shown = bodies(&mut r);
+    assert_eq!(shown.iter().map(|b| (b.1, b.2)).collect::<Vec<_>>(), vec![(false, 7200.0), (true, 720.0)], "the block and `front`");
     assert_eq!(info(&mut r)["errors"], json!([]));
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "feature_suppress");
     assert_eq!(bodies(&mut r), stitched);
@@ -123,7 +126,8 @@ fn suppress_and_delete_of_a_copy_that_a_stitch_consumed() {
     // Cascade: both go, the other copy is a body again with its own area.
     let out = call(&mut r, "feature_delete", json!({"feature": "top", "cascade": true}));
     assert_eq!(out["deleted"].as_array().unwrap().len(), 2);
-    assert_eq!(bodies(&mut r), vec![(21, false, 7200.0), (23, true, 720.0)]);
+    // Was the literal ids (21, 23) of the 0.1.1 core; 0.2 numbers nodes otherwise, so the ids are read before the stitch.
+    assert_eq!(bodies(&mut r), vec![(block, false, 7200.0), (front, true, 720.0)]);
     assert_eq!(info(&mut r)["errors"], json!([]));
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "feature_delete");
     assert_eq!(bodies(&mut r), stitched);

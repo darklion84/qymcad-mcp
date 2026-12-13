@@ -43,6 +43,7 @@ mod revolve;
 mod rollback;
 mod selection;
 mod session;
+mod sheet_joins;
 mod sketch;
 mod sketch_import;
 mod split;

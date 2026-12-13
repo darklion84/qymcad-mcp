@@ -151,8 +151,18 @@ fn the_tools_the_gui_does_not_offer_on_a_sheet_are_refused_through_the_tools_f20
     let wall =
         topology["faces"].as_array().unwrap().iter().find(|f| f["normal"][0].as_f64().is_some_and(|x| x > 0.9)).unwrap()["id"].clone();
     let plane = json!({"body": "tube", "face": wall});
-    let mirrored = call(&mut r, "mirror", json!({"body": hole["body"], "plane": plane, "keep": false}));
+    // QymCAD 0.2 reads a mirror plane face on the body it mirrors, so a face of the sheet is refused as absent in 0.2 and the
+    // document stays (stage 5); the same plane x = 10 as a datum mirrors the block. Was (0.1.1): the sheet's face mirrored it.
+    let before = call(&mut r, "doc_info", json!({}));
+    let e = refused(&mut r, "mirror", json!({"body": hole["body"], "plane": plane, "keep": false}));
+    assert!(e.contains("is not available in QymCAD 0.2") && e.contains("datum plane"), "{e}");
+    assert_eq!(call(&mut r, "doc_info", json!({})), before);
+    let x10 = call(&mut r, "plane_offset", json!({"base": "YZ", "dist": 10}));
+    let mirrored = call(&mut r, "mirror", json!({"body": hole["body"], "plane": {"plane": x10["plane"]}, "keep": false}));
     assert!(mirrored.to_string().contains("rebuild"), "{mirrored}");
+    let info = call(&mut r, "doc_info", json!({}));
+    let block = info["bodies"].as_array().unwrap().iter().find(|b| b["sheet"] == false).unwrap();
+    assert_eq!((block["bbox"][0].as_f64(), block["bbox"][3].as_f64()), (Some(0.0), Some(40.0)), "x -20..20 about x = 10: {block}");
 }
 
 // ---- (e) thicken of a sheet ----
@@ -209,7 +219,8 @@ fn the_tool_texts_say_what_a_sheet_does() {
     assert!(text("render").contains("seen from behind is not drawn"));
     assert!(text("thicken").contains("welded onto its part's solid") && text("thicken").contains("the sheet stays"));
     assert!(text("thicken").contains("section order") && text("thicken").contains("offsets the whole sheet"));
-    assert!(text("patch").contains("(it is consumed)") && text("patch").contains("the source stays"));
+    // QymCAD 0.2 thicken reads the sheet and keeps it (`plate_join`); was `(it is consumed)` on 0.1.1.
+    assert!(text("patch").contains("(it stays)") && text("patch").contains("the source stays"));
     assert!(text("stitch").contains("glue sheets that do not meet"));
     assert!(text("export").contains("`note`"));
     for tool in ["face_copy", "offset_surface", "surface_replace", "stitch", "trim", "patch"] {

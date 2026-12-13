@@ -196,6 +196,9 @@ impl Session {
                 FeatureKind::Shell(_) | FeatureKind::Thicken(_) => fields(&[("thickness", FeatureField::Thickness)]),
                 FeatureKind::Draft(_) => fields(&[("angle", FeatureField::Angle)]),
                 FeatureKind::PushFace(_) => fields(&[("dist", FeatureField::Distance)]),
+                FeatureKind::OffsetSurface(_) => fields(&[("dist", FeatureField::OffsetDistance)]),
+                FeatureKind::Stitch(_) => fields(&[("tol", FeatureField::StitchTolerance)]),
+                FeatureKind::SplitFace(_) => fields(&[("offset", FeatureField::SplitOffset)]),
                 FeatureKind::Thread(_) => fields(&crate::thread::THREAD_KEYS),
                 FeatureKind::Hole(_) => fields(&[
                     ("diameter", FeatureField::Diameter),
@@ -380,6 +383,15 @@ impl Session {
             }
             (FeatureKind::Thicken(_), Thickness) => {
                 crate::face_edits::thicken_thickness(evaluated)?;
+            }
+            (FeatureKind::OffsetSurface(_), OffsetDistance) => {
+                crate::surfaces::offset_distance(evaluated)?;
+            }
+            (FeatureKind::Stitch(_), StitchTolerance) => {
+                crate::surfaces::stitch_tolerance(evaluated)?;
+            }
+            (FeatureKind::SplitFace(_), SplitOffset) if !evaluated.is_finite() => {
+                return Err(Error::Invalid(format!("split_face offset must be a finite number, got {evaluated}")));
             }
             (FeatureKind::PushFace(_), Distance) if evaluated == 0.0 => {
                 return Err(Error::Invalid("push distance must not be zero".into()));

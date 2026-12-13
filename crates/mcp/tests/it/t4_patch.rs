@@ -35,7 +35,7 @@ fn open_box() -> Registry {
 }
 
 /// Ids of the edges of the top opening of `body`: the outer outline or the inner one.
-fn rim(r: &mut Registry, body: &str, outer: bool) -> Vec<u64> {
+fn rim(r: &mut Registry, body: &str, outer: bool) -> Vec<String> {
     let t = call(r, "topology", json!({"body": body}));
     let edges = t["edges"].as_array().unwrap();
     let pts = |e: &Value| -> [[f64; 3]; 2] { [0, 1].map(|i| [0, 1, 2].map(|k| e[["a", "b"][i]][k].as_f64().unwrap())) };
@@ -50,7 +50,7 @@ fn rim(r: &mut Registry, body: &str, outer: bool) -> Vec<u64> {
     edges
         .iter()
         .filter(|e| pts(e).iter().all(|p| (p[2] - top).abs() < 1e-6) && pts(e).iter().all(|p| border(*p)) == outer)
-        .map(|e| e["id"].as_u64().unwrap())
+        .map(|e| e["id"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -84,19 +84,20 @@ fn patch_over_a_hole_rim_and_thicken_close_the_loop() {
     call(&mut r, "extrude", json!({"sketch": "base", "height": 10, "name": "block"}));
     call(&mut r, "hole", json!({"face": {"facing": "+z"}, "diameter": 20, "depth": 30}));
     let t = call(&mut r, "topology", json!({}));
-    let ring: Vec<u64> = t["edges"]
+    let ring: Vec<String> = t["edges"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|e| e["kind"] == "circle" && (e["a"][2].as_f64().unwrap() - 10.).abs() < 1e-6)
-        .map(|e| e["id"].as_u64().unwrap())
+        .map(|e| e["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ring.len(), 1);
     let disc = call(&mut r, "patch", json!({"edges": ring}));
     assert!(disc["rebuild"].get("errors").is_none(), "{disc}");
-    // A round face is measured on the 0.005 mm mesh: pi r^2 within 0.2 (0.03 %: 0.1), a polygon inscribed in the circle.
+    // QymCAD 0.2: `area_mm2` is the area of the app's display mesh, a polygon inscribed in the circle: 312.989, 0.37 % below
+    // pi r^2. Was (0.1.1, the 0.005 mm reporting mesh): pi r^2 = 314.159 within 0.2.
     let disc_area = area(&mut r, &disc["body"]);
-    assert!((disc_area - std::f64::consts::PI * 100.).abs() < 0.2, "disc r10: {disc_area}");
+    assert!((disc_area - 312.9888).abs() < 0.01 && disc_area < std::f64::consts::PI * 100., "disc r10: {disc_area}");
     let info = call(&mut r, "doc_info", json!({}));
     assert_eq!(info["bodies"].as_array().unwrap().len(), 2);
     // The lid: a plate of the disc closes the hole (thicken of a sheet takes the whole sheet).
@@ -105,6 +106,7 @@ fn patch_over_a_hole_rim_and_thicken_close_the_loop() {
     let info = call(&mut r, "doc_info", json!({}));
     let solids: Vec<&Value> = info["bodies"].as_array().unwrap().iter().filter(|b| b["sheet"] == false).collect();
     assert_eq!(solids.len(), 1, "{info}");
+    assert_eq!(info["bodies"].as_array().unwrap().len(), 2, "QymCAD 0.2: the disc stays beside the solid: {info}");
     close(solids[0]["volume_mm3"].as_f64().unwrap(), 12000. - 3141.59 + 628.32, "block with the hole plus the plug");
 }
 
@@ -114,14 +116,14 @@ fn patch_refusals_leave_the_document_unchanged() {
     let outer = rim(&mut r, "cup", true);
     let inner = rim(&mut r, "cup", false);
     let before = call(&mut r, "doc_info", json!({}));
-    let e = refused(&mut r, "patch", json!({"edges": [outer[0]]}));
+    let e = refused(&mut r, "patch", json!({"edges": [&outer[0]]}));
     assert!(e.contains("The edges do not close"), "{e}");
     let e = refused(&mut r, "patch", json!({"edges": outer[..3]}));
     assert!(e.contains("The edges do not close"), "{e}");
-    let both: Vec<u64> = outer.iter().chain(&inner).copied().collect();
+    let both: Vec<String> = outer.iter().chain(&inner).cloned().collect();
     let e = refused(&mut r, "patch", json!({"edges": both}));
     assert!(e.contains("2 separate boundaries") && e.contains("F-199"), "{e}");
-    assert!(refused(&mut r, "patch", json!({"edges": [999999]})).contains("not on body"));
+    assert!(refused(&mut r, "patch", json!({"edges": ["999999"]})).contains("not on body"));
     assert!(refused(&mut r, "patch", json!({})).contains("`edges`"));
     assert!(refused(&mut r, "patch", json!({"edges": outer, "mode": "round"})).contains("round"));
     assert!(refused(&mut r, "patch", json!({"edges": outer, "extra": 1})).contains("extra"));
@@ -149,7 +151,7 @@ fn patch_feature_repicks_edges_and_mode() {
     close(area(&mut r, &out["body"]), 1200., "back to the lid");
     // An open chain on a re-pick reaches the rebuild and is rolled back.
     let before = call(&mut r, "doc_info", json!({}));
-    assert!(refused(&mut r, "patch", json!({"feature": "lid", "edges": [outer[0]]})).contains("rolled back"));
+    assert!(refused(&mut r, "patch", json!({"feature": "lid", "edges": [&outer[0]]})).contains("rolled back"));
     assert_eq!(call(&mut r, "doc_info", json!({})), before);
 }
 
@@ -174,7 +176,7 @@ fn patch_batch_undo_and_save_open() {
         "batch",
         json!({"steps": [
             {"tool": "patch", "args": {"edges": outer}},
-            {"tool": "patch", "args": {"edges": [outer[0]]}},
+            {"tool": "patch", "args": {"edges": [&outer[0]]}},
         ]}),
     );
     assert!(e.contains("step 2"), "{e}");

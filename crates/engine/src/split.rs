@@ -107,7 +107,7 @@ impl Session {
         let source = self.modifier_source(body)?;
         if self.is_native_sheet(source) {
             return Err(Error::Invalid(format!(
-                "body {} is a sheet (a surface without volume): a sheet's face works only as the cutting plane (`plane` face); the split acts on a solid",
+                "body {} is a sheet (a surface without volume): QymCAD offers no split on a sheet (FINDINGS F-200); a sheet's face works only as the cutting plane (`plane` face); the split acts on a solid",
                 BodyId::from(source)
             )));
         }

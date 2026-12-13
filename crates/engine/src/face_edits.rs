@@ -305,6 +305,8 @@ impl Session {
                 FeatureKind::Draft(spec) => number(&spec.angle).map(draft_angle),
                 FeatureKind::Thicken(spec) if self.is_native_sheet(spec.source.into()) => number(&spec.thickness).map(sheet_thickness),
                 FeatureKind::Thicken(spec) => number(&spec.thickness).map(thicken_thickness),
+                FeatureKind::OffsetSurface(spec) => number(&spec.offset).map(crate::surfaces::offset_distance),
+                FeatureKind::Stitch(spec) => number(&spec.tolerance).map(crate::surfaces::stitch_tolerance),
                 FeatureKind::Thread(spec) => crate::thread::thread_values(spec).into_iter().find_map(|(key, value)| {
                     let checked = number(value).map(|v| crate::thread::validate(key, v).map(|()| v));
                     checked.filter(Result::is_err)

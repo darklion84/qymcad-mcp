@@ -693,6 +693,11 @@ fn opt_body(s: &Session, b: &Option<ObjRef>) -> Result<Option<Id>, String> {
     b.as_ref().map(|b| b.resolve(s)).transpose()
 }
 
+/// A body by id or by name; a piece's name keeps its output slot.
+fn opt_piece(s: &Session, b: &Option<ObjRef>) -> Result<Option<qymcad_engine::BodyId>, String> {
+    b.as_ref().map(|b| b.resolve_body(s)).transpose()
+}
+
 fn body_arg(s: &Session, b: &Option<BodyArg>) -> Result<Option<qymcad_engine::BodyId>, String> {
     b.as_ref().map(|b| b.resolve(s)).transpose()
 }
@@ -1058,7 +1063,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected, rebuild) = s.repick_face_copy(feature, &faces).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = opt_piece(s, &a.body)?;
                     let (feature, selected, rebuild) = s.face_copy(body, &faces, a.name.as_deref()).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": feature, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 }
@@ -1078,7 +1083,7 @@ pub fn tools() -> Vec<Tool> {
                     let (body, selected, rebuild) = s.repick_offset_surface(feature, &faces).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": body, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 } else {
-                    let body = opt_body(s, &a.body)?;
+                    let body = opt_piece(s, &a.body)?;
                     let distance = a.distance.ok_or("`distance` is required unless `feature` is given")?;
                     let (feature, selected, rebuild) = s.offset_surface(body, &faces, &distance, a.name.as_deref()).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": feature, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
@@ -1091,7 +1096,7 @@ pub fn tools() -> Vec<Tool> {
             |st, a: SurfaceReplaceArgs| {
                 let s = st.doc()?;
                 let faces = a.faces.map(|f| f.resolve(s)).transpose()?;
-                let surface = a.surface.map(|b| b.resolve(s)).transpose()?;
+                let surface = a.surface.map(|b| b.resolve_body(s)).transpose()?;
                 if let Some(feature) = a.feature {
                     if a.body.is_some() || a.name.is_some() {
                         return Err("with `feature`, `body` and `name` are not accepted".into());
@@ -1105,7 +1110,7 @@ pub fn tools() -> Vec<Tool> {
                 } else {
                     let faces = faces.ok_or("`faces` is required unless `feature` is given")?;
                     let surface = surface.ok_or("`surface` is required unless `feature` is given")?;
-                    let body = opt_body(s, &a.body)?;
+                    let body = opt_piece(s, &a.body)?;
                     let (feature, selected, rebuild) = s.surface_replace(body, &faces, surface, a.name.as_deref()).map_err(err)?;
                     Ok(json!({ "feature": feature, "body": feature, "name": s.node_name(feature), "selected_faces": selected, "rebuild": rebuild_json(&rebuild) }))
                 }
@@ -1116,7 +1121,7 @@ pub fn tools() -> Vec<Tool> {
             "Join two or more sheet bodies into ONE body, as the app's Stitch. Every part is consumed. Sheets that close a shell give a SOLID (six face copies of a plate), otherwise a sheet (`sheet` in the result). Sheets sharing no edge within `tolerance` fail natively; a tolerance wider than the gap between edges would glue sheets that do not meet and is refused. Give `feature` to replace the parts; its tolerance stays. Returns `feature` (also the new body's id), `sheet`, `rebuild`.",
             |st, a: StitchArgs| {
                 let s = st.doc()?;
-                let parts = a.parts.ok_or("`parts` is required")?.iter().map(|p| p.resolve(s)).collect::<Result<Vec<_>, _>>()?;
+                let parts = a.parts.ok_or("`parts` is required")?.iter().map(|p| p.resolve_body(s)).collect::<Result<Vec<_>, _>>()?;
                 let (feature, rebuild) = if let Some(feature) = a.feature {
                     if a.tolerance.is_some() || a.name.is_some() {
                         return Err("with `feature`, `tolerance` and `name` are not accepted; change the tolerance with `dimension_set`".into());
@@ -1135,8 +1140,8 @@ pub fn tools() -> Vec<Tool> {
             "Cut a SHEET by a body and keep one piece, as the app's Trim: the piece nearest `keep` stays as a NEW sheet; the sheet is consumed, `tool` is not. A tool that cuts nothing fails natively. Give `feature` to re-pick. Returns `feature` (= new sheet id), `sheet`, `rebuild`.",
             |st, a: TrimArgs| {
                 let s = st.doc()?;
-                let body = a.body.map(|b| b.resolve(s)).transpose()?;
-                let tool = a.tool.map(|b| b.resolve(s)).transpose()?;
+                let body = a.body.map(|b| b.resolve_body(s)).transpose()?;
+                let tool = a.tool.map(|b| b.resolve_body(s)).transpose()?;
                 let (feature, rebuild) = if let Some(feature) = a.feature {
                     if a.name.is_some() {
                         return Err("with `feature`, `name` is not accepted".into());
@@ -1157,7 +1162,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "patch",
-            "Span a surface over boundary edges into a NEW one-face SHEET, as the app's Patch; the source stays. Edges must close (a chain meeting end to end, or one ring, else refused). A hole rim gives a disc; on a shelled opening pick the OUTER outline for the lid, the inner one for a smaller patch, never both (refused). `thicken` of the sheet (it is consumed) makes a lid. Give `feature` to re-pick. Returns `feature` (= sheet id), `selected_edges`, `sheet`, `rebuild`.",
+            "Span a surface over boundary edges into a NEW one-face SHEET, as the app's Patch; the source stays. Edges must close (a chain meeting end to end, or one ring, else refused). A hole rim gives a disc; on a shelled opening pick the OUTER outline for the lid, the inner one for a smaller patch, never both (refused). `thicken` of the sheet (it stays) makes a lid. Give `feature` to re-pick. Returns `feature` (= sheet id), `selected_edges`, `sheet`, `rebuild`.",
             |st, a: PatchArgs| {
                 let s = st.doc()?;
                 let edges = a.edges.map(|e| e.resolve(s)).transpose()?;
@@ -1172,7 +1177,7 @@ pub fn tools() -> Vec<Tool> {
                     s.repick_patch(feature.resolve(s)?, edges.as_ref(), tangent).map_err(err)?
                 } else {
                     let edges = edges.ok_or("`edges` is required unless `feature` is given")?;
-                    s.patch(opt_body(s, &a.body)?, &edges, tangent.unwrap_or(false), a.name.as_deref()).map_err(err)?
+                    s.patch(opt_piece(s, &a.body)?, &edges, tangent.unwrap_or(false), a.name.as_deref()).map_err(err)?
                 };
                 let sheet = rebuild.bodies.iter().find(|b| b.id == feature).map(|b| b.sheet);
                 Ok(json!({ "feature": feature, "body": feature, "name": s.node_name(feature), "selected_edges": selected, "sheet": sheet, "rebuild": rebuild_json(&rebuild) }))

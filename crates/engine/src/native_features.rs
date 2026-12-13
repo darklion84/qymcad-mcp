@@ -30,6 +30,10 @@ impl Session {
         tool: &str,
         args: serde_json::Value,
     ) -> Result<(Id, Rebuild)> {
+        // The old server's rule for every feature name (`check_object_name`): a name that reads as an id is refused.
+        if let Some(name) = name.map(str::trim).filter(|name| name.parse::<Id>().is_ok()) {
+            return Err(Error::Invalid(format!("object name `{name}` is interpreted as an id; choose a nonnumeric name")));
+        }
         self.edit_group(tool, args, |s| {
             let made = s.edit(&OpRequest::Feature(request), tool, serde_json::Value::Null)?;
             let id = qymcad_doc::first_node(&made).ok_or_else(|| Error::Internal("QymCAD did not create a feature".into()))?;

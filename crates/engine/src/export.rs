@@ -323,7 +323,7 @@ impl Session {
                 sheet: body.sheet,
                 area_mm2: body.area,
                 mesh_volume_mm3,
-                note: body.sheet.then_some("open surface; not printable as a solid"),
+                note: body.sheet.then_some("sheet: an open surface (faces, no solid, no volume); written as is, not a printable solid, so there is no mesh_volume_mm3"),
                 written_from_display_mesh: match fate {
                     Fate::Mesh(why) => why,
                     Fate::Exact | Fate::LeftOut(_) => None,

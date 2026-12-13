@@ -57,10 +57,10 @@ fn the_reply_names_the_node_the_faces_and_the_new_ids_and_the_action_is_one_undo
     assert!((info["bodies"][0]["volume_mm3"].as_f64().unwrap() - 12000.0).abs() < 1e-6);
     // The new ids are real faces of the body: topology lists all ten, each added id once.
     let topology = call(&mut r, "topology", json!({"body": a["body"]}));
-    let listed: Vec<u64> = topology["faces"].as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
+    let listed: Vec<&str> = topology["faces"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
     assert_eq!(listed.len(), 10);
     for id in a["added_faces"].as_array().unwrap() {
-        assert_eq!(listed.iter().filter(|l| Some(**l) == id.as_u64()).count(), 1);
+        assert_eq!(listed.iter().filter(|l| Some(**l) == id.as_str()).count(), 1, "{id}");
     }
     // The offset is editable by dimension_set on the key `offset`.
     call(&mut r, "dimension_set", json!({"target":{"feature":a["feature"],"key":"offset"},"value":3}));
@@ -142,6 +142,8 @@ fn a_batch_error_does_not_name_a_node_the_batch_made_and_rolled_back() {
         "batch",
         json!({"steps":[{"tool":"split_face","args":{"plane":"XY","offset":"cut","name":"a"}},{"tool":"param_set","args":{"name":"cut","value":50}}]}),
     );
-    assert!(e.contains("step 2") && e.contains("a: operation failed"), "{e}");
-    assert!(!e.contains("Undo this edit") && e.contains("not applied"), "{e}");
+    // QymCAD 0.2 names the cause itself: was `a: operation failed` (0.1.1's bare error) and `not applied`.
+    assert!(e.contains("step 2") && e.contains("a: Splitting faces: The plane does not cross any face of the body"), "{e}");
+    assert!(!e.contains("Undo this edit") && e.contains("nothing was changed"), "{e}");
+    assert!(!e.contains("F-187"), "a node the app could not build is not judged again: {e}");
 }

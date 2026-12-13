@@ -184,8 +184,11 @@ pub(crate) struct Health {
     cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Every timeline node.
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
-    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::face_edit_ranges`]).
+    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::face_edit_ranges`]), and Split faces
+    /// nodes that split nothing ([`Session::split_face_faults`]).
     ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
+    /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
+    cuts: BTreeMap<qymcad_doc::Id<Node>, std::collections::BTreeSet<u64>>,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -211,7 +214,8 @@ impl Session {
             axes: self.axis_sources(),
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
-            ranges: self.face_edit_ranges(),
+            ranges: self.face_edit_ranges().into_iter().chain(self.split_face_faults()).collect(),
+            cuts: self.split_face_cuts(),
         }
     }
 
@@ -271,6 +275,11 @@ impl Session {
         problems.extend(now.axes.iter().filter_map(|(node, source)| {
             let was = before.axes.get(node).filter(|was| *was != source)?;
             Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: was.moved_to(node.raw(), source) }.to_string())
+        }));
+        problems.extend(now.cuts.iter().filter_map(|(node, cut)| {
+            let was = before.cuts.get(node).filter(|was| *was != cut)?;
+            let message = crate::split_face::cuts_moved(was.len(), cut.len());
+            Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string())
         }));
         problems.extend(now.ranges.difference(&before.ranges).map(|(node, message)| {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()

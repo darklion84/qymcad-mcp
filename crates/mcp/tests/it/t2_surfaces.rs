@@ -69,12 +69,12 @@ fn surface_replace_refusals_leave_the_document_unchanged() {
     // Does not close: top and front replaced by a copy of the top.
     let e = refused(&mut r, "surface_replace", json!({"faces": {"union": [{"facing": "+z"}, {"facing": "-y"}]}, "surface": "lid"}));
     assert!(e.contains("does not close what it replaces"), "{e}");
-    let e = refused(&mut r, "surface_replace", json!({"faces": {"ids": [99999]}, "surface": "lid"}));
+    let e = refused(&mut r, "surface_replace", json!({"faces": {"ids": ["99999"]}, "surface": "lid"}));
     assert!(e.contains("99999"), "{e}");
     // Wrong kinds.
     let e = refused(&mut r, "surface_replace", json!({"faces": {"facing": "+z"}, "surface": "block"}));
     assert!(e.contains("is a solid") && e.contains("must be a sheet"), "{e}");
-    let e = refused(&mut r, "surface_replace", json!({"body": "lid", "faces": {"ids": [1]}, "surface": "lid"}));
+    let e = refused(&mut r, "surface_replace", json!({"body": "lid", "faces": {"ids": ["1"]}, "surface": "lid"}));
     assert!(e.contains("is a sheet"), "{e}");
     // Missing arguments.
     assert!(refused(&mut r, "surface_replace", json!({"faces": {"facing": "+z"}})).contains("`surface` is required"));

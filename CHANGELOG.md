@@ -149,6 +149,15 @@ All notable changes to this project are documented here. The format follows
 - **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole on QymCAD 0.2
   (0.1.1 refused the re-pick).
 - The chamfer refusal on a sheet cites FINDINGS F-197 again, as in 0.1.1.
+- Port `face_copy`, `offset_surface`, `surface_replace`, `stitch`, `trim`, `patch` and `split_face` to the native
+  QymCAD 0.2 operations, with the 0.1.1 checks (F-187, F-188, F-189, F-198, F-199, F-200) and messages. A feature
+  name that reads as an id is refused for every feature, as in 0.1.1.
+- **Incompatible:** suppressing a face copy that a later `stitch` consumed leaves the stitch unbuilt and the other
+  copies show again as sheets (QymCAD 0.2); 0.1.1 kept them hidden under the unbuilt stitch.
+- **Incompatible:** a `patch` sheet's `area_mm2` is the app's display mesh area: a disc r 10 reports 312.99 mm²
+  (0.1.1: 314.16 within 0.2). A tangent patch over a 36 × 26 rim reports 948.83 mm².
+- **Incompatible:** a `split_face` edit that moves the plane out of the body fails with QymCAD's own reason ("The
+  plane does not cross any face of the body …"); 0.1.1 reported "operation failed" with the server's hint.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.
