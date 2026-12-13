@@ -366,14 +366,53 @@ impl Session {
     }
 }
 
+/// The most end of central directory records in an archive: an honest one has one; the zip library reads the
+/// directory once for each it finds until one fits.
+pub(crate) const MAX_ZIP_END_RECORDS: usize = 64;
+
+/// Whether the zip directory in `bytes` holds at most `most` entries, as far as the zip library would reserve room for
+/// them before reading one (R11-3, S3-2, S4-3): the records of the central directory are counted by their signatures
+/// anywhere in the bytes, and every ZIP64 end record anywhere is held to `most` in both its counts (entries on this
+/// disk at offset 24, in all at offset 32; which record the library takes is not guessed), and the end records
+/// themselves to [`MAX_ZIP_END_RECORDS`]. Fail closed: a stored entry holding such bytes counts as well. `Err` says
+/// why, for `whose` ("a document").
+pub(crate) fn zip_directory_within(bytes: &[u8], most: usize, whose: &str) -> std::result::Result<(), String> {
+    let records = bytes.windows(4).filter(|window| *window == b"PK\x01\x02").count();
+    if records > most {
+        return Err(format!("has {records} central directory records, more than the {most} {whose} may have"));
+    }
+    // The zip library tries each end record it finds, last first, and reads the directory again for each (R14).
+    let ends = bytes.windows(4).filter(|window| *window == b"PK\x05\x06").count();
+    if ends > MAX_ZIP_END_RECORDS {
+        return Err(format!("has {ends} end of central directory records, more than the {MAX_ZIP_END_RECORDS} an archive may have"));
+    }
+    for (at, _) in bytes.windows(4).enumerate().filter(|(_, window)| *window == b"PK\x06\x06") {
+        let declared =
+            |offset: usize| bytes.get(at + offset..at + offset + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+        for count in [declared(24), declared(32)].into_iter().flatten() {
+            if count > most as u64 {
+                return Err(format!("declares {count} entries in a ZIP64 end record, more than the {most} {whose} may have"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// U3 F1: a document whose entries unpack past [`MAX_DOCUMENT_ENTRY_BYTES`] each or [`MAX_DOCUMENT_UNPACKED_BYTES`]
 /// together, or that has more than [`MAX_DOCUMENT_ENTRIES`] entries, is refused before anything keeps what it unpacks.
 /// Every entry is unpacked once and counted, not kept: the app's reader drops a cache entry it cannot read rather than
 /// refusing the file, so its own limits do not hold for those. A file that is no zip is left to the app to refuse, and
 /// so is an entry the zip library cannot open (the app's reader, the same library, cannot either).
+/// The records of the central directory are counted in the bytes first (R11-3): the zip library reserves and reads
+/// the whole directory before `len`, which counts each name once, so a directory of many records of one name passed.
+/// The count is of signatures anywhere in the bytes, a stored entry's content included (fail closed), and so are the
+/// entry counts a ZIP64 end record declares (S3-2).
 fn refuse_unpacking_past_limits(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Read;
     let refuse = |why: String| Err(Error::Invalid(format!("{} {why}; the file was not opened", path.display())));
+    if let Err(why) = zip_directory_within(bytes, MAX_DOCUMENT_ENTRIES, "a document") {
+        return refuse(why);
+    }
     let Ok(mut zip) = zip::ZipArchive::new(io::Cursor::new(bytes)) else { return Ok(()) };
     if zip.len() > MAX_DOCUMENT_ENTRIES {
         return refuse(format!("has {} entries, more than the {MAX_DOCUMENT_ENTRIES} a document may have", zip.len()));
@@ -617,6 +656,16 @@ pub(crate) fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// R14: the zip library reads the directory again for every end record it finds, so their number is held too; a
+    /// stored entry holding such bytes counts as well (fail closed).
+    #[test]
+    fn end_records_of_an_archive_are_counted() {
+        let ends = |n: usize| b"PK\x05\x06".repeat(n);
+        assert!(zip_directory_within(&ends(MAX_ZIP_END_RECORDS), 65_536, "a document").is_ok());
+        let why = zip_directory_within(&ends(MAX_ZIP_END_RECORDS + 1), 65_536, "a document").unwrap_err();
+        assert!(why.contains("has 65 end of central directory records, more than the 64 an archive may have"), "{why}");
+    }
 
     /// Round D3 (D3-12): a save that cannot write the document leaves the document, `.bak` and `.pre-0.2.bak` as they
     /// were, and nothing beside them. A staged directory in place of the staged file makes the last rename onto the

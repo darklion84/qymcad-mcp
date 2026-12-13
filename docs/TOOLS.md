@@ -291,7 +291,7 @@ Delete a parameter. Refused while an expression still uses it (a formula kept un
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Exact name of the parameter to delete (names are case-sensitive). Refused while an expression still uses it. At most 256 chars, no control chars.",
+      "description": "Exact name of the parameter to delete (names are case-sensitive). Refused while an expression still uses it.",
       "type": "string"
     }
   },
@@ -1642,7 +1642,7 @@ Add a geometric constraint or a driving dimension between existing points/entiti
       "type": "boolean"
     },
     "refs": {
-      "description": "What it acts on: point or entity ids from sketch_info, or \"origin\", \"x_axis\", \"y_axis\". Circles/arcs stand\nfor their centre where a point is expected. Shapes per kind: horizontal/vertical [line] or [point, point];\nparallel/perpendicular/collinear/angle [line, line]; equal [line, line] or [circle, circle]; tangent [line,\ncircle] or [circle, circle]; midpoint/point_on_line [point, line] (point_on_line also [point, circle]);\nsymmetric [point, point, line]; fix [point]; distance [point, point], [line], [point, line] or [line, line];\ndiameter/radius [circle or arc]. point_on_curve takes [point, curve]; tangent takes [curve, curve];\ncurve_distance takes [point, curve] or [curve, curve] with axis aligned. Curves also accept a unique\nkind/construction/nearest selector, and points accept {curve, role, node_index?}.",
+      "description": "What it acts on: point or entity ids from sketch_info, or \"origin\", \"x_axis\", \"y_axis\". Circles/arcs stand\nfor their centre where a point is expected. Shapes per kind: horizontal/vertical [line] or [point, point];\nparallel/perpendicular/collinear/angle [line, line]; equal [line, line] or [circle, circle]; tangent [line,\ncircle] or [circle, circle]; midpoint/point_on_line [point, line] (point_on_line also [point, circle]);\nsymmetric [point, point, line]; fix [point]; distance [point, point], [line], [point, line] or [line, line];\ndiameter/radius [circle or arc]. point_on_curve takes [point, curve]; tangent takes [curve, curve];\ncurve_distance takes [point, curve] or [curve, curve] with axis aligned. Curves also accept a unique\nkind/construction/nearest selector, and points accept {curve, role, node_index?}. At most 1000.",
       "items": {
         "$ref": "#/$defs/SketchRef"
       },
@@ -4423,7 +4423,7 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
       ]
     },
     "points": {
-      "description": "Isolated point ids of the sketch. Default every eligible point. Native drilling uses all points: an explicit\nlist must contain every currently eligible id exactly once; subsets, duplicates and foreign ids are refused.",
+      "description": "Isolated point ids of the sketch, at most 1000. Default every eligible point. Native drilling uses all points: an\nexplicit list must contain every currently eligible id exactly once; subsets, duplicates and foreign ids are refused.",
       "items": {
         "minimum": 0,
         "type": "integer"
@@ -6836,7 +6836,7 @@ Apply a native parametric boolean between two distinct current bodies in the sam
       "type": "string"
     },
     "piece_names": {
-      "description": "Optional body names for every output piece, primary first. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.",
+      "description": "Optional body names for every output piece, primary first, at most 1000. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.",
       "items": {
         "type": "string"
       },
@@ -6997,7 +6997,7 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
       "description": "Offset in mm along the operation plane's normal (number or expression). Default 0; XZ points along +Y."
     },
     "piece_names": {
-      "description": "Distinct native names of every resulting piece, in result order. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.",
+      "description": "Distinct native names of every resulting piece, in result order, at most 1000. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.",
       "items": {
         "type": "string"
       },
@@ -7170,7 +7170,7 @@ Import exact STEP or IGES solids as QymCAD parts using the file's component tree
       "type": "number"
     },
     "solids": {
-      "description": "Zero-based source solid indexes; QymCAD 0.2 imports every solid, a subset is refused. Names, tree structure and placements are preserved.",
+      "description": "Zero-based source solid indexes, at most 1000; QymCAD 0.2 imports every solid, a subset is refused. Names, tree structure and placements are preserved.",
       "items": {
         "minimum": 0,
         "type": "integer"
@@ -7447,7 +7447,7 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
   "additionalProperties": false,
   "properties": {
     "bodies": {
-      "description": "Bodies to write (ids, `{\"node\",\"slot\"}`, native piece names or feature names). Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).",
+      "description": "Bodies to write (ids, `{\"node\",\"slot\"}`, native piece names or feature names), at most 1000. Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).",
       "items": {
         "$ref": "#/$defs/BodyArg"
       },
@@ -7561,7 +7561,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
   "additionalProperties": false,
   "properties": {
     "bodies": {
-      "description": "Bodies to draw (ids or names). Default: every current result body.",
+      "description": "Bodies to draw (ids or names), at most 1000. Default: every current result body.",
       "items": {
         "$ref": "#/$defs/BodyArg"
       },
@@ -8982,7 +8982,7 @@ List a body's native localised body_name and its part-local faces and edges with
       "description": "Body id or name. Default: the part's current body (the result of the latest feature)."
     },
     "edge_kind": {
-      "description": "Only edges of these kinds: line, circle, arc, other.",
+      "description": "Only edges of these kinds: line, circle, arc, other (at most 1000 items).",
       "items": {
         "$ref": "#/$defs/EdgeKind"
       },
@@ -8997,7 +8997,7 @@ List a body's native localised body_name and its part-local faces and edges with
       "type": "boolean"
     },
     "face_kind": {
-      "description": "Only faces of these kinds: plane, cylinder, cone, sphere, other.",
+      "description": "Only faces of these kinds: plane, cylinder, cone, sphere, other (at most 1000 items).",
       "items": {
         "$ref": "#/$defs/FaceKind"
       },

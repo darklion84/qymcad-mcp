@@ -166,11 +166,13 @@ impl Server {
 }
 
 /// Read the next newline-terminated message into `line` (without its line ending), keeping at most
-/// [`MAX_MESSAGE_BYTES`]: the rest of a longer line is read and dropped, never held. `None` at the end of input,
-/// `Some(false)` when the message was longer than the limit.
+/// [`MAX_MESSAGE_BYTES`], its capacity too: the rest of a longer line is read and dropped, never held. `None` at the
+/// end of input, `Some(false)` when the message was longer than the limit. The limit excludes the line ending, LF or
+/// CRLF: a CR that comes as the byte past the limit is held as a flag, not in `line`, until the next byte says whether
+/// it ends the line (LF) or is content (anything else, or the end of input).
 fn read_message(input: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
     line.clear();
-    let (mut fits, mut any) = (true, false);
+    let (mut fits, mut any, mut cr_past) = (true, false, false);
     loop {
         let chunk = match input.fill_buf() {
             Ok(chunk) => chunk,
@@ -185,21 +187,48 @@ fn read_message(input: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result
             Some(at) => (at, true),
             None => (chunk.len(), false),
         };
-        if fits && line.len() + end <= MAX_MESSAGE_BYTES {
-            line.extend_from_slice(&chunk[..end]);
-        } else if fits {
-            fits = false;
-            *line = Vec::new();
+        let piece = &chunk[..end];
+        if fits {
+            let room = MAX_MESSAGE_BYTES - line.len();
+            let keep = if cr_past && !piece.is_empty() {
+                None // the CR past the limit was content
+            } else if piece.len() <= room {
+                Some(piece)
+            } else if piece.len() == room + 1 && piece.last() == Some(&b'\r') {
+                cr_past = true;
+                Some(&piece[..room])
+            } else {
+                None
+            };
+            match keep {
+                Some(keep) => {
+                    let needed = line.len() + keep.len();
+                    if needed > line.capacity() {
+                        line.reserve_exact(needed.max(2 * line.capacity()).min(MAX_MESSAGE_BYTES) - line.len());
+                    }
+                    line.extend_from_slice(keep);
+                }
+                None => {
+                    fits = false;
+                    *line = Vec::new();
+                }
+            }
         }
         input.consume(if done { end + 1 } else { end });
         if done {
-            break;
+            if fits && !cr_past && line.last() == Some(&b'\r') {
+                line.pop(); // the CR of a CRLF
+            }
+            return Ok(Some(fits));
         }
     }
     if !any {
         return Ok(None);
     }
-    if line.last() == Some(&b'\r') {
+    if cr_past {
+        fits = false; // a CR past the limit and no LF after it: content, one byte too many
+        *line = Vec::new();
+    } else if line.last() == Some(&b'\r') {
         line.pop();
     }
     Ok(Some(fits))
@@ -240,6 +269,34 @@ mod tests {
         let exact = std::io::repeat(b' ').take(MAX_MESSAGE_BYTES as u64 - 2).chain(&b"[]\n"[..]);
         let replies = super::tests::replies(std::io::BufReader::new(exact));
         assert_eq!(replies[0]["error"]["message"], "batches are not supported");
+    }
+
+    /// R11-4: the limit is on the message, its line ending excluded: a message of exactly the limit ends in LF or in
+    /// CRLF, also when the CR and the LF come in different reads; one byte more is refused either way.
+    #[test]
+    fn the_limit_excludes_the_line_ending_lf_or_crlf() {
+        let exact = || std::io::repeat(b' ').take(MAX_MESSAGE_BYTES as u64 - 2);
+        let batches = |replies: Vec<Value>| replies[0]["error"]["message"] == "batches are not supported";
+        assert!(batches(replies(std::io::BufReader::new(exact().chain(&b"[]\n"[..])))));
+        assert!(batches(replies(std::io::BufReader::new(exact().chain(&b"[]\r\n"[..])))));
+        // `Chain` hands the reader one part per read: the CR ends one buffer, the LF starts the next.
+        let mut split = std::io::BufReader::new(exact().chain(&b"[]\r"[..]).chain(&b"\n"[..]));
+        let mut line = Vec::new();
+        assert_eq!(read_message(&mut split, &mut line).unwrap(), Some(true));
+        assert_eq!(line.len(), MAX_MESSAGE_BYTES);
+        assert!(line.ends_with(b"[]"));
+        assert_eq!(read_message(&mut split, &mut line).unwrap(), None);
+        // S3-3: what is held never passes the limit, its capacity neither, also when the CR of a CRLF is the byte past
+        // it; a CR past the limit with no LF after it is content, and so too much.
+        let mut crlf = std::io::BufReader::new(exact().chain(&b"[]\r\n"[..]));
+        assert_eq!(read_message(&mut crlf, &mut line).unwrap(), Some(true));
+        assert!(line.capacity() <= MAX_MESSAGE_BYTES, "capacity {}", line.capacity());
+        let mut lone = std::io::BufReader::new(exact().chain(&b"[]\r"[..]));
+        assert_eq!(read_message(&mut lone, &mut line).unwrap(), Some(false));
+        for ending in [&b"[] \n"[..], &b"[] \r\n"[..]] {
+            let mut over = std::io::BufReader::new(exact().chain(ending));
+            assert_eq!(read_message(&mut over, &mut line).unwrap(), Some(false), "{ending:?}");
+        }
     }
 
     /// The rest of an oversized line is dropped as it is read: what is kept never grows past the limit.

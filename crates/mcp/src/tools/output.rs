@@ -18,7 +18,7 @@ pub struct ExportArgs {
     /// max 0.005 mm. Ignored for step.
     #[serde(default)]
     pub quality: Quality,
-    /// Bodies to write (ids, `{"node","slot"}`, native piece names or feature names). Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).
+    /// Bodies to write (ids, `{"node","slot"}`, native piece names or feature names), at most 1000. Default: every shown current result body. A list writes only those (the others are hidden for the write, then shown).
     #[serde(default)]
     pub bodies: Option<Vec<BodyArg>>,
     /// Skip hidden current bodies and list them in skipped_hidden. Default false: QymCAD 0.2 cannot write hidden bodies, so export is refused while any current body is hidden.
@@ -40,7 +40,7 @@ pub struct RenderArgs {
     #[serde(default = "default_height")]
     #[schemars(range(min = 64, max = 2048))]
     pub height: u32,
-    /// Bodies to draw (ids or names). Default: every current result body.
+    /// Bodies to draw (ids or names), at most 1000. Default: every current result body.
     #[serde(default)]
     pub bodies: Option<Vec<BodyArg>>,
     /// Skip hidden current bodies (default false: refused while any is hidden). Omitted bodies selects all visible results and reports skipped_hidden; a listed hidden body is refused.
@@ -75,6 +75,7 @@ pub fn tools() -> Vec<Tool> {
             |st, a: ExportArgs| {
                 let path = checked_path(&a.path, a.format.extensions())?;
                 let s = st.doc()?;
+                super::common::listed("bodies", a.bodies.as_ref().map_or(0, Vec::len))?;
                 let ids = resolve_bodies(s, &a.bodies)?;
                 let r = s.export_bodies(a.format, &path, a.quality, ids.as_deref(), a.visible_only).map_err(err)?;
                 let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
@@ -98,6 +99,7 @@ pub fn tools() -> Vec<Tool> {
              any timeline node has a regeneration error, even when the selected bodies are clean.",
             |st, a: RenderArgs| {
                 let s = st.doc()?;
+                super::common::listed("bodies", a.bodies.as_ref().map_or(0, Vec::len))?;
                 let ids = resolve_bodies(s, &a.bodies)?;
                 let r = s.render_visible(a.view, a.width, a.height, ids.as_deref(), a.visible_only).map_err(err)?;
                 // adding +0.0 turns a negative zero into zero: the caption never reads "-0"

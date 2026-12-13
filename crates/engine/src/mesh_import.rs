@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::import_files::GuardedSide;
 use crate::session::{words, Rebuild, Session};
 use crate::Id;
-use qymcad_io::{ByteLimit, CountWhat, FileRefusal, FormatId, KeptSide, ReadLimits, TriangleLimit};
+use qymcad_io::{ByteLimit, CountWhat, FileRefusal, FormatId, KeptSide, PieceLimit, ReadLimits, TriangleLimit};
 use qymcad_phrase::Said;
 use serde::Serialize;
 use std::path::Path;
@@ -16,6 +16,17 @@ use std::path::Path;
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_ZIP_UNCOMPRESSED: u64 = 64 * 1024 * 1024;
 pub const MAX_TRIANGLES: usize = 200_000;
+/// The most "pieces" the app's reader may count in a mesh (R11-9, S3-5), as it counts them (`qymcad-io/src/mesh`):
+/// AMF one per constellation it walks (the top one included) and one per instance, an object when no constellation
+/// stands at the top none; 3MF one per build item, one per object it bakes and again per component baked under it, and one per
+/// part it names (a plain build item counts twice, a named leaf component once as a part and once baked); glTF one per node visit. The reader lays down the vertices of each placement before
+/// anything else counts them (upstream #422), so this bounds the placements, not the memory: one large object placed
+/// many times is still read whole each time. 20 000 lets 10 000 objects be placed in every format (a printer plate
+/// holds a few thousand at most); QymCAD's own default (1 000 000) is meant for whole assemblies.
+pub const MAX_PIECES: u64 = 20_000;
+/// The most entries the zip of a 3MF or zipped AMF may declare or hold, as for a document
+/// ([`crate::files::MAX_DOCUMENT_ENTRIES`]): a mesh needs a handful.
+pub const MAX_MESH_ZIP_ENTRIES: usize = crate::files::MAX_DOCUMENT_ENTRIES;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,12 +134,28 @@ fn extension(path: &Path) -> Result<MeshFormat> {
     }
 }
 
+/// The limits the app's mesh reader runs under for an import.
+fn read_limits() -> ReadLimits {
+    ReadLimits {
+        pieces: PieceLimit { most: MAX_PIECES },
+        triangles: TriangleLimit { most: MAX_TRIANGLES as u64 },
+        entry: ByteLimit { most: MAX_ZIP_UNCOMPRESSED },
+        ..ReadLimits::STANDARD
+    }
+}
+
 /// A refusal of the app's reader in the 0.1.1 words where the server's caps refused it.
 fn read_refusal(format: MeshFormat, refusal: &FileRefusal) -> Error {
     match refusal {
         FileRefusal::TooMany { what: CountWhat::Triangles, limit } => {
             Error::Invalid(format!("mesh triangle limit is {limit}, measured more than {limit}"))
         }
+        FileRefusal::TooMany { what: CountWhat::Pieces, limit } => Error::Invalid(format!(
+            "mesh placement limit is {limit}: the {} places its objects more than the app's reader counts in {limit} (AMF: \
+             one per constellation and per instance; 3MF: one per build item, per object or component baked and per named \
+             part, so two per plain build item; glTF: one per node visit); nothing was imported, the document is unchanged",
+            format.name()
+        )),
         FileRefusal::TooMany { what: CountWhat::Bytes, limit } => {
             Error::Invalid(format!("{} uncompressed limit is {limit}, inflated more than {limit}", format.name()))
         }
@@ -167,6 +194,16 @@ impl Session {
             return Err(Error::Invalid(format!("explicit unit for {} is refused; the file declares its own unit", detected.name())));
         }
         let bytes = crate::import_files::read_checked(path, "mesh input", MAX_BYTES)?;
+        // S4-3: the app's 3MF and zipped AMF readers open the zip directory through the zip library, which reserves room
+        // for the entries it declares before any limit of the reader holds; the same count as `doc_open`'s first.
+        if matches!(detected, MeshFormat::ThreeMf | MeshFormat::Amf) {
+            if let Err(why) = crate::files::zip_directory_within(&bytes, MAX_MESH_ZIP_ENTRIES, "a mesh archive") {
+                return Err(Error::Invalid(format!(
+                    "the {} {why}; nothing was imported, the document is unchanged",
+                    detected.name().to_ascii_uppercase()
+                )));
+            }
+        }
         let folder = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         // Only what the format reads beside it: an OBJ's material libraries, a glTF's buffers (D2-8).
         let (kinds, needed): (&[&str], bool) = match detected {
@@ -176,12 +213,7 @@ impl Session {
         };
         let guard = GuardedSide::new(folder, MAX_BYTES - bytes.len() as u64, kinds, needed);
         let kept = KeptSide::new(&guard);
-        let limits = ReadLimits {
-            triangles: TriangleLimit { most: MAX_TRIANGLES as u64 },
-            entry: ByteLimit { most: MAX_ZIP_UNCOMPRESSED },
-            ..ReadLimits::STANDARD
-        };
-        let read = qymcad_io::read_mesh(&bytes, detected.native(), &limits, &kept);
+        let read = qymcad_io::read_mesh(&bytes, detected.native(), &read_limits(), &kept);
         if let Some(refused) = guard.refused() {
             return Err(refused);
         }
@@ -279,5 +311,63 @@ impl Session {
         });
         drop(stage);
         result
+    }
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    const TRIANGLE: &str = "<vertices><vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>\
+        <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>\
+        <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex></vertices>";
+
+    /// What the reader counts under [`read_limits`], or its refusal in the server's words.
+    fn read(format: MeshFormat, bytes: &[u8]) -> std::result::Result<usize, String> {
+        let guard = GuardedSide::new(Path::new("."), MAX_BYTES, &[], true);
+        let kept = KeptSide::new(&guard);
+        qymcad_io::read_mesh(bytes, format.native(), &read_limits(), &kept)
+            .map(|tree| tree.numbered_pieces().len())
+            .map_err(|refusal| read_refusal(format, &refusal).to_string())
+    }
+
+    fn amf(instances: usize) -> String {
+        let mut text = format!(
+            "<amf unit=\"millimeter\"><object id=\"1\"><mesh>{TRIANGLE}<volume><triangle><v1>0</v1><v2>1</v2><v3>2</v3>\
+             </triangle></volume></mesh></object><constellation id=\"2\">"
+        );
+        for k in 0..instances {
+            text += &format!("<instance objectid=\"1\"><deltax>{k}</deltax></instance>");
+        }
+        text + "</constellation></amf>"
+    }
+
+    fn three_mf(items: usize) -> Vec<u8> {
+        let mut model = String::from(
+            "<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources>\
+             <object id=\"1\" type=\"model\"><mesh><vertices><vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"1\" y=\"0\" z=\"0\"/>\
+             <vertex x=\"0\" y=\"1\" z=\"0\"/></vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles></mesh>\
+             </object></resources><build>",
+        );
+        for k in 0..items {
+            model += &format!("<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 {k} 0 0\"/>");
+        }
+        model += "</build></model>";
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut out, model.as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
+    /// S3-5: the reader counts an AMF constellation and each of its instances, so 19 999 instances (20 000 counted)
+    /// come in and 20 000 do not; a plain 3MF build item counts twice, so 10 000 items come in and 10 001 do not.
+    #[test]
+    fn the_placement_limit_counts_as_the_reader_does() {
+        assert_eq!(read(MeshFormat::Amf, amf(19_999).as_bytes()), Ok(19_999));
+        let refused = read(MeshFormat::Amf, amf(20_000).as_bytes()).unwrap_err();
+        assert!(refused.contains("mesh placement limit is 20000"), "{refused}");
+        assert_eq!(read(MeshFormat::ThreeMf, &three_mf(10_000)), Ok(10_000));
+        let refused = read(MeshFormat::ThreeMf, &three_mf(10_001)).unwrap_err();
+        assert!(refused.contains("mesh placement limit is 20000"), "{refused}");
     }
 }

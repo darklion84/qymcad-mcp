@@ -2,7 +2,7 @@
 //! and edges, directions and axes. These are parsed by hand from JSON so a malformed selection gets a precise
 //! error instead of serde's "did not match any variant".
 
-use super::common::{err, round, BodyArg, ObjRef};
+use super::common::{err, listed, round, BodyArg, ObjRef};
 use super::{tool, Tool};
 use qymcad_engine::{Axis, AxisRef, BodyId, EdgeKind, Element, FaceKind, Id, Role, Sel, SelectionKind, Session, TopoId, Topology};
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
@@ -491,10 +491,10 @@ pub struct TopologyArgs {
     /// List edges (default true).
     #[serde(default = "yes")]
     pub edges: bool,
-    /// Only faces of these kinds: plane, cylinder, cone, sphere, other.
+    /// Only faces of these kinds: plane, cylinder, cone, sphere, other (at most 1000 items).
     #[serde(default)]
     pub face_kind: Option<Vec<FaceKind>>,
-    /// Only edges of these kinds: line, circle, arc, other.
+    /// Only edges of these kinds: line, circle, arc, other (at most 1000 items).
     #[serde(default)]
     pub edge_kind: Option<Vec<EdgeKind>>,
     /// Only planar faces whose outward normal points this way (within `tol_deg`).
@@ -589,6 +589,8 @@ pub fn tools() -> Vec<Tool> {
             "topology",
             "List a body's native localised body_name and its part-local faces and edges with persistent ids as decimal strings (coordinate_frame: part_local): faces (kind plane/cylinder/cone/sphere/other, centroid, outward normal for planes, tessellation-based area (with QymCAD 0.1.1 areas were observed below analytic by up to ~2% on very small curved regions, including flat faces with curved boundaries, not a guaranteed bound; on 0.2 a cylinder r5 h10 side reads 0.085% low; use analytic dimensions for exact areas), axis for cylinders/cones, radius for cylinders, centre and radius for spheres) and edges (kind line/circle/arc/other, endpoints a/b, mid, length, centre/axis/radius for circles). Ids belong to ONE body and are only valid after the latest feature: every feature makes a new body, so call topology again after each one. Rows flagged ambiguous_id share a native name; warnings explain the workaround, and face selections matching these ids are refused. Use the filters (face_kind, edge_kind, facing, along, limit) to keep it short; prefer descriptive selections (see `select`) over raw ids.",
             |st, a: TopologyArgs| {
+                listed("face_kind", a.face_kind.as_ref().map_or(0, Vec::len))?;
+                listed("edge_kind", a.edge_kind.as_ref().map_or(0, Vec::len))?;
                 let s = st.doc()?;
                 let body = body_of(s, &a.body)?;
                 let t = s.topology(body, a.adjacency).map_err(err)?;

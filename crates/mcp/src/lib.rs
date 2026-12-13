@@ -72,7 +72,8 @@ const MAX_PLIST_BYTES: u64 = 1024 * 1024;
 const MAX_APP_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// [`app_version_note`] over the given app bundles, first found first. The executable the plist names must be a single
-/// file name inside `Contents/MacOS`; the plist and the executable are read only as regular files within a size limit.
+/// file name inside `Contents/MacOS`; the plist and the executable are read only as regular files, not through a
+/// symbolic link, within a size limit.
 fn app_version_note_in(candidates: &[PathBuf]) -> String {
     for app in candidates {
         let Some(plist) = read_regular(&app.join("Contents/Info.plist"), MAX_PLIST_BYTES) else { continue };
@@ -95,11 +96,12 @@ fn app_version_note_in(candidates: &[PathBuf]) -> String {
     "QymCAD.app was not found in /Applications or ~/Applications.".to_string()
 }
 
-/// The bytes of `path` if it is a regular file of at most `limit` bytes; the open does not wait on a FIFO.
+/// The bytes of `path` if it is a regular file of at most `limit` bytes, not reached through a symbolic link at its
+/// end; the open does not wait on a FIFO.
 fn read_regular(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;
@@ -172,7 +174,10 @@ mod tests {
         let absolute = outside.join("bin").display().to_string();
         let fifo = app("Fifo.app", "qymcad");
         assert!(std::process::Command::new("mkfifo").arg(fifo.join("Contents/MacOS/qymcad")).status().unwrap().success());
-        for bad in [app("Up.app", "../../../outside/bin"), app("Absolute.app", &absolute), fifo.clone()] {
+        // R11-7: the executable is not a symbolic link, even to a good binary.
+        let link = app("Link.app", "qymcad");
+        std::os::unix::fs::symlink(good.join("Contents/MacOS/qymcad"), link.join("Contents/MacOS/qymcad")).unwrap();
+        for bad in [app("Up.app", "../../../outside/bin"), app("Absolute.app", &absolute), fifo.clone(), link] {
             let (sent, got) = std::sync::mpsc::channel();
             let at = bad.clone();
             std::thread::spawn(move || sent.send(super::app_version_note_in(&[at])));

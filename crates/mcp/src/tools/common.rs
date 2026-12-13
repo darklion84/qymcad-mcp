@@ -169,10 +169,20 @@ pub const MAX_NAME_CHARS: usize = 256;
 /// What every tool says of its `name` argument; [`name_argument`] holds every tool to it.
 pub const NAME_RULE: &str = "At most 256 chars, no control chars.";
 
+/// Tools whose `name` refers to what is already there rather than creating or setting a name (R11-6): a parameter of
+/// a file written by the app may have any name. `param_set` holds a NEW parameter's name to the rule itself.
+pub const NAME_REFERENCES: [&str; 2] = ["param_delete", "param_set"];
+
 /// The rule of `rename` and `part_new` for every tool's top-level `name` (U7 F6), in one place: checked when the
-/// arguments are decoded, before any work, in a single call and in a batch step alike.
+/// arguments are decoded, before any work, in a single call and in a batch step alike; for the tools of
+/// [`NAME_REFERENCES`], not there.
 pub fn name_argument(args: &Value) -> Result<(), String> {
     let Some(name) = args.get("name").and_then(Value::as_str) else { return Ok(()) };
+    check_name(name)
+}
+
+/// [`name_argument`] for one name.
+pub fn check_name(name: &str) -> Result<(), String> {
     if name.chars().any(char::is_control) {
         return Err("`name` must not contain Unicode control characters".into());
     }

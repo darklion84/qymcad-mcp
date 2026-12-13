@@ -33,7 +33,6 @@ qymcad-scene.workspace = true
 qymcad-scheme.workspace = true
 # The SVG check before the app reads a drawing (`svg_guard.rs`): the versions and features usvg 0.45.1 already takes.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-roxmltree = "0.20"
 data-url = "0.3"
 # The unpacked size of a document before it is read (`files.rs`): the version and features QymCAD's reader takes.
 zip = { version = "8", default-features = false, features = ["deflate"] }

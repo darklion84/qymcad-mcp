@@ -56,36 +56,43 @@ fn a_compressed_drawing_is_decompressed_within_the_limit() {
     assert_eq!(packed.contours.len(), plain.contours.len());
 }
 
-/// U5 F4: an `image` naming a file is refused before the app's reader opens it: a FIFO is never opened (the call does
-/// not wait for its writer), and a relative path is refused as well. A `data:` image still comes in (counted as left
-/// out, as before).
+/// U5 F4: an `image` naming a file is refused before the app's reader opens it: a FIFO it names is never opened, and
+/// a relative path is refused as well. A `data:` image still comes in (counted as left out, as before). No timing:
+/// a writer opens the FIFO without waiting, which succeeds only while a reader holds it open; it notes that and lets
+/// the reader go (R11-8).
 #[test]
 fn an_image_naming_a_file_is_refused_without_opening_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let mut s = Session::new_part().unwrap();
     let fifo = crate::scratch::path("round-s-image.png");
-    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    // Should a reader open the FIFO, a writer that comes after 3 s releases it, and every later reader too.
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The crate allows no `unsafe`, so the FIFO comes from the `mkfifo` tool; without it the test is skipped, saying so.
+    match std::process::Command::new("mkfifo").arg(&fifo).status() {
+        Ok(status) => assert!(status.success(), "mkfifo {}: {status}", fifo.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: the `mkfifo` tool is not installed, so no FIFO can be made");
+            return;
+        }
+        Err(error) => panic!("mkfifo: {error}"),
+    }
+    let (done, opened) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
     let writer = {
-        let (fifo, done) = (fifo.clone(), done.clone());
+        let (fifo, done, opened) = (fifo.clone(), done.clone(), opened.clone());
         std::thread::spawn(move || {
             use std::os::unix::fs::OpenOptionsExt;
-            let started = Instant::now();
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(100));
-                if started.elapsed() >= Duration::from_secs(3) {
-                    let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+            while !done.load(Ordering::SeqCst) {
+                // ENXIO while no reader has it open; a reader blocked in its open is released by this open.
+                if std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).is_ok() {
+                    opened.store(true, Ordering::SeqCst);
                 }
+                std::thread::yield_now();
             }
         })
     };
     let path = file("fifo-image.svg", svg("", &format!(r#"<image href="{}" width="5" height="5"/>"#, fifo.display())).as_bytes());
-    let started = Instant::now();
     let result = import(&mut s, &path).map(|_| ()).map_err(|e| e.to_string());
-    let waited = started.elapsed();
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    done.store(true, Ordering::SeqCst);
     writer.join().unwrap();
-    assert!(waited < Duration::from_secs(2), "the call waited {waited:?} on the FIFO");
+    assert!(!opened.load(Ordering::SeqCst), "the FIFO the image names was opened");
     assert!(result.as_ref().is_err_and(|e| e.contains("refers to the file")), "{result:?}");
     let relative = svg("", r#"<image xlink:href="picture.png" width="5" height="5"/>"#);
     refused(&mut s, &file("relative-image.svg", relative.as_bytes()), "remove the image from the drawing");
@@ -99,7 +106,7 @@ fn an_image_naming_a_file_is_refused_without_opening_it() {
 #[test]
 fn entity_references_are_bounded_and_a_doctype_passes() {
     let mut s = Session::new_part().unwrap();
-    let laughs = svg(r#"<!DOCTYPE svg [<!ENTITY a "<g/>">]>"#, &"&a;".repeat(2000));
+    let laughs = svg(r#"<!DOCTYPE svg [<!ENTITY a "x">]>"#, &"&a;".repeat(2000));
     refused(&mut s, &file("laughs.svg", laughs.as_bytes()), "more than 1024");
     let illustrator = svg(
         r#"<?xml version="1.0" encoding="utf-8"?>
@@ -234,4 +241,170 @@ fn a_document_unpacking_past_the_total_or_with_too_many_entries_is_refused() {
         }
     });
     open_refused(&many, "more than the 65536 a document may have");
+}
+
+/// R11-3: the entries are counted in the bytes before the zip library reads its directory (which it reserves for and
+/// keys by name, so repeated names counted once): 70 000 central directory records, all of the one name `a`.
+#[test]
+fn central_directory_records_are_counted_before_the_directory_is_read() {
+    let n: u32 = 70_000;
+    let mut zip = Vec::new();
+    let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    // One stored, empty local entry `a`.
+    le32(&mut zip, 0x0403_4b50);
+    for x in [20u16, 0, 0, 0, 0] {
+        le16(&mut zip, x);
+    }
+    for _ in 0..3 {
+        le32(&mut zip, 0);
+    }
+    le16(&mut zip, 1);
+    le16(&mut zip, 0);
+    zip.push(b'a');
+    let directory = zip.len() as u32;
+    for _ in 0..n {
+        le32(&mut zip, 0x0201_4b50);
+        for x in [20u16, 20, 0, 0, 0, 0] {
+            le16(&mut zip, x);
+        }
+        for _ in 0..3 {
+            le32(&mut zip, 0);
+        }
+        for x in [1u16, 0, 0, 0, 0] {
+            le16(&mut zip, x);
+        }
+        le32(&mut zip, 0);
+        le32(&mut zip, 0);
+        zip.push(b'a');
+    }
+    let size = zip.len() as u32 - directory;
+    le32(&mut zip, 0x0605_4b50);
+    // The end record's 16-bit counts cannot hold 70 000: they say 70 000 mod 65 536 (4 464), what the zip library
+    // would read. What is checked is the count of the 70 000 records physically in the directory.
+    let declared = (n % 65_536) as u16;
+    for x in [0u16, 0, declared, declared] {
+        le16(&mut zip, x);
+    }
+    le32(&mut zip, size);
+    le32(&mut zip, directory);
+    le16(&mut zip, 0);
+    let path = file("repeated-names.qcad", &zip);
+    open_refused(&path, "has 70000 central directory records, more than the 65536 a document may have");
+}
+
+/// R11-9, S3-5: the app's reader lays down every placement before the server counts the triangles (upstream #422), so
+/// placements are held by the reader itself, as it counts them: an AMF constellation placing one triangle 20 000 times
+/// (20 001 counted) is refused in the server's words.
+#[test]
+fn mesh_placements_are_held_to_the_limit_by_the_reader() {
+    let amf = |placements: usize| {
+        let mut text = String::from(
+            "<amf unit=\"millimeter\" version=\"1.1\"><object id=\"1\"><mesh><vertices>\
+             <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>\
+             <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>\
+             <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>\
+             </vertices><volume><triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle></volume></mesh></object>\
+             <constellation id=\"2\">",
+        );
+        for k in 0..placements {
+            text += &format!("<instance objectid=\"1\"><deltax>{}</deltax><deltay>{}</deltay></instance>", (k % 100) * 2, (k / 100) * 2);
+        }
+        text + "</constellation></amf>"
+    };
+    let mut s = Session::new_part().unwrap();
+    let path = file("placed-many.amf", amf(20_000).as_bytes());
+    let error = s.import_mesh(&path, None, None, 1.0, None).unwrap_err().to_string();
+    assert!(error.contains("mesh placement limit is 20000"), "{error}");
+    assert!(s.info().bodies.is_empty());
+}
+
+/// S3-1 (R12-2): the check builds no tree and does not recurse: 200 000 nested groups reach the app, whose own depth
+/// scan refuses them, and the process lives; the same nesting carried by an entity is refused for the `<` it holds.
+#[test]
+fn deep_nesting_is_refused_without_a_crash() {
+    let mut s = Session::new_part().unwrap();
+    let deep = svg("", &format!("{}{}", "<g>".repeat(200_000), "</g>".repeat(200_000)));
+    let path = file("deep.svg", deep.as_bytes());
+    assert!(import(&mut s, &path).is_err(), "200 000 nested groups are refused");
+    assert!(s.info().sketches.is_empty());
+    let entity = svg(r#"<!DOCTYPE svg [<!ENTITY g "<g><g><g><g>">]>"#, &"&g;".repeat(1000));
+    refused(&mut s, &file("deep-entity.svg", entity.as_bytes()), "holds markup");
+}
+
+/// S3-1 (R12-1): an `feImage` naming an element by `#id` is refused through the import too: usvg drops a `rect`
+/// standing inside `text`, and would then read the file `#r`.
+#[test]
+fn fe_image_naming_an_element_is_refused_on_import() {
+    let mut s = Session::new_part().unwrap();
+    let body = r##"<text x="1" y="5"><rect id="r" width="5" height="5"/>A</text><filter id="f"><feImage href="#r"/></filter><rect width="5" height="5" filter="url(#f)"/>"##;
+    refused(&mut s, &file("fe-under-text.svg", svg("", body).as_bytes()), "refers to the file `#r`");
+}
+
+/// `zip`, whose plain end record (without comment) is replaced by a ZIP64 end record declaring `entries`, its locator,
+/// and a plain end record pointing to it with every field at its maximum.
+fn with_zip64_end(mut zip: Vec<u8>, entries: u64) -> Vec<u8> {
+    let end = zip.len() - 22;
+    assert_eq!(&zip[end..end + 4], b"PK\x05\x06", "a plain end record without comment");
+    let size = u32::from_le_bytes(zip[end + 12..end + 16].try_into().unwrap()) as u64;
+    let offset = u32::from_le_bytes(zip[end + 16..end + 20].try_into().unwrap()) as u64;
+    zip.truncate(end);
+    let zip64 = zip.len() as u64;
+    // ZIP64 end record: size of the rest (44), versions, disks, entries here and in all, directory size and offset.
+    zip.extend_from_slice(b"PK\x06\x06");
+    zip.extend_from_slice(&44u64.to_le_bytes());
+    zip.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for v in [entries, entries, size, offset] {
+        zip.extend_from_slice(&v.to_le_bytes());
+    }
+    zip.extend_from_slice(b"PK\x06\x07");
+    zip.extend_from_slice(&0u32.to_le_bytes());
+    zip.extend_from_slice(&zip64.to_le_bytes());
+    zip.extend_from_slice(&1u32.to_le_bytes());
+    zip.extend_from_slice(b"PK\x05\x06");
+    zip.extend_from_slice(&[0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    zip
+}
+
+/// S3-2 (R12-3): a ZIP64 end record declaring 10^9 entries is refused before the zip library reserves room for them,
+/// though the archive holds only the entries of an empty document.
+#[test]
+fn a_zip64_end_declaring_too_many_entries_is_refused() {
+    let saved = crate::scratch::path("zip64-saved.qcad");
+    let mut s = Session::new_part().unwrap();
+    s.save_with_overwrite(Some(&saved), false, false).unwrap();
+    let zip = with_zip64_end(std::fs::read(&saved).unwrap(), 1_000_000_000);
+    open_refused(&file("zip64-declared.qcad", &zip), "declares 1000000000 entries in a ZIP64 end record");
+}
+
+/// S4-3 (R13): the app's 3MF reader opens the zip through the same library; a 3MF whose ZIP64 end record declares
+/// 10^9 entries is refused before the reader runs.
+#[test]
+fn a_mesh_archive_declaring_too_many_entries_is_refused() {
+    let model = r#"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    out.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default()).unwrap();
+    out.write_all(model.as_bytes()).unwrap();
+    let plain = out.finish().unwrap().into_inner();
+    let mut s = Session::new_part().unwrap();
+    s.import_mesh(&file("one.3mf", &plain), None, None, 1.0, None).unwrap();
+    let before = s.info().bodies.len();
+    let path = file("zip64-declared.3mf", &with_zip64_end(plain, 1_000_000_000));
+    let error = s.import_mesh(&path, None, None, 1.0, None).unwrap_err().to_string();
+    assert!(error.contains("declares 1000000000 entries in a ZIP64 end record"), "{error}");
+    assert_eq!(s.info().bodies.len(), before, "a refusal adds nothing");
+}
+
+/// S4-1 (R13): the app's depth scan ends a comment at `<!-->`, so blocks of 100 groups whose closing tags stand inside
+/// such a comment nest 200 000 deep while it sees 101; the check holds the depth itself, the process lives. The same
+/// trick 300 deep comes in.
+#[test]
+fn a_depth_hidden_by_a_comment_is_refused() {
+    let tricked = |blocks: usize| {
+        let block = format!("{}<!-->{}-->", "<g>".repeat(100), "</g>".repeat(100));
+        svg("", &format!("{}{}", block.repeat(blocks), "</g>".repeat(blocks * 100)))
+    };
+    let mut s = Session::new_part().unwrap();
+    refused(&mut s, &file("depth-trick.svg", tricked(2000).as_bytes()), "nests deeper than 1024 levels");
+    import(&mut s, &file("depth-trick-300.svg", tricked(3).as_bytes())).unwrap();
 }

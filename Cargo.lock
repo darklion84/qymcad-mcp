@@ -1390,7 +1390,6 @@ dependencies = [
  "qymcad-value",
  "qymcad-view",
  "qymcad-words",
- "roxmltree 0.20.0",
  "schemars",
  "serde",
  "serde_json",

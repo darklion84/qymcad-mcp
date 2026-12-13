@@ -129,7 +129,9 @@ where
 /// The validator and standalone handler use precisely the same decoding and typed deserialization.
 fn decode_arguments<A: DeserializeOwned>(name: &str, schema: &Value, mut args: Value) -> Result<A, String> {
     decode_structured_strings(&mut args, &[schema], schema, "arguments", 0).map_err(|e| format!("bad arguments for `{name}`: {e}"))?;
-    common::name_argument(&args).map_err(|e| format!("bad arguments for `{name}`: {e}"))?;
+    if !common::NAME_REFERENCES.contains(&name) {
+        common::name_argument(&args).map_err(|e| format!("bad arguments for `{name}`: {e}"))?;
+    }
     serde_json::from_value(args).map_err(|e| format!("bad arguments for `{name}`: {e}"))
 }
 
@@ -413,7 +415,9 @@ impl Registry {
         tools.push(batch::tool(&modelling));
         for tool in &mut tools {
             compact_schema(&mut tool.schema);
-            name_rule(&mut tool.schema);
+            if tool.name != "param_delete" {
+                name_rule(&mut tool.schema);
+            }
         }
         Registry { tools, state: State::default() }
     }

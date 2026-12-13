@@ -31,8 +31,9 @@ process is swept at the next start.
 ## The life of a tool call
 1. `transport.rs` reads a line of at most 8 MiB (`MAX_MESSAGE_BYTES`: a longer one is dropped as it is read and
    answered with an error, a line not in UTF-8 with a parse error), parses it and calls `Registry::call`
-   (`crates/mcp/src/tools/mod.rs`). Decoding the arguments holds every tool's `name` to one rule
-   (`common::name_argument`: at most 256 characters, no control characters); list arguments are held to 1000 items
+   (`crates/mcp/src/tools/mod.rs`). Decoding the arguments holds a `name` a tool creates or sets to one rule
+   (`common::name_argument`: at most 256 characters, no control characters; not for `param_delete` and `param_set`,
+   whose `name` may refer to what is there: `param_set` checks a new name itself); list arguments are held to 1000 items
    (`common::listed`), sketch text to 4096 characters, a selection to 10 000 ids and parts.
 2. A modelling tool (the `MODELLING_TOOLS` list: 61 of the 74 tools) first opens a call boundary:
    `Session::begin_tool_edit`. Reads, document tools, `export`, `render`, `undo` and `batch` open none (`batch` opens
@@ -122,7 +123,8 @@ by the boundary checks.
   here; `doc_open`'s path check refuses one before) and must be a regular file; its bytes are read once, at most 1 GiB
   (`MAX_DOCUMENT_BYTES`), without following a link at the end of the resolved path and without waiting on a FIFO.
   Every zip entry is then unpacked once and counted, not kept: an entry past 256 MiB, 2 GiB in all or more than 65 536
-  entries is refused (`refuse_unpacking_past_limits`), because QymCAD keeps what it unpacks and drops a cache entry it
+  entries (counted by directory-record signatures in the bytes, and by what any ZIP64 end record declares, before the
+  zip library reads the directory) is refused (`refuse_unpacking_past_limits`), because QymCAD keeps what it unpacks and drops a cache entry it
   cannot read rather than refusing the file. A document whose embedded STEP holds external references is refused (the
   bundle is read for that with the 256 MiB entry limit). QymCAD then opens a **private copy of exactly those bytes** in a fresh
   session, so a file changed after the check is not what the app reads; the document keeps the path it was given. A
@@ -153,8 +155,11 @@ by the boundary checks.
   files they name past the checked path. A mesh is first read by the app's reader with the server's caps and a guard
   on the side files it names (`.mtl` beside an OBJ, `.bin` beside a glTF), each counted toward the 16 MiB every time
   it is named. An SVG is checked before the app's reader (usvg) sees it (`svg_guard.rs`): decompressed within the
-  limit, parsed as usvg parses it with a node limit and bounded entities, and refused when an `image` or `feImage`
-  names anything but a `data:` URL, since usvg would read that path itself. `recognise` turns a mesh body into a solid
+  limit, then read once, linearly and without a tree, as roxmltree reads it; what that pass cannot read is refused,
+  entities may hold no markup, elements nest at most 1024 levels below the outermost, and an `image` or `feImage`
+  must name a `data:` URL (header at most 256 bytes) of any type but `image/svg+xml` and `text/plain`, since usvg
+  would read any other path itself (an `#id` included). The zip of a 3MF or zipped AMF is counted before the reader
+  opens it (`files::zip_directory_within`, as for `doc_open`). `recognise` turns a mesh body into a solid
   with the app's own recognition (`MeshRecognised`, `MeshSolid`) and refuses a result that is not one closed solid.
 - **Export** (`export.rs`): shown bodies, placed in the world, are written by the app's writers into private
   staging in the session's temporary folder and then renamed over the target (copied first into a directory beside
@@ -237,8 +242,8 @@ and the bytes are read from it under the size limit (64 MiB). A `sketch_import` 
 of each platform; a platform without them listed does not build) and compares the device and inode of the opened
 file with the path it checked. Known
 limitation: another process that swaps the path or a parent directory between the check and the open is not guarded
-against; the check on the open descriptor still refuses anything that is not a regular file, but a FIFO swapped in at
-that moment can block the open.
+against; the check on the open descriptor still refuses anything that is not a regular file. For the font, opened
+without `O_NONBLOCK`, a FIFO swapped in at that moment can block the open; the other reads do not wait on one.
 
 ## Testing
 Tests need the kernel: run `scripts/build-occt.sh` first. `scripts/check.sh` is the gate before every commit:

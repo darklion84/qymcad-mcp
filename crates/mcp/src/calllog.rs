@@ -79,12 +79,13 @@ impl CallLog {
         }
     }
 
-    /// Open the log for appending: created readable by the user only, never through a symbolic link at its path, and
-    /// only a regular file (a FIFO there is not waited on).
+    /// Create the log for appending: a new file readable by the user only (a file already at its path, an older log or
+    /// someone else's, is neither appended to nor taken over), never through a symbolic link at its path, and only a
+    /// regular file (a FIFO there is not waited on).
     fn open(path: PathBuf, limit: u64) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         let file =
-            OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+            OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::other(format!("{} is not a regular file", path.display())));
@@ -668,8 +669,13 @@ mod tests {
         let call_bytes = record_line(call.clone()).len();
         let final_bytes = record_line(json!({"kind":"log_limit", "limit":limit})).len();
         let existing_bytes = limit as usize - call_bytes - final_bytes;
-        fs::write(&path, vec![b' '; existing_bytes]).unwrap();
         let log = CallLog::open(path, limit).unwrap();
+        {
+            // A log is always created anew (R11-7): the bytes already in it are written through its own writer.
+            let mut writer = log.writer.lock().unwrap();
+            writer.file.as_mut().unwrap().write_all(&vec![b' '; existing_bytes]).unwrap();
+            writer.bytes = existing_bytes as u64;
+        }
         assert!(log.record(call), "a call fitting exactly with the reserved line must be written");
         assert!(!log.record(json!({"kind":"result", "seq":1})), "the requested result is replaced by log_limit");
         assert!(!log.record(json!({"kind":"stop"})), "disabled writes return false");
@@ -705,13 +711,15 @@ mod tests {
 
     #[test]
     fn append_mode_keeps_existing_lines() {
+        // R11-7: the log is created anew; a second open of the same path is refused and leaves its lines as they are.
         let temp = TempDir::new();
         let log = temp.log(FILE_LIMIT);
         log.record(json!({"kind":"call", "seq":1}));
-        drop(log);
-        let log = temp.log(FILE_LIMIT);
         log.record(json!({"kind":"result", "seq":1}));
-        assert_eq!(fs::read_to_string(log.path()).unwrap().lines().count(), 2);
+        let path = log.path().to_path_buf();
+        drop(log);
+        assert!(CallLog::open(path.clone(), FILE_LIMIT).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 2);
     }
 
     #[test]
@@ -883,10 +891,19 @@ mod tests {
         let log = CallLog::start_with(Ok(Some(directory.clone())), false, "app note", CallLog::open).unwrap();
         assert_eq!(mode(&directory), 0o700, "a new directory is created private");
         assert_eq!(mode(log.path()), 0o600, "the log file is created private");
+        // R11-7: a file already at the log's path (an older log, someone else's file) is neither appended to nor
+        // taken over with its permissions: the log is created anew or not at all.
+        fs::set_permissions(log.path(), fs::Permissions::from_mode(0o644)).unwrap();
+        let before = fs::read(log.path()).unwrap();
+        assert!(CallLog::open(log.path().to_path_buf(), FILE_LIMIT).is_err(), "an existing file is not opened");
+        assert_eq!(fs::read(log.path()).unwrap(), before);
+        // The log of the same second and process is removed before the server starts again here.
+        fs::remove_file(log.path()).unwrap();
         // The server's own directory, left open by an older version, is made private; one the user named is not touched.
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
-        CallLog::start_with(Ok(Some(directory.clone())), false, "app note", CallLog::open).unwrap();
+        let again = CallLog::start_with(Ok(Some(directory.clone())), false, "app note", CallLog::open).unwrap();
         assert_eq!(mode(&directory), 0o755);
+        fs::remove_file(again.path()).unwrap();
         CallLog::start_with(Ok(Some(directory.clone())), true, "app note", CallLog::open).unwrap();
         assert_eq!(mode(&directory), 0o700);
         // A link put at the log's path is not followed: its target stays as it was.

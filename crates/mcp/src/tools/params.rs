@@ -1,6 +1,6 @@
 //! Parameter tools.
 
-use super::common::{err, rebuild_json, ObjRef};
+use super::common::{check_name, err, rebuild_json, ObjRef};
 use super::{tool, Tool};
 use qymcad_engine::Num;
 use schemars::JsonSchema;
@@ -74,7 +74,12 @@ pub fn tools() -> Vec<Tool> {
             "param_set",
             "Create or change a named parameter and rebuild everything that depends on it. Use parameters for every dimension the user may want to change, then refer to them in expressions. If the model no longer builds, the change is rolled back and the error returned. So is an edit that leaves an operation short of profile contours or a projection without its edges. Edits that change existing text geometry through imported item formulas are refused; remove and recreate the text instead. After GUI structural edits (re-hosting a datum sketch, creating a new datum sketch, or replacing a datum distance/angle formula or driver name), reopen and save through the server before further GUI parameter edits so its persisted datum dependencies are refreshed.",
             |st, a: SetArgs| {
-                let r = st.doc()?.param_set(&a.name, &a.value).map_err(err)?;
+                let s = st.doc()?;
+                // The engine looks the parameter up by its trimmed name (`Session::param_set`); so does this check.
+                if !s.params().iter().any(|p| p.name == a.name.trim()) {
+                    check_name(&a.name).map_err(|e| format!("bad arguments for `param_set`: {e}"))?;
+                }
+                let r = s.param_set(&a.name, &a.value).map_err(err)?;
                 Ok(json!({ "rebuild": rebuild_json(&r) }))
             },
         ),

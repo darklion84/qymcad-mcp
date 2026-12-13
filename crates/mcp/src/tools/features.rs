@@ -265,8 +265,8 @@ pub struct HoleArgs {
     /// Sketch id or name: drills every isolated point along the negative sketch normal. Excludes face, at and offset.
     #[serde(default)]
     pub sketch: Option<ObjRef>,
-    /// Isolated point ids of the sketch. Default every eligible point. Native drilling uses all points: an explicit
-    /// list must contain every currently eligible id exactly once; subsets, duplicates and foreign ids are refused.
+    /// Isolated point ids of the sketch, at most 1000. Default every eligible point. Native drilling uses all points: an
+    /// explicit list must contain every currently eligible id exactly once; subsets, duplicates and foreign ids are refused.
     #[serde(default)]
     pub points: Option<Vec<Id>>,
     /// Sketch placement only: reverse the drilling direction to the positive sketch normal. Default false;
@@ -916,6 +916,7 @@ pub fn tools() -> Vec<Tool> {
             "hole",
             concat!("Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or countersink; blind (`depth`) or `through`. `at`/`offset` are face-only; `points`/`flip` are sketch-only. The face may be described ({\"facing\": \"+z\"}, {\"of_feature\": \"plate\", \"role\": \"cap_end\"}): it is stored as the app's pick, frozen to the persistent face id it matched. `at` is a world point. A sketch hole uses every isolated point along the negative sketch normal (`flip` reverses); optional `points` must list ALL eligible ids exactly once, and every point must retain a nonzero bore face or the call refuses atomically, naming it. `through` stores a fixed 10000 mm depth; a span over 10000 mm is refused, and an explicit depth edit switches to blind. Later stock growth in the app can make a through hole blind. Sketch holes refuse off_u/off_v dimension edits. Refused on a sheet.", stale!()),
             |st, a: HoleArgs| {
+                listed("points", a.points.as_ref().map_or(0, Vec::len))?;
                 let s = st.doc()?;
                 let depth = match (a.depth, a.through) {
                     (Some(_), true) => return Err("give `depth` or `through`, not both".into()),

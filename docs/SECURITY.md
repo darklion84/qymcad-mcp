@@ -65,11 +65,15 @@ log file is created with mode 0600, never through a symbolic link at its path, a
   The engine then resolves the path, reads the resolved file once, without waiting on a FIFO and without following a
   link at its end, and checks that the file it read is the one it checked; a link swapped in between the tool's check
   and the resolution is followed (see Not in scope). QymCAD then opens a private copy of exactly those bytes, so a
-  file changed after the check is not what it reads. The 1 GiB limit is on the file read, not on memory: a document
-  is a zip that QymCAD unpacks and keeps in memory, with a limit of 4 GiB on each entry and none on their number or
-  sum. So before anything keeps what it unpacks, the server unpacks every entry once and counts it: a document with
-  an entry past 256 MiB, past 2 GiB in all, or with more than 65 536 entries is refused (a STEP embedded by `import`
-  is at most 64 MiB). A document whose embedded STEP source holds external references is refused.
+  file changed after the check is not what it reads. The 1 GiB limit is on the file read, not on memory: a document is
+  a zip that QymCAD unpacks and keeps in memory, with a limit of 4 GiB on each entry and none on their number or sum.
+  So before anything keeps what it unpacks, the server unpacks every entry once and counts it: a document with an
+  entry past 256 MiB, past 2 GiB in all, or with more than 65 536 entries is refused (a STEP embedded by `import` is
+  at most 64 MiB). Entries are counted before the zip library reads its directory, by the signatures of directory
+  records anywhere in the bytes, and a ZIP64 end record anywhere that declares more entries is refused too (fail
+  closed: a stored entry holding such bytes counts as well). At most 64 end of central directory records are taken:
+  the zip library reads the directory again for each one it finds. A document whose embedded STEP source holds
+  external references is refused.
 - **STEP and IGES imports.** `import` reads at most 64 MiB through the same checked read. A STEP file with external
   references (`APPLIED_DOCUMENT_REFERENCE`, `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` and their short forms)
   is refused: QymCAD would open the files they name by itself, past the checked path and the size limit.
@@ -79,31 +83,56 @@ log file is created with mode 0600, never through a symbolic link at its path, a
 - **SVG drawings.** QymCAD reads SVG through usvg, which decompresses a compressed drawing without a limit, expands
   DTD entities, and reads the path in the `href` of an `image` or `feImage` itself, whole (a device, a FIFO, the
   server's own stdin). The server checks the drawing first and gives the app what it checked: a compressed drawing is
-  decompressed by the server within 16 MiB (twice at most, as usvg would) and handed over decompressed; the XML is
-  parsed as usvg parses it with at most 2 000 000 nodes; declared entities are refused when an entity refers to
-  another, when they are referred to more than 1024 times or could expand past 1 MiB, and so are more than 64 CDATA
-  sections (the reader joins them by copying); an `image` or `feImage`, whatever its namespace prefix, whose `href`
-  is not a `data:` URL is refused, and an SVG embedded as a `data:` image is held to the same limits. usvg opens no
-  other file: links name elements of the same document, `xml-stylesheet` is not read, and its font database is empty.
+  decompressed by the server within 16 MiB (twice at most, as usvg would) and handed over decompressed. The check
+  builds no tree: it reads the text once, as the app's XML reader (roxmltree) reads it, and refuses what it cannot
+  read that way ("not well-formed XML near byte N") rather than leave it to the app. It refuses more than 2 000 000
+  `<` or `=` in the text (the reader reserves room for each), an element with more than 256 attributes, more than 64
+  CDATA sections, more than 256 declared entities, an entity whose value holds `<` (so an expansion makes no markup),
+  holds any reference (`&`, a character reference included), or is a parameter entity, more than 1024 references to
+  entities, or more than 1 MiB they could expand to. An `image` or `feImage`, whatever the prefixes, is refused unless
+  every `href` of it is a `data:` URL without `&`, with a header (what stands before its first `,`) of at most 256
+  bytes, and of any type but `image/svg+xml` and `text/plain` (usvg draws the raster types and leaves the others out):
+  a file path, an element of the drawing named by `#id` (usvg falls back to reading a file of that name when it drops
+  the element, as it does for a `rect` inside `text`), and a drawing embedded as `image/svg+xml` or `text/plain` (the
+  type of a URL without one; usvg parses it again for every use of it) are all refused. usvg opens no other file:
+  links name elements of the same document, `xml-stylesheet` is not read, and its font database is empty.
+- **What the SVG check leaves to the app's reader** (costs of its reading, not ways past the check): a raster
+  `data:` image is decoded again for every `use` of it; namespaces declared on an element are copied to each element
+  inside it; the reader may still reserve room for up to 2 000 000 nodes and attributes; the time spent matching CSS
+  rules to elements is not bounded (upstream issue #442). The nesting depth is held by the check itself to the
+  app's 1024 levels: the app's own depth scan ends a comment at `<!-->` and can be misled into letting its parser
+  recurse past the stack. The 256-byte `data:` header protects the app too: usvg parses the same header with the
+  same crate, which compares each parameter of the type with every one before it.
 
-- **Mesh imports that reach other files or inflate without bound.** `import_mesh` reads at most 16 MiB, and
-  QymCAD's readers follow paths written inside a mesh (glTF buffer `uri`, OBJ `mtllib`) and inflate ZIP
-  containers (3MF, zipped AMF) with no limit (FINDINGS F-126). Before a reader runs, every such file must be one
-  name directly in the mesh's folder (no `..`, absolute path, subfolder), opened with `O_NOFOLLOW|O_NONBLOCK`
-  (no symlink, FIFO or device), regular, and it counts toward the 16 MiB; GLB chunks are walked like the reader
-  and the URIs of every JSON chunk are checked. A container is inflated and counted first and refused past
-  64 MiB, whatever its directory declares, and a mesh of more than 200 000 triangles is refused: the triangles of
-  every piece read are counted together, an AMF object placed several times by a constellation once per placement,
-  and a side file named several times (one glTF buffer file in several `buffers`) counts toward the 16 MiB each
-  time, as the reader keeps a copy each time. The reader then
-  runs on a private copy (mode 0700, temp dir) of exactly the bytes that were checked, so a file swapped after the
-  checks never reaches it.
+- **Mesh imports that reach other files or inflate without bound.** `import_mesh` reads at most 16 MiB, and QymCAD's
+  readers follow paths written inside a mesh (glTF buffer `uri`, OBJ `mtllib`) and inflate ZIP containers (3MF, zipped
+  AMF) with no limit (FINDINGS F-126). Before a reader runs, every such file must be one name directly in the mesh's
+  folder (no `..`, absolute path, subfolder), opened with `O_NOFOLLOW|O_NONBLOCK` (no symlink, FIFO or device),
+  regular, and it counts toward the 16 MiB; GLB chunks are walked like the reader and the URIs of every JSON chunk are
+  checked. Each entry of a container is counted as it is inflated and refused past 64 MiB, whatever its directory
+  declares (the limit is per entry, not for the container in all). The app's reader counts "pieces" as it places
+  objects, and may count at most 20 000: AMF one per constellation it walks (the top one included) and one per
+  instance, none for an object no constellation places; 3MF one per build item, one per object it bakes and again per
+  component baked under it, and one per part it names (a plain build item counts twice, a named leaf component once as
+  a part and once baked); glTF one per node visit. The zip of a 3MF or zipped AMF is counted before the reader opens
+  it, as a document's is (directory-record signatures in the bytes, and both counts of every ZIP64 end record, at most
+  65 536; at most 64 end records): the zip library reserves room for what the directory declares before any limit of
+  the reader holds. It lays down the vertices of each placement before anything else counts them, and finds the roots
+  of an AMF or glTF before counting (QymCAD issue #422), so this bounds placements, not memory: one large object
+  placed many times is still read whole each time. A mesh of more than 200 000 triangles is refused: the triangles of
+  every piece read are counted together, an AMF object placed several times by a constellation once per placement, and
+  a side file named several times (one glTF buffer file in several `buffers`) counts toward the 16 MiB each time, as
+  the reader keeps a copy each time. The reader then runs on a private copy (mode 0700, temp dir) of exactly the bytes
+  that were checked, so a file swapped after the checks never reaches it.
 
 - **Argument sizes.** Every list argument of the sketch and feature tools (entities, curve and contour ids,
-  polyline and spline points, `profiles_at`, loft `sections`, stitch `parts`) holds at most 1000 items; sketch text
-  at most 4096 characters; one face or edge selection at most 10 000 ids and parts in all (and 512 parts); every
-  tool's `name` at most 256 characters and no control characters. Each limit is in the argument's description and
-  is checked before any work.
+  polyline and spline points, `profiles_at`, loft `sections`, stitch `parts`, `hole.points`, `import.solids`, export
+  and render `bodies`, `piece_names`, `sketch_constrain.refs`, `topology` `face_kind`/`edge_kind`) holds at most 1000
+  items; sketch text at most 4096 characters; one face or edge selection at most 10 000 ids and parts in all (and 512
+  parts). A `name` a tool creates or sets holds at most 256 characters and no control characters, checked when the
+  arguments are decoded; a `name` that refers to what is there is not held to it (`param_delete`, and `param_set` of
+  a parameter that exists, compared trimmed as the engine compares), and `param_set` checks a new name in its
+  handler, before it changes anything. Each limit is in the argument's description.
 - **Kernel output on the protocol channel.** OpenCASCADE prints to stdout (F-019); the server moves fd 1 to
   stderr so nothing but JSON-RPC reaches the client (ADR 0005).
 

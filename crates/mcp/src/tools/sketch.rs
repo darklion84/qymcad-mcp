@@ -201,7 +201,7 @@ pub struct ConstrainArgs {
     /// symmetric [point, point, line]; fix [point]; distance [point, point], [line], [point, line] or [line, line];
     /// diameter/radius [circle or arc]. point_on_curve takes [point, curve]; tangent takes [curve, curve];
     /// curve_distance takes [point, curve] or [curve, curve] with axis aligned. Curves also accept a unique
-    /// kind/construction/nearest selector, and points accept {curve, role, node_index?}.
+    /// kind/construction/nearest selector, and points accept {curve, role, node_index?}. At most 1000.
     pub refs: Vec<SketchRef>,
     /// The dimension: mm or degrees, a number or an expression over parameters (e.g. "w/2"). Positive.
     #[serde(default)]
@@ -355,6 +355,7 @@ pub fn tools() -> Vec<Tool> {
              constraint that already holds and is implied returns index null. Returns the constraint index, dof and the \
              sketch; features built from the sketch are rebuilt.",
             |st, a: ConstrainArgs| {
+                listed("refs", a.refs.len())?;
                 let s = st.doc()?;
                 let sketch = a.sketch.resolve(s)?;
                 let spec = ConstrainSpec { kind: a.kind, refs: a.refs, value: a.value, axis: a.axis, reference: a.reference };

@@ -1,4 +1,4 @@
-use super::common::{checked_path, err, rebuild_json};
+use super::common::{checked_path, err, listed, rebuild_json};
 use super::{tool, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -12,7 +12,7 @@ pub struct ImportArgs {
     /// Positive finite literal scale correction applied uniformly to imported geometry and component offsets. Default 1.
     #[serde(default = "one")]
     pub scale: f64,
-    /// Zero-based source solid indexes; QymCAD 0.2 imports every solid, a subset is refused. Names, tree structure and placements are preserved.
+    /// Zero-based source solid indexes, at most 1000; QymCAD 0.2 imports every solid, a subset is refused. Names, tree structure and placements are preserved.
     #[serde(default)]
     pub solids: Option<Vec<u32>>,
     /// Optional import group/part name; empty or blank means the file's name. Numeric-looking names and leading/trailing whitespace are refused; internal spaces are allowed.
@@ -31,6 +31,7 @@ pub fn tools() -> Vec<Tool> {
         |st, a: ImportArgs| {
             let path = checked_path(&a.path, &["step", "stp", "iges", "igs"])?;
             let s = st.doc()?;
+            listed("solids", a.solids.as_ref().map_or(0, Vec::len))?;
             let result = s.import(&path, a.scale, a.solids.as_deref(), a.name.as_deref()).map_err(err)?;
             Ok(json!({"source":result.source,"feature":result.feature,"bodies":result.bodies,"warnings":result.warnings,"rebuild":rebuild_json(&result.rebuild)}))
         },

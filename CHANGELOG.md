@@ -315,7 +315,7 @@ here and are brought to format 3 (see the first section). The server and the Qym
   the server.
 - **Incompatible.** `sketch_import` of an SVG: a compressed drawing is decompressed by the server within 16 MiB; a
   drawing whose entities refer to other entities, are referred to more than 1024 times or could expand past 1 MiB is
-  refused, and so is one with more than 64 CDATA sections or 2 000 000 XML nodes; an `image` or `feImage` that names a
+  refused, and so is one with more than 64 CDATA sections or 2 000 000 tags; an `image` or `feImage` that names a
   file (anything but a `data:` URL) is refused, since the app's reader would read that file itself. A drawing behind a
   symbolic link is refused.
 - **Incompatible.** `import_mesh`: the 200 000 triangles count every piece read together, an AMF object placed several
@@ -324,8 +324,25 @@ here and are brought to format 3 (see the first section). The server and the Qym
   more than 65 536 entries.
 - **Incompatible.** List arguments of the sketch and feature tools (entities, curve and contour ids, polyline and
   spline points, `profiles_at`, loft `sections`, stitch `parts`) hold at most 1000 items, sketch text at most 4096
-  characters, a selection at most 10 000 ids and parts in all; every tool's `name` has at most 256 characters and no
-  control characters. The limits are in the argument descriptions.
+  characters, a selection at most 10 000 ids and parts in all; a `name` a tool creates or sets has at most 256
+  characters and no control characters. The limits are in the argument descriptions.
+- **Incompatible.** `sketch_import` of an SVG reads the drawing once without building a tree and refuses what it
+  cannot read as XML, an element with more than 256 attributes, more than 2 000 000 `<` or `=`, an entity holding `<`,
+  a parameter entity, more than 256 entities, any drawing embedded as an image (`data:image/svg+xml`, or
+  `text/plain`), an `image` or `feImage` naming anything but a `data:` URL, an element by `#id` included, a `data:`
+  header longer than 256 bytes, and elements nested more than 1024 levels below the outermost.
+- **Incompatible.** `import_mesh` refuses a mesh whose reader counts more than 20 000 placements (AMF: one per
+  constellation and per instance; 3MF: one per build item, per object or component baked and per named part, so two
+  per plain build item; glTF: one per node visit), and a 3MF or zipped AMF whose zip directory holds or declares more
+  than 65 536 entries.
+- **Incompatible.** `doc_open` counts the records of the zip directory before reading it, by their signatures in the
+  bytes: more than 65 536 are refused, also when they repeat one name, and so is a ZIP64 end record declaring more.
+- A message of exactly 8 MiB followed by CRLF is read, as with LF; the line held never passes 8 MiB.
+- The name rule holds for names a tool creates or sets: `param_delete`, and `param_set` of an existing parameter
+  (its name compared trimmed), take any name the document holds. `hole.points`, `import.solids`, `export`/`render` `bodies`, `piece_names`,
+  `sketch_constrain.refs` and `topology` `face_kind`/`edge_kind` hold at most 1000 items.
+- A call log is always a new file: a file already at its path is not appended to. The version note does not read an
+  app executable through a symbolic link.
 - The call-log directory is created with mode 0700 (the default directory is made so on every start) and each log
   file with mode 0600, never through a symbolic link.
 - The version note reads the installed app's `Info.plist` and executable only as regular files under a size limit,
