@@ -170,7 +170,7 @@ fn save_elsewhere_leaves_legacy_original_and_emits_no_migration_note() {
 
 #[cfg(unix)]
 #[test]
-fn migration_preserves_earliest_backup_and_refuses_symlink() {
+fn migration_preserves_matching_backup_and_refuses_symlink() {
     use std::os::unix::fs::symlink;
     let source = scratch::path("hanging-shelf-pre-existing-backup.qcad");
     let preserved = source.with_extension("qcad.pre-0.2.bak");
@@ -186,9 +186,12 @@ fn migration_preserves_earliest_backup_and_refuses_symlink() {
     assert_eq!(fs::read(&victim).unwrap(), b"not a backup");
     assert!(!backup(&source).exists());
     fs::remove_file(&preserved).unwrap();
-    fs::write(&preserved, b"an earlier migration").unwrap();
+    fs::write(&preserved, original).unwrap();
+    let archive_metadata = fs::metadata(&preserved).unwrap();
     session.save_with_overwrite(None, false, false).unwrap();
-    assert_eq!(fs::read(preserved).unwrap(), b"an earlier migration");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(fs::metadata(&preserved).unwrap().ino(), archive_metadata.ino(), "matching archive was reused");
+    assert_eq!(fs::read(preserved).unwrap(), original);
 }
 
 #[cfg(unix)]

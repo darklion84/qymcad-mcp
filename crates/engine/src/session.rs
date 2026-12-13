@@ -85,8 +85,8 @@ pub struct Session {
     /// The display build each body was measured on ([`Session::refresh_volumes`]): a body whose build is the very same
     /// after a revision that did not touch it (a placement, a navigation, a new Part) keeps its measurements.
     pub(crate) measured_builds: BTreeMap<qymcad_rebuild::BodyKey, crate::report::MeasuredBuild>,
-    /// The pieces of the splits and the faces the Split faces nodes cut, as last checked ([`crate::split::SplitMemo`]).
-    pub(crate) split_memo: crate::split::SplitMemo,
+    /// Feature results remembered across suppression, rollback and tool history.
+    pub(crate) rebuild_memo: crate::history::RebuildMemo,
 }
 
 impl fmt::Debug for Session {
@@ -134,7 +134,7 @@ impl Session {
             shells: BTreeMap::new(),
             volume_revision: None,
             measured_builds: BTreeMap::new(),
-            split_memo: crate::split::SplitMemo::default(),
+            rebuild_memo: crate::history::RebuildMemo::default(),
         };
         session.settle()?;
         Ok(session)

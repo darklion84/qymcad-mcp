@@ -1,5 +1,6 @@
 //! Wire representation and reporting of the current derived revision.
 
+use crate::sweep::SweepLosses;
 use crate::Id;
 use serde::Serialize;
 
@@ -190,9 +191,8 @@ pub(crate) struct Health {
     /// ([`Session::revolve_axis_faults`]). Keyed by node and finding: an old fault whose counts change is not a new one
     /// (D2-15).
     ranges: crate::result_checks::Defects,
-    /// Sweep paths short of edges, by the picks lost ([`Session::sweep_path_losses`]): a path already short that loses
-    /// one more edge is a new loss (R7-9).
-    sweeps: BTreeMap<qymcad_doc::Id<Node>, crate::sweep::SweepLoss>,
+    /// Losses by pick for built sweeps, including complete paths ([`Session::sweep_path_losses`]).
+    sweeps: SweepLosses,
     /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
     splits: crate::split::SplitBounds,
     array_sizes: BTreeMap<Id, u64>,
@@ -339,15 +339,27 @@ impl Session {
     /// Check a step inside a call and remember it as checked: a split made, switched off and switched on again within
     /// one batch is judged against the pieces it had (R7-2). The call keeps this memory, or takes it back with itself.
     pub(crate) fn check_health(&mut self, before: &Health) -> Result<()> {
-        let now = self.checked_health(before, false)?;
+        let now = self.checked_health(before, false, None)?;
         self.remember_splits(&now.splits, now.key != before.key);
-        self.remember_split_cuts(&now);
+        self.remember_feature_results(&now);
         Ok(())
     }
 
-    /// The pieces every built Split faces node cuts at a checked boundary, remembered past its suppression (D2-3).
-    pub(crate) fn remember_split_cuts(&mut self, health: &Health) {
-        self.split_memo.face_cuts.extend(health.cuts.iter().map(|(node, cut)| (*node, cut.clone())));
+    /// Keep face cuts and sweep losses at a checked boundary, including through later suppression.
+    pub(crate) fn remember_feature_results(&mut self, health: &Health) {
+        self.rebuild_memo.splits.face_cuts.extend(health.cuts.iter().map(|(node, cut)| (*node, cut.clone())));
+        self.remember_sweep_losses(&health.sweeps);
+    }
+
+    pub(crate) fn observe_feature_results(&mut self, edited: bool) {
+        self.observe_splits(edited);
+        self.remember_sweep_losses(&self.sweep_path_losses());
+    }
+
+    /// Remember feature results after any successful batch handler, including handlers such as Part copy and
+    /// navigation that bypass rebuild health checks. Only checked edits mark unbuilt splits as edited.
+    pub fn observe_batch_step(&mut self) {
+        self.observe_feature_results(false);
     }
 
     /// [`Self::health`] with the kernel measurements of this revision read first, as the result checks need them.
@@ -357,12 +369,12 @@ impl Session {
         Health { picks, ..self.health() }
     }
 
-    pub(crate) fn check_health_at_boundary(&mut self, before: &Health, batch: bool) -> Result<()> {
-        self.checked_health(before, batch).map(drop)
+    pub(crate) fn check_health_at_boundary(&mut self, before: &Health, sweeps: &SweepLosses, batch: bool) -> Result<()> {
+        self.checked_health(before, batch, Some(sweeps)).map(drop)
     }
 
     /// The health now, when nothing in it is a new problem against `before`.
-    fn checked_health(&mut self, before: &Health, batch: bool) -> Result<Health> {
+    fn checked_health(&mut self, before: &Health, batch: bool, sweeps_at_start: Option<&SweepLosses>) -> Result<Health> {
         let now = self.measured_health();
         let mut problems: Vec<_> = now
             .faults
@@ -399,18 +411,20 @@ impl Session {
         }));
         problems.extend(now.cuts.iter().filter_map(|(node, cut)| {
             // A node not built before the call (suppressed, past the marker) is judged against what it cut last (D2-3).
-            let was = before.cuts.get(node).or_else(|| self.split_memo.face_cuts.get(node)).filter(|was| *was != cut)?;
+            let was = before.cuts.get(node).or_else(|| self.rebuild_memo.splits.face_cuts.get(node)).filter(|was| *was != cut)?;
             let message = crate::split_face::cuts_moved(was.len(), cut.len());
             Some(NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string())
         }));
         problems.extend(now.ranges.iter().filter(|(key, _)| !before.ranges.contains_key(key)).map(|((node, _), message)| {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
         }));
-        problems.extend(
-            now.sweeps.iter().filter(|(node, loss)| loss.grew_from(before.sweeps.get(*node))).map(|(node, loss)| {
-                NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: loss.refusal() }.to_string()
-            }),
-        );
+        // The final check uses the call's original memory, so an unchecked batch handler cannot excuse a new loss.
+        let sweep_memo = sweeps_at_start.unwrap_or(&self.rebuild_memo.sweeps);
+        problems.extend(now.sweeps.iter().filter_map(|(node, loss)| {
+            let was = before.sweeps.get(node).or_else(|| sweep_memo.get(node));
+            loss.grew_from(was)
+                .then(|| NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: loss.refusal() }.to_string())
+        }));
         problems.extend(now.conflicts.difference(&before.conflicts).map(|joint| {
             let name = words().name(&qymcad_doc::display_name(&self.native.read().doc(), AnyId::Joint(*joint)));
             format!(
@@ -497,7 +511,7 @@ impl Session {
             message: message.clone(),
         }));
         // A sweep path already short (a file made elsewhere) is told, as the app does not tell it (R7-9).
-        warnings.extend(health.sweeps.iter().map(|(node, loss)| NodeIssue {
+        warnings.extend(health.sweeps.iter().filter(|(_, loss)| !loss.is_empty()).map(|(node, loss)| NodeIssue {
             node: node.raw(),
             name: self.native_node_name(*node),
             message: loss.warning(),

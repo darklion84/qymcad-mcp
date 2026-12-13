@@ -70,7 +70,7 @@ pub fn tools() -> Vec<Tool> {
              export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
              in skipped_hidden. A bodies list writes only those; a hidden body named in it is refused, also with visible_only. STEP leaves out bodies without an exact shape and \
              lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \
-             (mm³; compare with doc_info volume_mm3). A clone written beside its source takes the source's colour in STEP/3MF/GLB (and name in 3MF): color_rgb is the colour written, a warning says so. A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
+             (mm³; compare with doc_info volume_mm3). In STEP/3MF/GLB color_rgb reports the written Part override (null and color_source=none if absent). Imported face colours are written independently of the Part override. A clone written beside its source uses the source's override (and name in 3MF), with a warning if it loses its own. For STL/OBJ color_rgb reports the document display colour. A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
             |st, a: ExportArgs| {
                 let path = checked_path(&a.path, a.format.extensions())?;

@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- Round F follow-up (review R9). Returning a Sweep after suppression or rollback compares path losses with the last
+  built path. Undo, redo and rejected edits restore that memory. An upgraded document can save to its original path
+  if the old file was moved away. An existing migration archive must match the opened original. The export
+  description distinguishes the reported Part override from written face colours.
+- Round F (review R8). An in-place save of a 0.1.x document checks that the target still matches the bytes opened before
+  replacing it or changing its backups. A previous backup kept after failed rollback survives startup cleanup.
+  Batch steps remember built splits even after Part copy and navigation, and deleting a split releases its memo
+  until undo. Sweep path checks run when the sweep builds, including when it comes back. Welded OBJ/3MF/GLB
+  preserve edges the input mesh already shares. STEP/3MF/GLB report the written Part colour override, or null
+  when absent, and warn if a repeated clone loses its override.
 - `docs/FINDINGS.md` is rewritten for QymCAD 0.2: every entry has a status on v0.2.0-dev.20261211 (fixed, live and
   guarded, live and not guarded, property, not applicable, not rechecked), F-207 to F-223 are new, and a table of all
   statuses closes the file.

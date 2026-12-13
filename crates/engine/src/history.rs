@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use crate::report::Health;
 use crate::session::{Rebuild, Session, NATIVE_UNDO_CAP};
+use crate::sweep::SweepLosses;
 use crate::Id;
 use qymcad_doc::{AnyId, DocKey, DocRev, UndoOutcome};
 use qymcad_ops::{ContextPath, OpRequest};
@@ -24,8 +25,14 @@ pub struct Snapshot {
     created_node: Option<Id>,
     /// The Part worked in: QymCAD 0.2 keeps it in the session, outside the document and its history.
     context: ContextPath,
-    /// The memory of splits at the call's start, given back when the call is taken back (R7-2).
-    memo: crate::split::SplitMemo,
+    /// The remembered rebuild results at the call's start, restored if the call is taken back.
+    memo: RebuildMemo,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RebuildMemo {
+    pub(crate) splits: crate::split::SplitMemo,
+    pub(crate) sweeps: SweepLosses,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,10 +61,8 @@ struct Group {
     call: Option<ToolCall>,
     /// The Part worked in before and after the call, restored by undo and redo as the document is.
     contexts: [ContextPath; 2],
-    /// The memory of splits before and after the call, restored by undo and redo with the document (R7-3): a split
-    /// whose deletion is undone comes back with the pieces it was checked with, and an edit undone takes back what it
-    /// marked.
-    memos: [crate::split::SplitMemo; 2],
+    /// Remembered rebuild results restored by undo and redo with the document (R7-3, R9-1).
+    memos: [RebuildMemo; 2],
 }
 
 /// The successful modelling call represented by a history entry.
@@ -348,8 +353,8 @@ impl Session {
         self.history.editing_from = Some(before.undo);
         let context = self.native.read().context().clone();
         let health = self.measured_health();
-        self.remember_split_cuts(&health);
-        let memo = self.split_memo.clone();
+        self.remember_feature_results(&health);
+        let memo = self.rebuild_memo.clone();
         Ok(Snapshot { before, health, call: None, created_node: None, context, memo })
     }
 
@@ -361,7 +366,7 @@ impl Session {
         let validation = settled.and_then(|()| {
             if keep {
                 let batch = snapshot.call.as_ref().is_some_and(|call| call.tool == "batch");
-                self.check_health_at_boundary(&snapshot.health, batch)?;
+                self.check_health_at_boundary(&snapshot.health, &snapshot.memo.sweeps, batch)?;
             }
             if after.undo < snapshot.before.undo
                 || (after.undo == snapshot.before.undo && after.key != snapshot.before.key)
@@ -379,7 +384,7 @@ impl Session {
                 };
             }
             self.work_in(&snapshot.context);
-            self.split_memo = snapshot.memo;
+            self.rebuild_memo = snapshot.memo;
             return if keep { validation } else { Ok(()) };
         }
         // R5-14: the call's answer and doc_info after it report every body measured, whatever path the call took.
@@ -387,7 +392,7 @@ impl Session {
         // A call that made no native step (the same projection again, and the like) takes no undo entry and keeps the
         // redo branch: undo after it takes back the last real edit. A batch keeps its one-entry policy.
         let unchanged = after.undo == snapshot.before.undo && after.key == snapshot.before.key;
-        self.observe_splits(!unchanged);
+        self.observe_feature_results(!unchanged);
         if unchanged && snapshot.call.as_ref().is_none_or(|call| call.tool != "batch") {
             return Ok(());
         }
@@ -401,7 +406,7 @@ impl Session {
         }
         self.history.redo.clear();
         let contexts = [snapshot.context, self.native.read().context().clone()];
-        let memos = [snapshot.memo, self.split_memo.clone()];
+        let memos = [snapshot.memo, self.rebuild_memo.clone()];
         self.history.undo.push_back(Group {
             before: snapshot.before.key,
             after: after.key,
@@ -595,8 +600,8 @@ impl Session {
         }
         self.work_in(&context);
         self.refresh_volumes();
-        self.split_memo = memo;
-        self.observe_splits(false);
+        self.rebuild_memo = memo;
+        self.observe_feature_results(false);
         Ok(Undone { call, rebuild: self.current_rebuild() })
     }
 

@@ -2,18 +2,18 @@
 use qymcad_mcp::tools::Registry;
 use serde_json::{json, Value};
 
-fn call(r: &mut Registry, tool: &str, args: Value) -> Value {
+pub(super) fn call(r: &mut Registry, tool: &str, args: Value) -> Value {
     let content = r.call(tool, args).unwrap().unwrap_or_else(|e| panic!("{tool}: {e}"));
     serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
 }
 /// A block `w` × `h` × `z` centred on (`cx`, `cy`) on XY of the active Part, its feature and body named `name`.
-fn block(r: &mut Registry, name: &str, cx: f64, cy: f64, w: f64, h: f64, z: f64) -> Value {
+pub(super) fn block(r: &mut Registry, name: &str, cx: f64, cy: f64, w: f64, h: f64, z: f64) -> Value {
     let sk = format!("{name}-sk");
     call(r, "sketch_create", json!({"plane":"XY","name":sk}));
     call(r, "sketch_add", json!({"sketch":sk,"entities":[{"type":"rect","cx":cx,"cy":cy,"w":w,"h":h}]}));
     call(r, "extrude", json!({"sketch":sk,"height":z,"op":"new_body","name":name}))
 }
-fn first_part(r: &mut Registry, name: &str) -> u64 {
+pub(super) fn first_part(r: &mut Registry, name: &str) -> u64 {
     let id = call(r, "doc_info", json!({}))["active_component"].as_u64().unwrap();
     call(r, "rename", json!({"target":{"part":id},"name":name}));
     id
@@ -75,7 +75,7 @@ fn r7_13_a_several_body_clone_export_is_right_or_refused_in_every_format() {
 }
 
 /// The model part of a 3MF.
-fn threemf_model(path: &std::path::Path) -> String {
+pub(super) fn threemf_model(path: &std::path::Path) -> String {
     use std::io::Read;
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut model = String::new();
@@ -83,7 +83,7 @@ fn threemf_model(path: &std::path::Path) -> String {
     model
 }
 /// The JSON chunk of a GLB.
-fn glb_json(path: &std::path::Path) -> Value {
+pub(super) fn glb_json(path: &std::path::Path) -> Value {
     let bytes = std::fs::read(path).unwrap();
     let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     serde_json::from_slice(&bytes[20..20 + length]).unwrap()

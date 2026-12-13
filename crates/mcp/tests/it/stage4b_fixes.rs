@@ -131,9 +131,12 @@ fn the_part_colour_is_in_the_3mf_and_glb_files_and_obj_stays_colourless() {
             call(&mut r, "appearance", json!({"body":body,"color":null}));
         }
         let hex = format!("#{:02X}{:02X}{:02X}", colour[0], colour[1], colour[2]);
+        let (written_rgb, written_source) = if source == "manual" { (json!(colour), "manual") } else { (Value::Null, "none") };
         let path = dir.join("part.3mf");
         let report = call(&mut r, "export", json!({"format":"3mf","path":path}));
-        assert_eq!((report["colors"].clone(), report["bodies"][0]["color_source"].clone()), (json!(true), json!(source)));
+        assert_eq!(report["colors"], true);
+        assert_eq!(report["bodies"][0]["color_source"], written_source);
+        assert_eq!(report["bodies"][0].get("color_rgb"), Some(&written_rgb));
         let model = String::from_utf8(crate::archive::entries(&path)["3D/3dmodel.model"].clone()).unwrap();
         if source == "palette" {
             // Only an override colour is written: the palette colour leaves the object without a material.
@@ -146,7 +149,9 @@ fn the_part_colour_is_in_the_3mf_and_glb_files_and_obj_stays_colourless() {
         }
 
         let path = dir.join("part.glb");
-        call(&mut r, "export", json!({"format":"glb","path":path}));
+        let report = call(&mut r, "export", json!({"format":"glb","path":path}));
+        assert_eq!(report["bodies"][0]["color_source"], written_source);
+        assert_eq!(report["bodies"][0].get("color_rgb"), Some(&written_rgb));
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"glTF");
         let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;

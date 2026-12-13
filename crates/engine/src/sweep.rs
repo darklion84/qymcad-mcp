@@ -15,6 +15,7 @@ use qymcad_doc::{
     LoftWalls, SweepFeature, SweepPath as NativePath,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 
 /// What a sweep runs along.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,11 +198,17 @@ pub(crate) struct SweepLoss {
     picked: usize,
 }
 
+pub(crate) type SweepLosses = BTreeMap<NativeId<qymcad_doc::Node>, SweepLoss>;
+
 impl SweepLoss {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lost.is_empty()
+    }
+
     /// A loss that `before` did not have: a pick lost now that was found then (an already short path that loses one more
     /// edge too).
     pub(crate) fn grew_from(&self, before: Option<&SweepLoss>) -> bool {
-        before.is_none_or(|was| !self.lost.is_subset(&was.lost))
+        !self.is_empty() && before.is_none_or(|was| !self.lost.is_subset(&was.lost))
     }
 
     /// The refusal of an edit that makes it.
@@ -224,17 +231,20 @@ impl SweepLoss {
 }
 
 impl Session {
-    /// Sweeps along body edges that no longer find every edge of their path. The path is stored as picks with
+    /// Path losses of built sweeps along body edges, including zero losses. The path is stored as picks with
     /// `AtLeastOne`, and QymCAD sweeps along what is left of the chain (`qymcad-rebuild/src/translate/profile.rs`): the
     /// kernel never learns the path was longer. Checked at every call boundary (round D3, D3-10). Each pick is resolved
     /// alone, as the app resolves it: one carried to another name of its edge (`CanonicalEdge`, `SameRecipe`) is found,
     /// and one that finds only an edge an earlier pick took is lost (R7-9).
-    pub(crate) fn sweep_path_losses(&self) -> std::collections::BTreeMap<qymcad_doc::Id<qymcad_doc::Node>, SweepLoss> {
+    pub(crate) fn sweep_path_losses(&self) -> SweepLosses {
         let read = self.native.read();
         let derived = read.derived();
-        let mut out = std::collections::BTreeMap::new();
+        let mut out = SweepLosses::new();
         for node in read.doc().timeline().in_order() {
             let FeatureKind::Sweep(spec) = &node.kind else { continue };
+            if derived.nodes().get(&node.id).is_none_or(|built| built.outcome != qymcad_rebuild::NodeOutcome::Built) {
+                continue;
+            }
             let NativePath::Edges(path) = &spec.path else { continue };
             let qymcad_doc::TopoQuery::Picks(picked) = &path.edges.query else { continue };
             let key = qymcad_rebuild::BodyKey::from(path.body);
@@ -256,11 +266,17 @@ impl Session {
                     lost.insert(at);
                 }
             }
-            if !lost.is_empty() {
-                out.insert(node.id, SweepLoss { lost, picked: picked.len() });
-            }
+            out.insert(node.id, SweepLoss { lost, picked: picked.len() });
         }
         out
+    }
+
+    /// Retain the last accepted loss set while the sweep is inactive. A built sweep with a complete path clears it.
+    pub(crate) fn remember_sweep_losses(&mut self, now: &SweepLosses) {
+        let read = self.native.read();
+        let doc = read.doc();
+        self.rebuild_memo.sweeps.retain(|node, _| !now.contains_key(node) && doc.node(*node).is_some());
+        self.rebuild_memo.sweeps.extend(now.iter().filter(|(_, loss)| !loss.is_empty()).map(|(&node, loss)| (node, loss.clone())));
     }
 }
 
@@ -270,12 +286,7 @@ mod tests {
     use qymcad_ops::{NodeStateChange, OpRequest, TimelineOp};
     use serde_json::json;
 
-    /// R7-9: a block 40 x 30 x 10 with two notches on its right side (x 10..20; y 5..15 and −15..−5) and a sweep along
-    /// the U of three top edges between them: the lower notch's edge, the block's right edge, the upper notch's edge.
-    /// The upper notch is switched off past the server (as in a file made in the app): the path is short of one edge,
-    /// told as a warning, and an edit elsewhere passes; switching the lower notch off too loses one more edge, refused.
-    #[test]
-    fn r7_9_an_already_short_sweep_path_does_not_lose_another_edge_silently() {
+    fn sweep_with_one_edge_missing() -> (Session, crate::Id, [crate::Id; 2]) {
         let mut s = Session::new_part().unwrap();
         let xy = PlaneRef::Base(BaseName::XY);
         let rect = |s: &mut Session, cx: f64, cy: f64, w: f64, h: f64| {
@@ -314,8 +325,114 @@ mod tests {
             warnings.iter().any(|w| w.node == swept && w.message.contains("1 of the 3 edges of the sweep path are gone")),
             "{warnings:?}"
         );
+        (s, swept, [notches[0], notches[1]])
+    }
+
+    /// R7-9: a block 40 x 30 x 10 with two notches on its right side (x 10..20; y 5..15 and −15..−5) and a sweep along
+    /// the U of three top edges between them: the lower notch's edge, the block's right edge, the upper notch's edge.
+    /// The upper notch is switched off past the server (as in a file made in the app): the path is short of one edge,
+    /// told as a warning, and an edit elsewhere passes; switching the lower notch off too loses one more edge, refused.
+    #[test]
+    fn r7_9_an_already_short_sweep_path_does_not_lose_another_edge_silently() {
+        let (mut s, _, [_, second_notch]) = sweep_with_one_edge_missing();
         s.param_set("free", &2.0.into()).unwrap();
-        let error = s.feature_suppress(notches[1], true).unwrap_err().to_string();
+        let error = s.feature_suppress(second_notch, true).unwrap_err().to_string();
         assert!(error.contains("2 of the 3 edges of the sweep path would be gone"), "{error}");
+    }
+
+    #[test]
+    fn r8_6_an_inactive_sweep_does_not_block_edits_to_its_path() {
+        for suppress in [true, false] {
+            let (mut s, swept, [first_notch, second_notch]) = sweep_with_one_edge_missing();
+            if suppress {
+                s.feature_suppress(swept, true).unwrap();
+            } else {
+                s.history_rollback(Some(second_notch), None).unwrap();
+            }
+            s.feature_suppress(second_notch, true).unwrap();
+            assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept), "inactive sweep has no path warning");
+
+            let activate = |s: &mut Session| {
+                if suppress {
+                    s.feature_suppress(swept, false).map(drop)
+                } else {
+                    s.history_rollback(None, Some("end")).map(drop)
+                }
+            };
+            let error = activate(&mut s).unwrap_err().to_string();
+            assert!(error.contains("2 of the 3 edges of the sweep path would be gone"), "{error}");
+            assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept));
+
+            s.feature_suppress(first_notch, false).unwrap();
+            s.feature_suppress(second_notch, false).unwrap();
+            activate(&mut s).unwrap();
+            assert!(s.result_bodies().iter().any(|b| b.id == swept), "the repaired path builds");
+        }
+    }
+
+    fn assert_short_sweep(s: &Session, swept: crate::Id) {
+        assert!(s.result_bodies().iter().any(|b| b.id == swept), "the sweep must build");
+        let warnings = s.current_rebuild().warnings;
+        assert!(
+            warnings.iter().any(|w| w.node == swept && w.message.contains("1 of the 3 edges of the sweep path are gone")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn r9_1_suppression_keeps_a_sweeps_last_path_loss() {
+        let (mut s, swept, _) = sweep_with_one_edge_missing();
+        s.feature_suppress(swept, true).unwrap();
+        assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept));
+        s.feature_suppress(swept, false).unwrap();
+        assert_short_sweep(&s, swept);
+    }
+
+    #[test]
+    fn r9_1_rollback_keeps_a_sweeps_last_path_loss() {
+        let (mut s, swept, [_, second_notch]) = sweep_with_one_edge_missing();
+        s.history_rollback(Some(second_notch), None).unwrap();
+        assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept));
+        s.history_rollback(None, Some("end")).unwrap();
+        assert_short_sweep(&s, swept);
+
+        s.history_rollback(Some(second_notch), None).unwrap();
+        let mut batch = s.begin_tool_edit().unwrap();
+        batch.record_call("batch", json!({}));
+        s.history_rollback(None, Some("end")).unwrap();
+        s.observe_batch_step();
+        s.finish_tool_edit(batch, true).unwrap();
+        assert_short_sweep(&s, swept);
+    }
+
+    #[test]
+    fn r9_1_undo_and_redo_restore_the_sweep_path_loss() {
+        let (mut s, swept, _) = sweep_with_one_edge_missing();
+        s.feature_suppress(swept, true).unwrap();
+        s.undo().unwrap();
+        assert_short_sweep(&s, swept);
+        s.redo().unwrap();
+        assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept));
+        s.feature_suppress(swept, false).unwrap();
+        assert_short_sweep(&s, swept);
+    }
+
+    #[test]
+    fn r9_1_a_refused_batch_restores_the_prior_sweep_path_loss() {
+        let (mut s, swept, [first_notch, _]) = sweep_with_one_edge_missing();
+        s.feature_suppress(swept, true).unwrap();
+        let mut batch = s.begin_tool_edit().unwrap();
+        batch.record_call("batch", json!({}));
+        s.feature_suppress(first_notch, false).unwrap();
+        s.observe_batch_step();
+        s.feature_suppress(swept, false).unwrap();
+        s.observe_batch_step();
+        assert!(s.current_rebuild().warnings.iter().all(|w| w.node != swept));
+        let error = s.feature_suppress(first_notch, true).unwrap_err().to_string();
+        assert!(error.contains("1 of the 3 edges of the sweep path would be gone"), "{error}");
+        s.finish_tool_edit(batch, false).unwrap();
+        assert!(s.result_bodies().iter().all(|b| b.id != swept));
+        s.feature_suppress(swept, false).unwrap();
+        assert_short_sweep(&s, swept);
     }
 }

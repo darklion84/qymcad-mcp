@@ -137,6 +137,7 @@ fn execute(tools: &[Tool], state: &mut State, batch: &BatchArgs, handlers: &[&To
             .and_then(|c| c["text"].as_str())
             .ok_or_else(|| step_error(index, step, "expected JSON text result"))
             .and_then(|text| serde_json::from_str(text).map_err(|e| step_error(index, step, &e.to_string())))?;
+        state.doc()?.observe_batch_step();
         let mut entry = json!({"step":index + 1, "tool":step.tool});
         if let Some(id) = state.created_node {
             made.push(id);

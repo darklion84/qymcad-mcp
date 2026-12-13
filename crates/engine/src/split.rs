@@ -186,7 +186,7 @@ fn side(cut: qymcad_math::Plane, vertices: &[qymcad_math::Point3]) -> bool {
 /// The splits seen built at the last checked boundary, and the splits an edit was made past while they were not built,
 /// so that a split coming back is checked against the pieces it last had (round D3, D3-7); with the new pieces each
 /// Split faces node cut when it was last built, kept while it is suppressed or past the rollback marker (F-188, D2-3).
-/// Updated at every checked step (a step of a batch too); a call taken back restores it, and undo and redo restore it
+/// Updated at every checked step and every successful batch step; a call taken back restores it, and undo and redo restore it
 /// as it stood on their side of the call (R7-2, R7-3).
 #[derive(Clone, Default)]
 pub(crate) struct SplitMemo {
@@ -252,26 +252,30 @@ impl Session {
             .collect()
     }
 
-    /// Remember the splits built now as checked, and the splits not built now that this edit went past.
+    /// Remember built splits and face cuts, and the splits not built now that this edit went past.
     pub(crate) fn observe_splits(&mut self, edited: bool) {
         let now = self.split_bounds();
         self.remember_splits(&now, edited);
+        self.rebuild_memo.splits.face_cuts.extend(self.split_face_cuts());
     }
 
     /// [`Self::observe_splits`] with the pieces read already.
     pub(crate) fn remember_splits(&mut self, now: &SplitBounds, edited: bool) {
-        let splits: Vec<NodeId> =
-            self.native.read().doc().timeline().in_order().filter(|n| matches!(n.kind, FeatureKind::SplitBody(_))).map(|n| n.id).collect();
-        self.split_memo.seen.retain(|node, _| splits.contains(node));
-        self.split_memo.unseen_edits.retain(|node| splits.contains(node));
+        let read = self.native.read();
+        let doc = read.doc();
+        self.rebuild_memo.splits.face_cuts.retain(|node, _| doc.node(*node).is_some());
+        let splits: std::collections::BTreeSet<NodeId> =
+            doc.timeline().in_order().filter(|n| matches!(n.kind, FeatureKind::SplitBody(_))).map(|n| n.id).collect();
+        self.rebuild_memo.splits.seen.retain(|node, _| splits.contains(node));
+        self.rebuild_memo.splits.unseen_edits.retain(|node| splits.contains(node));
         for node in splits {
             match now.get(&node) {
                 Some(pieces) => {
-                    self.split_memo.seen.insert(node, pieces.clone());
-                    self.split_memo.unseen_edits.remove(&node);
+                    self.rebuild_memo.splits.seen.insert(node, pieces.clone());
+                    self.rebuild_memo.splits.unseen_edits.remove(&node);
                 }
                 None if edited => {
-                    self.split_memo.unseen_edits.insert(node);
+                    self.rebuild_memo.splits.unseen_edits.insert(node);
                 }
                 None => {}
             }
@@ -290,9 +294,9 @@ impl Session {
                 Some(old) => old,
                 // A split that comes back (past the marker, switched on) is matched to the pieces it last had when
                 // checked; one an edit went past while it was never seen built cannot be.
-                None if known.contains(node) => match self.split_memo.seen.get(node) {
+                None if known.contains(node) => match self.rebuild_memo.splits.seen.get(node) {
                     Some(seen) => seen,
-                    None if self.split_memo.unseen_edits.contains(node) => {
+                    None if self.rebuild_memo.splits.unseen_edits.contains(node) => {
                         errors.push(format!(
                             "split `{}` ({}) comes back after edits made while it was not built, and its pieces cannot be matched to the slots they had; recreate the split for this change",
                             self.native_node_name(*node),

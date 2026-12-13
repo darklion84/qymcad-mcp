@@ -176,7 +176,7 @@ fn component_transforms(model: &str) -> Vec<String> {
 }
 
 #[test]
-fn e4_stdio_3mf_exact_manual_palette_assignments_and_result_fields() {
+fn e4_stdio_3mf_exact_explicit_colour_assignments_and_result_fields() {
     let (mut c, a, b) = fixture();
     let scratch = Scratch::new();
     let path = scratch.path("coloured.3mf");
@@ -191,8 +191,8 @@ fn e4_stdio_3mf_exact_manual_palette_assignments_and_result_fields() {
     assert_eq!(report["colors"], true);
     assert_eq!(report["skipped_hidden"], json!([]));
     assert_eq!(ids(&report), json!([a, b]), "default includes both shown bodies");
-    for (i, (rgb, source)) in [([17, 34, 51], "manual"), ([200, 160, 110], "palette")].into_iter().enumerate() {
-        assert_eq!(report["bodies"][i]["color_rgb"], json!(rgb));
+    for (i, (rgb, source)) in [(json!([17, 34, 51]), "manual"), (Value::Null, "none")].into_iter().enumerate() {
+        assert_eq!(report["bodies"][i].get("color_rgb"), Some(&rgb));
         assert_eq!(report["bodies"][i]["color_source"], source);
         assert_eq!(report["bodies"][i]["mesh_volume_mm3"].as_f64().unwrap(), 10.0 * 20.0 * 4.0);
     }

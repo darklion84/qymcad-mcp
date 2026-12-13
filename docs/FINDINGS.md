@@ -383,6 +383,12 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
   colour belongs to the Part and STEP carries it (`COLOUR_RGB`). The shared-vertex part of this entry is F-093. Test:
   `golden_stage7_parts::two_placed_parts_export_render_colour_and_roll_back_apart`,
   `golden_stage4b_pieces::appearance_colours_the_part_hides_bodies_and_exports_colour`.
+  The 0.2 writers take explicit Part colours (`qymcad-session/src/export.rs`, `Laying::colour`), so in
+  STEP/3MF/GLB the report uses null if no override is written. A clone repeated from a source without an
+  override likewise has no override in the file. Imported face colours are written independently of the Part
+  override (`qymcad-session/src/export.rs`, `triangle_colours` and the STEP face colour list).
+  Evidence: GLB material and 3MF object readback in
+  `round_f::r8_5_an_uncoloured_source_exports_its_clone_without_an_explicit_colour`.
 - **Native behavior (source):** File > Export writes STEP via `write_step_tree`, and GLB/3MF via `export_glb_tree` / `export_3mf_tree` with `Project::export_tree`. The current pin emits each accepted unconsumed body of a part, including multiple bodies, with component names, native manual-or-palette colour, imported overrides and placement. The older `active_body` limitation recorded here is historical. STL/OBJ and IGES use flat writers. Flat `export_3mf` / `export_glb` and `write_step` have no body-colour argument; tree writers carry it (F-133).
 - **Server policy (ADR 0045):** keep flat output membership, one object per selected current result body. Every flat root node has identity placement. 3MF/GLB use the existing world-transformed, welded meshes. For a nonidentity STEP placement, transform an independent named Shape copy exactly once in an isolated `OcctKernel`; reuse the original Shape for identity placement. Native 3MF and STEP tree writers ignore a root node's `place`, so local Shapes with root placement would lose their document location. No artificial assembly root is added, and live shapes remain untouched. Preserve flat file labels: `body_1`, `body_2`, … for 3MF/GLB, and empty node names for STEP so existing import filename fallbacks remain unchanged (ADR 0028/0042). STL/OBJ keep their flat colourless writers. Default export/render include hidden bodies; `visible_only:true` opts into filtering. Imported face/triangle colours survive the colour-aware formats. Export staging and atomic rename are unchanged.
 - **Geometry and units:** mesh deflection presets are the app's draft 0.2, standard 0.05, high 0.02, max 0.005 mm. Live B-reps are re-tessellated with native `ask::export_mesh`, then welded. STEP units remain MM; GLB positions remain metres with +Y up: (x, y, z) mm → (x, z, −y)/1000.
@@ -2084,6 +2090,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 - **Version:** v0.1.1-dev.20261026.
 - **On v0.2.0-dev.20261211:** **property, unchanged.** The profile still carries to the start of an off-plane sweep
   path. Test: `findings_recheck::f088_sweep_profile_carried_to_an_off_plane_path_start`.
+  Edge-pick losses are checked on built sweeps. Native `NodeOutcome` distinguishes a built sweep from one
+  suppressed or past its Part's marker. A returning sweep is compared with the last built path. The same lost
+  picks or a subset still build, with a warning for any remaining loss. Evidence:
+  `sweep::tests::r8_6_an_inactive_sweep_does_not_block_edits_to_its_path` and the R9-1 tests in the same module.
 - **What:** when a path end lies on the profile plane and leaves across it, the profile stays where it is drawn and
   that end starts the path; otherwise the sketch origin is carried to the path's start. A body-edge path is stored
   as the edges' persistent names (`EdgePath { body, edges: Ref::picks }`), so the path follows the body when it is
@@ -2170,6 +2180,9 @@ asserts those exact fractional halves before checking away-from-zero output.
   export is refused and nothing is published. STL is left as the app writes it. Slicer check: manifold, one part.
   Test: `findings_recheck::f093_obj_export_of_a_block_has_each_corner_once`,
   `export_weld::a_cube_is_eight_points_and_twelve_triangles_closed_by_its_indices`.
+  An imported OBJ can already share an edge by index even if its triangles run that edge in the same direction.
+  The server preserves that connection and checks winding when making new connections, as exercised by
+  `round_f::r8_4_welding_preserves_the_shared_edge_of_an_imported_obj` and `round_e2::r7_15_*`.
 - **What:** `kernel::ask::export_mesh` → `Shape::tessellate_merged` concatenates the faces' own triangulations, so the
   nodes of an edge appear once in each face beside it, with separate indices. 3MF, OBJ and GLB keep those indices, and
   a slicer then reads every edge between faces as open (Bambu Studio: "680 non-manifold edges" on a 756-triangle key).
@@ -4004,6 +4017,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 - `hanging_shelf.qcad` opens with bodies and the `upgrade-brought-left-out` warning when brought from format 2
   to format 3. Native migration reports three formulas of numbers that have no place in the new schema.
   Test: `protocol::opening_and_saving_legacy_file_reports_upgrade_over_stdio`.
+  If the original is gone, the server saves a new file without a migration backup. If it is present, the staged
+  copy and any existing `.pre-0.2.bak` must match the length and hash of the bytes originally opened.
+  Evidence: the R8-1, R9-2 and R9-3 tests in `crates/engine/tests/it/round_f.rs`.
 - `BodyKey` combines a node id with a slot. Only slot zero maps to the previous numeric body id.
   Result bodies come from derived bodies with no consumer, with each body's visibility from authored marks.
   Areas and bounds come from the native display mesh. Exact solid volume comes from `Question::Volume`,

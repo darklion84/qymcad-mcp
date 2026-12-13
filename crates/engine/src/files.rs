@@ -8,6 +8,7 @@ use qymcad_phrase::{Said, Tone};
 use qymcad_session::{FileOutcome, FileRequest, UnsavedAnswer};
 use std::collections::BTreeSet;
 use std::fs;
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -18,23 +19,52 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) struct FileAssociation {
     path: Option<PathBuf>,
     lineage: Option<(Id<Node>, FeatureCode)>,
-    upgrade_source: Option<PathBuf>,
+    upgrade_source: Option<UpgradeSource>,
     save_note: Option<String>,
+}
+
+struct UpgradeSource {
+    opened_as: PathBuf,
+    resolved: PathBuf,
+    stamp: FileStamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    bytes: u64,
+    hash: u64,
+}
+
+impl FileStamp {
+    fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Self { bytes: bytes.len() as u64, hash: hasher.finish() }
+    }
+
+    fn matches(self, path: &Path) -> bool {
+        crate::import_files::read_checked(path, "upgrade source", self.bytes).is_ok_and(|bytes| Self::of(&bytes) == self)
+    }
 }
 
 pub(crate) struct Scratch(PathBuf);
 
 const SCRATCH_PREFIX: &str = ".qymcad-mcp-";
+const RECOVERY_PREFIX: &str = ".qymcad-mcp-recovery-";
 
 impl Scratch {
     pub(crate) fn in_dir(parent: &Path) -> Result<Self> {
+        Self::with_prefix(parent, SCRATCH_PREFIX)
+    }
+
+    fn with_prefix(parent: &Path, prefix: &str) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
         loop {
             let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!("{SCRATCH_PREFIX}{}-{suffix}", std::process::id()));
+            let dir = parent.join(format!("{prefix}{}-{suffix}", std::process::id()));
             match builder.create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -119,6 +149,7 @@ impl Session {
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&copy).map_err(|error| file_error(path, error))?;
             file.write_all(&bytes).map_err(|error| file_error(path, error))?;
         }
+        let stamp = FileStamp::of(&bytes);
         drop(bytes);
         let told = session.native.read().board().told();
         session.file_job(FileRequest::Open(copy.clone()), &copy, path, told)?;
@@ -134,9 +165,9 @@ impl Session {
         let upgraded = !notes.is_empty();
         session.association.path = Some(path.to_owned());
         session.association.lineage = session.first_body_feature();
-        session.association.upgrade_source = upgraded.then_some(native_path);
+        session.association.upgrade_source = upgraded.then(|| UpgradeSource { opened_as: path.to_owned(), resolved: native_path, stamp });
         session.refresh_volumes();
-        session.observe_splits(false);
+        session.observe_feature_results(false);
         let mut report = session.current_rebuild();
         if upgraded {
             report.warnings.extend(session.points_on_no_curve());
@@ -229,7 +260,21 @@ impl Session {
         self.settle()?;
         let target = path.or(self.path()).ok_or_else(|| Error::Invalid("the document has no file yet; give a path".into()))?.to_owned();
         let s = target.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", target.display())))?;
-        let existing = ordinary_file(&target)?.is_some();
+        let upgrade = self
+            .association
+            .upgrade_source
+            .as_ref()
+            .filter(|source| {
+                target == source.opened_as
+                    || target == source.resolved
+                    || fs::canonicalize(&target).is_ok_and(|path| path == source.resolved)
+            })
+            .map(|source| source.stamp);
+        let metadata = ordinary_file(&target)?;
+        let existing = metadata.is_some();
+        if upgrade.is_some_and(|stamp| metadata.is_some_and(|file| file.len() != stamp.bytes)) {
+            return Err(upgrade_source_changed(&target));
+        }
         if self.history_is_broken() && (path.is_none() || existing) {
             return Err(Error::Internal("native history is out of sync; use a new path for a recovery save".into()));
         }
@@ -274,18 +319,14 @@ impl Session {
         let staged = staging.path().join("document.qcad");
         let told = self.native.read().board().told();
         self.file_job(FileRequest::SaveAs(staged.clone()), &staged, &staged, told)?;
-        let upgrading = existing
-            && self
-                .association
-                .upgrade_source
-                .as_ref()
-                .is_some_and(|source| fs::canonicalize(&target).is_ok_and(|target| target == *source));
-        let original = upgrading.then(|| backup_path(&target, ".pre-0.2.bak"));
-        publish(&staged, &target, existing, original.as_deref())?;
+        let archive = upgrade.filter(|_| existing).map(|stamp| (backup_path(&target, ".pre-0.2.bak"), stamp));
+        publish(&staged, &target, existing, archive.as_ref().map(|(original, stamp)| (original.as_path(), *stamp)))?;
         self.association.path = Some(target.clone());
         self.association.lineage = self.first_body_feature();
-        if let Some(original) = original {
+        if upgrade.is_some() {
             self.association.upgrade_source = None;
+        }
+        if let Some((original, _)) = archive {
             self.association.save_note =
                 Some(format!("Saved in QymCAD 0.2 format. The original 0.1.x file is preserved at {}.", original.display()));
         }
@@ -349,13 +390,24 @@ fn backup_path(target: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn upgrade_source_changed(target: &Path) -> Error {
+    file_error(target, "the legacy file changed since it was opened; save to a different path to keep both versions")
+}
+
+/// Whether the migration archive already holds the original, refusing a different file.
+fn matching_archive(path: &Path, stamp: FileStamp) -> Result<bool> {
+    let exists = ordinary_file(path)?.is_some();
+    if exists && !stamp.matches(path) {
+        return Err(file_error(path, "the .pre-0.2.bak already holds a different original; move it away or save to a different path"));
+    }
+    Ok(exists)
+}
+
 /// Publish a saved document at `target`, keeping the file it replaces as `.bak` and, on the first save of a 0.1.x
-/// file, the original as `.pre-0.2.bak`. Everything that can run out of space or cross volumes is done first, in a
-/// directory beside the target: the new file, the previous one and the original's copy. Only renames and one link in
-/// that directory are left, and a failed last rename puts `.bak` back and takes the new `.pre-0.2.bak` away, so a
-/// backup never changes without the document being written (round D3, D3-12). Should the undoing fail too, the error
-/// says which backup is left changed, and the previous `.bak` is kept where the error says (R7-5).
-fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>) -> Result<()> {
+/// file, the original as `.pre-0.2.bak`. Stage all file contents beside the target before touching the backups.
+/// A failed publication puts `.bak` back and takes the new `.pre-0.2.bak` away (D3-12). Should the undoing fail
+/// too, the error names the remaining changes and the location of the previous backup (R7-5).
+fn publish(staged: &Path, target: &Path, existing: bool, upgrade: Option<(&Path, FileStamp)>) -> Result<()> {
     let metadata = ordinary_file(target)?;
     if metadata.is_some() != existing {
         return Err(file_error(target, "save target appeared or disappeared during staging"));
@@ -374,48 +426,57 @@ fn publish(staged: &Path, target: &Path, existing: bool, original: Option<&Path>
         ordinary_file(&bak)?;
         let previous = dir.path().join("previous.qcad");
         fs::copy(target, &previous).map_err(|error| file_error(target, error))?;
-        if let Some(original) = original {
-            if ordinary_file(original)?.is_none() {
+        if let Some((original, stamp)) = upgrade {
+            // Check the very bytes that will become both backups, before changing either public name.
+            if !stamp.matches(&previous) {
+                return Err(upgrade_source_changed(target));
+            }
+            if !matching_archive(original, stamp)? {
                 let copy = dir.path().join("pre-0.2.qcad");
                 fs::copy(&previous, &copy).map_err(|error| file_error(original, error))?;
-                preserved = Some((copy, original));
+                preserved = Some((copy, original, stamp));
             }
         }
         backup = Some((previous, bak));
     }
-    // From here on only renames and a link inside one directory; each step is undone if a later one fails, and every
-    // step of the undoing is checked (R7-5).
+    // Every change to a backup name is undone if a later step fails, and every step of the undoing is checked.
     let mut done = Done::default();
-    if let Some((copy, original)) = preserved {
+    if let Some((copy, original, stamp)) = preserved {
         match fs::hard_link(copy, original) {
             Ok(()) => done.linked = Some(original.to_owned()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                ordinary_file(original)?;
+                if !matching_archive(original, stamp)? {
+                    return Err(file_error(original, "the migration backup disappeared during publication; try saving again"));
+                }
             }
             Err(error) => return Err(file_error(original, error)),
         }
     }
     if let Some((previous, bak)) = &backup {
-        let aside = dir.path().join("old.bak");
         let held = match ordinary_file(bak) {
             Ok(held) => held,
-            Err(error) => return Err(done.undo(error, dir)),
+            Err(error) => return Err(done.undo(error)),
         };
         if held.is_some() {
-            if let Err(error) = fs::rename(bak, &aside) {
-                return Err(done.undo(file_error(bak, error), dir));
+            // Once moved, the previous backup must survive even a failed rollback followed by startup cleanup.
+            let recovery = match Scratch::with_prefix(parent, RECOVERY_PREFIX) {
+                Ok(recovery) => recovery,
+                Err(error) => return Err(done.undo(error)),
+            };
+            if let Err(error) = fs::rename(bak, recovery.path().join("old.bak")) {
+                return Err(done.undo(file_error(bak, error)));
             }
-            done.aside = Some((aside, bak.clone()));
+            done.aside = Some((recovery, bak.clone()));
         }
         if let Err(error) = fs::rename(previous, bak) {
-            return Err(done.undo(file_error(bak, error), dir));
+            return Err(done.undo(file_error(bak, error)));
         }
         if done.aside.is_none() {
             done.placed = Some(bak.clone());
         }
     }
     if let Err(error) = fs::rename(&new, target) {
-        return Err(done.undo(file_error(target, error), dir));
+        return Err(done.undo(file_error(target, error)));
     }
     Ok(())
 }
@@ -426,7 +487,7 @@ struct Done {
     /// The `.pre-0.2.bak` this save linked.
     linked: Option<PathBuf>,
     /// The `.bak` there was, moved into the directory beside the target, and where it stood.
-    aside: Option<(PathBuf, PathBuf)>,
+    aside: Option<(Scratch, PathBuf)>,
     /// The `.bak` this save made where there was none.
     placed: Option<PathBuf>,
 }
@@ -435,22 +496,19 @@ impl Done {
     /// Undo every step, each checked: `error` alone when all are undone. A step that cannot be undone is told beside
     /// it, and the previous `.bak` that cannot be put back is kept, with the directory beside the target holding it,
     /// and its path is told.
-    fn undo(self, error: Error, dir: Scratch) -> Error {
+    fn undo(self, error: Error) -> Error {
         let mut failed = Vec::new();
-        let mut keep = false;
-        if let Some((aside, bak)) = &self.aside {
-            if let Err(why) = undo_step(|| fs::rename(aside, bak)) {
+        if let Some((recovery, bak)) = self.aside {
+            let aside = recovery.path().join("old.bak");
+            if let Err(why) = undo_step(|| fs::rename(&aside, &bak)) {
                 failed.push(format!("the previous {} could not be put back ({why}); it is kept at {}", bak.display(), aside.display()));
-                keep = true;
+                recovery.keep();
             }
         }
         for made in [&self.placed, &self.linked].into_iter().flatten() {
             if let Err(why) = undo_step(|| fs::remove_file(made)) {
                 failed.push(format!("{} was made by this save and could not be removed ({why})", made.display()));
             }
-        }
-        if keep {
-            dir.keep();
         }
         if failed.is_empty() {
             return error;
@@ -529,7 +587,7 @@ mod tests {
         let not_a_file = elsewhere.path().join("staged.qcad");
         fs::create_dir(&not_a_file).unwrap();
         for staged in [elsewhere.path().join("never-staged.qcad"), not_a_file] {
-            assert!(publish(&staged, &target, true, Some(&original)).is_err());
+            assert!(publish(&staged, &target, true, Some((&original, FileStamp::of(b"current")))).is_err());
             assert_eq!(fs::read(&target).unwrap(), b"current");
             assert_eq!(fs::read(&bak).unwrap(), b"older");
             assert!(!original.exists(), "no .pre-0.2.bak without the document");
@@ -538,7 +596,7 @@ mod tests {
         // The same save with the file staged writes all three.
         let staged = root.path().join("staged.qcad");
         fs::write(&staged, b"new").unwrap();
-        publish(&staged, &target, true, Some(&original)).unwrap();
+        publish(&staged, &target, true, Some((&original, FileStamp::of(b"current")))).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::read(&bak).unwrap(), b"current");
         assert_eq!(fs::read(&original).unwrap(), b"current");
@@ -559,7 +617,7 @@ mod tests {
         let not_a_file = elsewhere.path().join("staged.qcad");
         fs::create_dir(&not_a_file).unwrap();
         FAIL_UNDO.with(|flag| flag.set(true));
-        let error = publish(&not_a_file, &target, true, Some(&original)).unwrap_err().to_string();
+        let error = publish(&not_a_file, &target, true, Some((&original, FileStamp::of(b"current")))).unwrap_err().to_string();
         FAIL_UNDO.with(|flag| flag.set(false));
         assert!(error.contains("undoing the save failed too"), "{error}");
         assert_eq!(fs::read(&target).unwrap(), b"current", "the document is not written");
@@ -577,6 +635,34 @@ mod tests {
         assert!(!error.contains("kept at"), "{error}");
         assert_eq!(fs::read(&target).unwrap(), b"current");
         fs::remove_dir_all(std::path::Path::new(kept).parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn r8_2_the_previous_backup_survives_startup_sweep_after_failed_undo() {
+        let root = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let target = root.path().join("part.qcad");
+        fs::write(&target, b"current").unwrap();
+        fs::write(backup_path(&target, ".bak"), b"older").unwrap();
+        let elsewhere = Scratch::in_dir(&std::env::temp_dir()).unwrap();
+        let not_a_file = elsewhere.path().join("staged.qcad");
+        fs::create_dir(&not_a_file).unwrap();
+        FAIL_UNDO.with(|flag| flag.set(true));
+        let error = publish(&not_a_file, &target, true, None).unwrap_err().to_string();
+        FAIL_UNDO.with(|flag| flag.set(false));
+
+        let kept = Path::new(error.split_once("it is kept at ").unwrap().1);
+        assert_eq!(fs::read(kept).unwrap(), b"older", "{error}");
+        let directory = kept.parent().unwrap();
+        let name = directory.file_name().unwrap().to_str().unwrap();
+        // Simulate the prior process's exit without depending on PID reuse.
+        let dead = root.path().join(name.replacen(&std::process::id().to_string(), "4294967295", 1));
+        assert_ne!(dead, directory);
+        fs::rename(directory, &dead).unwrap();
+        let stale = root.path().join(".qymcad-mcp-4294967295-999");
+        fs::create_dir(&stale).unwrap();
+        sweep_scratch(root.path());
+        assert!(!stale.exists(), "startup sweep actually ran");
+        assert_eq!(fs::read(dead.join(kept.file_name().unwrap())).unwrap(), b"older", "{error}");
     }
 
     /// R7-1: QymCAD opens a private copy of the bytes the server read and checked, not the user's path again, and the

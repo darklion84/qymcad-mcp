@@ -191,3 +191,30 @@ pub(crate) fn cuts_moved(was: usize, now: usize) -> String {
         "the edit makes this split cut another set of faces ({was} new pieces before, {now} now, not the same ids): the ids of its pieces would name other pieces without a word, and a tool that holds one would follow the wrong piece (F-188). To go on, put the edit back, or recreate the split; feature_delete removes the node."
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BaseName;
+
+    #[test]
+    fn r8_7_deleting_split_faces_releases_its_memo_and_undo_restores_it() {
+        let mut s = Session::new_part().unwrap();
+        let sketch = s.sketch_create(&PlaneRef::Base(BaseName::XY), None).unwrap();
+        s.sketch_rectangle(sketch, &serde_json::from_value(json!({"w":10,"h":10})).unwrap()).unwrap();
+        s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":10,"op":"new_body"})).unwrap()).unwrap();
+        let options = SplitFaceOptions { body: None, plane: PlaneRef::Base(BaseName::XY), offset: 4.0.into(), name: None };
+        for _ in 0..4 {
+            let split = s.split_face(&options).unwrap();
+            let memo = s.rebuild_memo.splits.face_cuts.clone();
+            assert_eq!(memo.len(), 1);
+            assert_eq!(memo.keys().next().unwrap().raw(), split.feature);
+            s.feature_delete(split.feature, false).unwrap();
+            assert!(s.rebuild_memo.splits.face_cuts.is_empty(), "a deleted split still has a memo");
+            s.undo().unwrap();
+            assert_eq!(s.rebuild_memo.splits.face_cuts, memo);
+            s.redo().unwrap();
+            assert!(s.rebuild_memo.splits.face_cuts.is_empty());
+        }
+    }
+}

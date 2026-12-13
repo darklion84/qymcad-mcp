@@ -134,8 +134,9 @@ pub struct ExportedBody {
     pub name: String,
     /// Localised native body label, independent of the existing display name.
     pub body_name: String,
-    /// Native body sRGB bytes; imported face/triangle colours may override these.
-    pub color_rgb: [u8; 3],
+    /// Written Part override in STEP/3MF/GLB, if any; face/triangle colours may override it.
+    /// For colourless STL/OBJ this is the document's display colour.
+    pub color_rgb: Option<[u8; 3]>,
     pub color_source: &'static str,
     /// A sheet: an open surface, written like any other body but with no volume and not printable as it stands.
     pub sheet: bool,
@@ -383,23 +384,20 @@ impl Session {
             } else {
                 None
             };
-            let (mut color_rgb, mut color_source) = (body.color_rgb, body.color_source);
+            let read = self.native.read();
+            let doc = read.doc();
+            let part_colour = |owner| doc.colours().parts.get(&owner).map(|rgb| [rgb.r, rgb.g, rgb.b]);
+            let mut color_rgb = if report.colors { part_colour(item.owner) } else { Some(body.color_rgb) };
             if let Some(repeat) = repeats.iter().find(|repeat| repeat.body == item.body) {
-                let source = all
-                    .iter()
-                    .find(|row| row.body_id() == BodyId::from(repeat.of))
-                    .ok_or_else(|| Error::Internal(format!("repeated body {} is not a current body", BodyId::from(repeat.of))))?;
-                let hex = |[r, g, b]: [u8; 3]| format!("#{r:02X}{g:02X}{b:02X}");
+                let source_colour = part_colour(repeat.of_owner);
                 let mut lost = Vec::new();
-                if (source.color_rgb, source.color_source) != (color_rgb, color_source) {
-                    lost.push(format!(
-                        "the colour of the source, {} ({}), not its own {} ({}); color_rgb reports the source's",
-                        hex(source.color_rgb),
-                        source.color_source,
-                        hex(color_rgb),
-                        color_source
-                    ));
-                    (color_rgb, color_source) = (source.color_rgb, source.color_source);
+                if source_colour != color_rgb {
+                    let describe = |rgb: Option<[u8; 3]>| match rgb {
+                        Some([r, g, b]) => format!("explicit colour #{r:02X}{g:02X}{b:02X}"),
+                        None => "no explicit colour".into(),
+                    };
+                    lost.push(format!("{} from the source in place of its own {}", describe(source_colour), describe(color_rgb)));
+                    color_rgb = source_colour;
                 }
                 if format == ExportFormat::ThreeMf && repeat.name != repeat.of_name {
                     lost.push(format!("the object name `{}`, not `{}`", repeat.of_name, repeat.name));
@@ -409,12 +407,21 @@ impl Session {
                         "body {} of Part `{}` is a clone written beside its source, body {} of Part `{}`, and QymCAD 0.2 writes it as the source's object placed again, so the file gives it {}. Export the clone apart from its source (bodies), or make it with part_copy, to keep its own",
                         body.body_id(),
                         repeat.name,
-                        source.body_id(),
+                        BodyId::from(repeat.of),
                         repeat.of_name,
                         lost.join(", and ")
                     ));
                 }
             }
+            let color_source = if report.colors {
+                if color_rgb.is_some() {
+                    "manual"
+                } else {
+                    "none"
+                }
+            } else {
+                body.color_source
+            };
             report.bodies.push(ExportedBody {
                 id: body.body_id(),
                 name: body.name.clone(),
@@ -569,6 +576,7 @@ struct Repeat {
     /// The node's own name, and the name of the node it repeats.
     name: String,
     of: BodyKey,
+    of_owner: DocId<ComponentRec>,
     of_name: String,
 }
 
@@ -585,10 +593,12 @@ fn repeated_bodies(read: &qymcad_session::SessionView<'_>, format: FormatId, ite
         .iter()
         .filter_map(|node| {
             let of = nodes.get(node.repeats?)?;
+            let source = written.get(of.item?)?;
             Some(Repeat {
                 body: written.get(node.item?)?.body,
                 name: node.name.clone(),
-                of: written.get(of.item?)?.body,
+                of: source.body,
+                of_owner: source.owner,
                 of_name: of.name.clone(),
             })
         })
@@ -641,8 +651,8 @@ fn remeshed<M: DeserializeOwned>(_like: &M, points: &[Point3], tris: &[[u32; 3]]
 /// an edge) must not share the point there: an edge of four triangles or a corner of two fans is non-manifold. So each
 /// point is given once per fan of triangles around it, where a fan hangs together across the edges two triangles are
 /// paired on: the only two of an edge, or around an edge of more, the two holding a wedge of solid (`wedges`). A pair
-/// must run the edge in opposite directions, as two faces of one consistently wound surface do (R7-15): two triangles
-/// running it the same way (one of them flipped) are left apart, each as open as it was.
+/// can join a new edge only when the triangles run it in opposite directions (R7-15). Triangles that already share
+/// the same input edge stay connected regardless of winding (R8-4).
 fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> (Vec<Point3>, Vec<[u32; 3]>) {
     let mut at = HashMap::with_capacity(verts.len());
     let mut points = Vec::with_capacity(verts.len());
@@ -659,7 +669,7 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
         .collect();
     let coloured = colours.len() == tris.len();
     let mut kept_colours = Vec::with_capacity(if coloured { colours.len() } else { 0 });
-    let tris: Vec<[u32; 3]> = tris
+    let (tris, originals): (Vec<[u32; 3]>, Vec<[u32; 3]>) = tris
         .iter()
         .enumerate()
         .filter_map(|(k, t)| {
@@ -670,19 +680,20 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
             if coloured {
                 kept_colours.push(colours[k]);
             }
-            Some([a, b, c])
+            Some(([a, b, c], *t))
         })
-        .collect();
+        .unzip();
     if coloured {
         *colours = kept_colours;
     }
 
-    // every edge of every triangle, sorted so that the triangles of one edge stand together, with whether the triangle
-    // runs it from its lower point to its higher
-    let mut edges: Vec<(u32, u32, u32, bool)> = Vec::with_capacity(tris.len() * 3);
-    for (k, &[a, b, c]) in tris.iter().enumerate() {
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            edges.push((u.min(v), u.max(v), k as u32, u < v));
+    // Group by coincident endpoints, then by the original edge within each group.
+    let mut edges = Vec::with_capacity(tris.len() * 3);
+    for (k, (triangle, original)) in tris.iter().zip(&originals).enumerate() {
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let (u, v) = (triangle[i], triangle[j]);
+            let (a, b) = (original[i], original[j]);
+            edges.push((u.min(v), u.max(v), [a.min(b), a.max(b)], k as u32, u < v));
         }
     }
     edges.sort_unstable();
@@ -697,16 +708,30 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
     }
     let corner = |t: u32, point: u32| 3 * t + tris[t as usize].iter().position(|&i| i == point).unwrap_or(0) as u32;
     for run in edges.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
-        let pairs = match run.len() {
-            2 => vec![(run[0].2, run[1].2)],
-            n if n > 2 => wedges(&points, &tris, &run.iter().map(|e| (e.0, e.1, e.2)).collect::<Vec<_>>()),
-            _ => Vec::new(),
-        };
-        let forward = |t: u32| run.iter().find(|e| e.2 == t).map(|e| e.3);
-        for (a, b) in pairs.into_iter().filter(|&(a, b)| forward(a) != forward(b)) {
+        let mut join = |a, b| {
             for end in [run[0].0, run[0].1] {
                 let (a, b) = (root(&mut fan, corner(a, end)), root(&mut fan, corner(b, end)));
                 fan[a as usize] = b;
+            }
+        };
+        if let [a, b] = run {
+            if a.2 == b.2 || a.4 != b.4 {
+                join(a.3, b.3);
+            }
+        } else if run.len() > 2 {
+            let mut shared = std::collections::HashSet::new();
+            for group in run.chunk_by(|a, b| a.2 == b.2).filter(|group| group.len() > 1) {
+                shared.insert(group[0].3);
+                for edge in &group[1..] {
+                    join(group[0].3, edge.3);
+                    shared.insert(edge.3);
+                }
+            }
+            let forward = |t: u32| run.iter().find(|e| e.3 == t).map(|e| e.4);
+            for (a, b) in wedges(&points, &tris, &run.iter().map(|e| (e.0, e.1, e.3)).collect::<Vec<_>>()) {
+                if !shared.contains(&a) && !shared.contains(&b) && forward(a) != forward(b) {
+                    join(a, b);
+                }
             }
         }
     }
