@@ -166,42 +166,33 @@ impl Session {
 type NodeId = qymcad_doc::Id<qymcad_doc::Node>;
 pub(crate) type SplitBounds = std::collections::BTreeMap<NodeId, SplitPieces>;
 
-/// The built pieces of a split, with the cutting plane when the server can read it.
+/// The built pieces of a split, with the side of the cutting plane each stands on when the server can read the plane.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SplitPieces {
     /// Each output slot and the local display-mesh bounds of its piece.
     pieces: Vec<(BodyKey, qymcad_math::Span3)>,
-    /// The plane in the Part's frame: a base plane or a datum plane, moved by the evaluated offset. `None` for the plane
-    /// of a face, whose place the app resolves inside its rebuild.
-    cut: Option<qymcad_math::Plane>,
+    /// Whether each piece stands on the positive side of the plane in the Part's frame (a base plane or a datum plane,
+    /// moved by the evaluated offset). `None` for the plane of a face, whose place the app resolves inside its rebuild.
+    sides: Option<Vec<bool>>,
 }
 
-impl SplitPieces {
-    /// The side of the plane each piece stands on (every piece of a plane split stands wholly on one side).
-    fn sides(&self) -> Option<Vec<bool>> {
-        let cut = self.cut?;
-        Some(
-            self.pieces
-                .iter()
-                .map(|(_, span)| {
-                    let middle = qymcad_math::Point3 {
-                        x: (span.min.x + span.max.x) / 2.0,
-                        y: (span.min.y + span.max.y) / 2.0,
-                        z: (span.min.z + span.max.z) / 2.0,
-                    };
-                    cut.depth(middle) > 0.0
-                })
-                .collect(),
-        )
-    }
+/// The side of `cut` a piece of a plane split stands on: every piece stands wholly on one side, so its display-mesh
+/// vertex farthest from the plane tells. The middle of its box does not: the corner below the plane x + y + z = 0.25
+/// of the cube [0, 1]³ has the middle of its box above it (R7-7).
+fn side(cut: qymcad_math::Plane, vertices: &[qymcad_math::Point3]) -> bool {
+    vertices.iter().map(|v| cut.depth(*v)).fold(0.0, |far: f64, depth| if depth.abs() > far.abs() { depth } else { far }) > 0.0
 }
 
-/// The splits seen built at the last checked call boundary, and the splits an edit was made past while they were not
-/// built, so that a split coming back is checked against the pieces it last had (round D3, D3-7).
-#[derive(Default)]
+/// The splits seen built at the last checked boundary, and the splits an edit was made past while they were not built,
+/// so that a split coming back is checked against the pieces it last had (round D3, D3-7); with the new pieces each
+/// Split faces node cut when it was last built, kept while it is suppressed or past the rollback marker (F-188, D2-3).
+/// Updated at every checked step (a step of a batch too); a call taken back restores it, and undo and redo restore it
+/// as it stood on their side of the call (R7-2, R7-3).
+#[derive(Clone, Default)]
 pub(crate) struct SplitMemo {
     seen: SplitBounds,
     unseen_edits: std::collections::BTreeSet<NodeId>,
+    pub(crate) face_cuts: std::collections::BTreeMap<NodeId, std::collections::BTreeSet<u64>>,
 }
 
 impl Session {
@@ -222,11 +213,10 @@ impl Session {
                 if built.outputs.len() < 2 {
                     return None;
                 }
-                let pieces = built
-                    .outputs
+                let bodies = built.outputs.iter().map(|key| Some((*key, derived.body(*key)?))).collect::<Option<Vec<_>>>()?;
+                let pieces = bodies
                     .iter()
-                    .map(|key| {
-                        let body = derived.body(*key)?;
+                    .map(|(key, body)| {
                         let qymcad_math::Box3::Spanned(span) = body.built.mesh().bounds() else { return None };
                         Some((*key, span))
                     })
@@ -256,7 +246,8 @@ impl Session {
                 let cut = plane
                     .zip(offset)
                     .map(|(plane, offset)| qymcad_math::Plane { origin: plane.origin + plane.normal.get() * offset, normal: plane.normal });
-                Some((node.id, SplitPieces { pieces, cut }))
+                let sides = cut.map(|cut| bodies.iter().map(|(_, body)| side(cut, body.built.mesh().vertices())).collect());
+                Some((node.id, SplitPieces { pieces, sides }))
             })
             .collect()
     }
@@ -264,6 +255,11 @@ impl Session {
     /// Remember the splits built now as checked, and the splits not built now that this edit went past.
     pub(crate) fn observe_splits(&mut self, edited: bool) {
         let now = self.split_bounds();
+        self.remember_splits(&now, edited);
+    }
+
+    /// [`Self::observe_splits`] with the pieces read already.
+    pub(crate) fn remember_splits(&mut self, now: &SplitBounds, edited: bool) {
         let splits: Vec<NodeId> =
             self.native.read().doc().timeline().in_order().filter(|n| matches!(n.kind, FeatureKind::SplitBody(_))).map(|n| n.id).collect();
         self.split_memo.seen.retain(|node, _| splits.contains(node));
@@ -311,7 +307,7 @@ impl Session {
             if new.pieces == old.pieces || new.pieces.len() != old.pieces.len() {
                 continue;
             }
-            let uncertain = match (old.sides(), new.sides()) {
+            let uncertain = match (old.sides.as_ref(), new.sides.as_ref()) {
                 (Some(was), Some(now)) => {
                     // A piece that crossed to the other side of the plane changed its slot; the pieces of one side are
                     // then matched among themselves by overlap.

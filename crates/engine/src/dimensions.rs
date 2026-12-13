@@ -565,32 +565,49 @@ fn item_keys(rec: &SketchRec, raw: Id) -> Keys {
 }
 
 impl Session {
-    /// Whether a thicken's source is a sheet, by the record of the node that makes it: a source past the rollback
-    /// marker is not built, and its built body cannot say (round D3, D3-10). A kind that makes a sheet or a solid by
-    /// itself answers; another (a stitch, an import, a copy moved or mirrored) answers by its built body, and an
-    /// unbuilt one by the sheet's wider rule, which the call boundary narrows to the solid's once the source is built.
+    /// Whether a thicken's source is a sheet. A built source says it itself: a profile cut through a sheet is a Prism
+    /// node whose body is a sheet (R7-8). A source past the rollback marker is not built (round D3, D3-10): the record
+    /// of the node that makes it answers; a profile operation on another body answers by that body, and an unknown one
+    /// by the sheet's wider rule, which the call boundary narrows to the solid's once the source is built.
     pub(crate) fn thickens_a_sheet(&self, spec: &qymcad_doc::ThickenFeature) -> bool {
+        use qymcad_doc::{Combine, Target};
         let read = self.native.read();
         let doc = read.doc();
-        match doc.timeline().node(spec.source.node).map(|node| &node.kind) {
-            Some(FeatureKind::FaceCopy(_) | FeatureKind::OffsetSurface(_) | FeatureKind::Patch(_) | FeatureKind::Trim(_)) => true,
-            Some(FeatureKind::Loft(loft)) => loft.result == qymcad_doc::LoftResult::Surface,
-            Some(
-                FeatureKind::Prism(_)
-                | FeatureKind::Revolve(_)
-                | FeatureKind::Sweep(_)
-                | FeatureKind::Primitive(_)
-                | FeatureKind::Fillet(_)
-                | FeatureKind::Chamfer(_)
-                | FeatureKind::Shell(_)
-                | FeatureKind::Draft(_)
-                | FeatureKind::Hole(_)
-                | FeatureKind::Thread(_)
-                | FeatureKind::PushFace(_)
-                | FeatureKind::Thicken(_)
-                | FeatureKind::BodyBoolean(_),
-            ) => false,
-            _ => read.derived().body(spec.source.into()).is_none_or(|body| body.sheet == qymcad_rebuild::Sheetness::Sheet),
+        let mut body = qymcad_rebuild::BodyKey::from(spec.source);
+        // Down a chain of operations, each on the body of the one before it in the timeline.
+        for _ in 0..doc.timeline().order().len() + 1 {
+            if let Some(built) = read.derived().body(body) {
+                return built.sheet == qymcad_rebuild::Sheetness::Sheet;
+            }
+            let combine = match doc.timeline().node(body.node).map(|node| &node.kind) {
+                Some(FeatureKind::FaceCopy(_) | FeatureKind::OffsetSurface(_) | FeatureKind::Patch(_) | FeatureKind::Trim(_)) => {
+                    return true
+                }
+                Some(FeatureKind::Loft(loft)) => return loft.result == qymcad_doc::LoftResult::Surface,
+                Some(FeatureKind::Prism(spec)) => &spec.combine,
+                Some(FeatureKind::Revolve(spec)) => &spec.combine,
+                Some(FeatureKind::Sweep(spec)) => &spec.combine,
+                Some(FeatureKind::Primitive(spec)) => &spec.combine,
+                Some(
+                    FeatureKind::Fillet(_)
+                    | FeatureKind::Chamfer(_)
+                    | FeatureKind::Shell(_)
+                    | FeatureKind::Draft(_)
+                    | FeatureKind::Hole(_)
+                    | FeatureKind::Thread(_)
+                    | FeatureKind::PushFace(_)
+                    | FeatureKind::Thicken(_)
+                    | FeatureKind::BodyBoolean(_),
+                ) => return false,
+                _ => return true,
+            };
+            body = match combine {
+                Combine::NewBody => return false,
+                // A profile operation keeps the kind of the body it works on: a cut through a sheet leaves a sheet.
+                Combine::Add(Target::Piece(on)) | Combine::Cut(Target::Piece(on)) | Combine::Intersect(Target::Piece(on)) => (*on).into(),
+                _ => return true,
+            };
         }
+        true
     }
 }

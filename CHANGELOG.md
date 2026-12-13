@@ -18,6 +18,17 @@ All notable changes to this project are documented here. The format follows
   name in 3MF). `part_copy` carries the names and hidden flags of consumed bodies too, so a body that comes back in
   the copy keeps them. The several-body clone guard stays for every mesh format: QymCAD 0.2 writes the clone wrong in
   OBJ and STL as well.
+- Round E1 (review R7, splits and call-boundary checks). The memory of splits (pieces and Split faces cuts) is kept at
+  every checked step: a split made, switched off, edited and switched on inside one `batch` is judged against the
+  pieces it had, and a refused batch or call takes its memory back. Undo and redo restore that memory with the
+  document, so a split brought back by undoing its deletion keeps its last pieces, and an undone edit past a split
+  never seen built leaves no mark. The side of a split piece is read from its own vertices, not the middle of its box
+  (an honest move of a tilted plane passed for a swap). `trim` with `feature` and a new `keep` while the stored
+  cutter stands past the rollback marker no longer panics. `dimension_set` on a thicken reads a built source's own
+  kind (a profile cut through a sheet leaves a sheet), and past the marker the operation's operand. A profile cut on a
+  sheet is called "untouched" only when the box and the edge ends also stay (a 1e-6 mm² corner trimmed off a
+  10 m sheet passed for a miss). A sweep path is checked pick by pick: a path already short that loses one more edge
+  is refused, and a short path is told as a warning.
 
 - Round D1 (review R5, assemblies). `export` refuses a file holding a clone of a several-body Part together with its
   source: QymCAD 0.2 writes every body of such a clone as the source's first body. `part_delete` refuses while other
