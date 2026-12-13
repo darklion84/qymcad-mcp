@@ -110,6 +110,11 @@ fn fixture() -> (Client, Value, Value) {
     c.ok("doc_new", json!({}));
     let mut bodies = Vec::new();
     for (name, x) in [("A", 0), ("B", 30)] {
+        // QymCAD 0.2 keeps colour on the Part (`qymcad-doc/src/component.rs` ComponentRec.appearance): two bodies of
+        // different colours are two Parts (0.1.1: two bodies of one Part).
+        if name == "B" {
+            c.ok("part_new", json!({"name":"B part"}));
+        }
         let sketch = c.ok("sketch_create", json!({"plane":"XY","name":format!("{name} profile")}))["sketch"].clone();
         c.ok("sketch_add", json!({"sketch":sketch,"entities":[{"type":"rect","anchor":"corner","cx":x,"w":10,"h":20}]}));
         let body = c.ok("extrude", json!({"sketch":sketch,"height":4,"op":"new_body","name":name}))["body"].clone();
@@ -146,18 +151,28 @@ fn xml(path: &Path) -> String {
 fn attr<'a>(tag: &'a str, name: &str) -> &'a str {
     tag.split_once(&format!(" {name}=\"")).unwrap_or_else(|| panic!("missing {name} in {tag}")).1.split('"').next().unwrap()
 }
-fn assigned_colours(model: &str) -> Vec<(String, String)> {
+/// The mesh objects of a 3MF model by name, with the colour each is assigned. QymCAD 0.2 writes one mesh object per
+/// Part, nested under an "Assembly" object of components, and a material only for a Part's own colour
+/// (`qymcad-session/src/export.rs`); 0.1.1 wrote one coloured object per body.
+fn assigned_colours(model: &str) -> Vec<(String, Option<String>)> {
     let palette: Vec<_> = model.split("<base ").skip(1).map(|s| attr(s.split('>').next().unwrap(), "displaycolor")).collect();
     model
         .split("<object ")
         .skip(1)
+        .filter(|s| s.split("</object>").next().unwrap().contains("<mesh>"))
         .map(|s| {
             let tag = s.split('>').next().unwrap();
-            assert_eq!(attr(tag, "pid"), "1");
-            let index: usize = attr(tag, "pindex").parse().unwrap();
-            (attr(tag, "name").to_owned(), palette[index].to_owned())
+            let colour = tag.contains(" pid=\"").then(|| {
+                assert_eq!(attr(tag, "pid"), "1");
+                palette[attr(tag, "pindex").parse::<usize>().unwrap()].to_owned()
+            });
+            (attr(tag, "name").to_owned(), colour)
         })
         .collect()
+}
+/// The transforms of the components of the "Assembly" object, in order.
+fn component_transforms(model: &str) -> Vec<String> {
+    model.split("<component ").skip(1).map(|s| attr(s.split('>').next().unwrap(), "transform").to_owned()).collect()
 }
 
 #[test]
@@ -165,10 +180,17 @@ fn e4_stdio_3mf_exact_manual_palette_assignments_and_result_fields() {
     let (mut c, a, b) = fixture();
     let scratch = Scratch::new();
     let path = scratch.path("coloured.3mf");
+    // 0.1.1 exported hidden B by default; QymCAD 0.2 writes the shown set only, so the default is refused while B is
+    // hidden, and both are written once B is shown.
+    c.refused("export", json!({"format":"3mf","path":path}), None);
+    assert!(!path.exists());
+    c.ok("appearance", json!({"body":b,"visible":true}));
+    // B's Part placed: the placement is written once, on the component, and the mesh stays Part-local.
+    c.ok("part_place", json!({"part":"B part","translation_mm":[0, 0, 10]}));
     let report = c.ok("export", json!({"format":"3mf","path":path}));
     assert_eq!(report["colors"], true);
     assert_eq!(report["skipped_hidden"], json!([]));
-    assert_eq!(ids(&report), json!([a, b]), "default includes both current bodies, even hidden B");
+    assert_eq!(ids(&report), json!([a, b]), "default includes both shown bodies");
     for (i, (rgb, source)) in [([17, 34, 51], "manual"), ([200, 160, 110], "palette")].into_iter().enumerate() {
         assert_eq!(report["bodies"][i]["color_rgb"], json!(rgb));
         assert_eq!(report["bodies"][i]["color_source"], source);
@@ -177,7 +199,12 @@ fn e4_stdio_3mf_exact_manual_palette_assignments_and_result_fields() {
     // A prism has six quadrilateral faces, split into two triangles per face.
     assert_eq!(report["triangles"], 2 * 6 * 2);
     assert_eq!(report["deflection_mm"], 0.05);
-    assert_eq!(assigned_colours(&xml(&path)), vec![("body_1".into(), "#112233".into()), ("body_2".into(), "#C8A06E".into())]);
+    let model = xml(&path);
+    assert_eq!(assigned_colours(&model), vec![("Part 1".into(), Some("#112233".into())), ("B part".into(), None)]);
+    assert_eq!(component_transforms(&model), ["1 0 0 0 1 0 0 0 1 0 0 0", "1 0 0 0 1 0 0 0 1 0 0 10"]);
+    let b_mesh = model.split("name=\"B part\"").nth(1).unwrap().split("</mesh>").next().unwrap();
+    let zs: Vec<f64> = b_mesh.split(" z=\"").skip(1).map(|v| v.split('"').next().unwrap().parse().unwrap()).collect();
+    assert!(zs.iter().all(|z| *z == 0.0 || *z == 4.0), "B's mesh stays Part-local: {zs:?}");
     assert_eq!(scratch.entries(), vec!["coloured.3mf"]);
 }
 
@@ -191,10 +218,11 @@ fn e4_stdio_export_visible_only_exact_membership_and_atomic_refusals() {
     assert_eq!(report["colors"], true);
     assert_eq!(report["triangles"], 6 * 2); // Six rectangular faces × two triangles.
     assert_eq!(report["bodies"][0]["mesh_volume_mm3"].as_f64().unwrap(), 10.0 * 20.0 * 4.0);
-    assert_eq!(assigned_colours(&xml(&scratch.path("visible.3mf"))), vec![("body_1".into(), "#112233".into())]);
+    assert_eq!(assigned_colours(&xml(&scratch.path("visible.3mf"))), vec![("Part 1".into(), Some("#112233".into()))]);
     let explicit = c.ok("export", json!({"format":"3mf","path":scratch.path("explicit.3mf"),"bodies":[a],"visible_only":true}));
     assert_eq!(ids(&explicit), json!([a]));
-    assert_eq!(explicit["skipped_hidden"], json!([]));
+    // QymCAD 0.2 names the hidden body left out of the shown set (0.1.1: [] for an explicit list).
+    assert_eq!(explicit["skipped_hidden"], json!([b]));
     let before_entries = scratch.entries();
     let refused = scratch.path("hidden.3mf");
     c.refused("export", json!({"format":"3mf","path":refused,"bodies":[b],"visible_only":true}), Some(&b));
@@ -211,8 +239,8 @@ fn assert_image(content: &Value, bodies: &[&Value], skipped: &[&Value], xmax: u3
     assert_eq!(content.as_array().unwrap().len(), 2);
     assert_eq!(content[0]["type"], "image");
     assert_eq!(content[0]["mimeType"], "image/png");
-    // PNG signature base64; IHDR encodes width=64, height=64 in this exact prefix.
-    assert!(content[0]["data"].as_str().unwrap().starts_with("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIA"));
+    // PNG signature base64; IHDR encodes width=64, height=64, 8-bit RGBA (QymCAD 0.2; 0.1.1: RGB, `…CAIA`).
+    assert!(content[0]["data"].as_str().unwrap().starts_with("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYA"));
     assert_eq!(content[1]["type"], "text");
     let ids = bodies.iter().map(|id| id.as_u64().unwrap()).collect::<Vec<_>>();
     let skipped = skipped.iter().map(|id| id.as_u64().unwrap()).collect::<Vec<_>>();
@@ -226,21 +254,26 @@ fn assert_image(content: &Value, bodies: &[&Value], skipped: &[&Value], xmax: u3
 #[test]
 fn e4_stdio_render_visible_only_image_membership_and_atomic_refusals() {
     let (mut c, a, b) = fixture();
-    let default = c.content("render", json!({"view":"top","width":64,"height":64})).unwrap();
-    assert_image(&default, &[&a, &b], &[], 30 + 10);
+    // 0.1.1 drew hidden B by default; QymCAD 0.2 draws shown bodies only (`qymcad-scene/src/shown.rs:366-370`):
+    // refused while B is hidden, both drawn once it is shown (at the end).
+    c.refused("render", json!({"view":"top","width":64,"height":64}), None);
     let visible = c.content("render", json!({"view":"top","width":64,"height":64,"visible_only":true})).unwrap();
     assert_image(&visible, &[&a], &[&b], 10);
     let explicit = c.content("render", json!({"view":"top","width":64,"height":64,"visible_only":true,"bodies":[a]})).unwrap();
     assert_image(&explicit, &[&a], &[], 10);
     assert_eq!(visible[0], explicit[0], "same selected A produces byte-identical PNG");
     c.refused("render", json!({"width":64,"height":64,"visible_only":true,"bodies":[b]}), Some(&b));
+    c.ok("appearance", json!({"body":b,"visible":true}));
+    let default = c.content("render", json!({"view":"top","width":64,"height":64})).unwrap();
+    assert_image(&default, &[&a, &b], &[], 30 + 10);
+    c.ok("appearance", json!({"body":b,"visible":false}));
     assert_eq!(c.ok("appearance", json!({"body":a,"visible":false}))["visible"], false);
     c.refused("render", json!({"width":64,"height":64,"visible_only":true}), None);
 }
 
 #[test]
 fn e4_stdio_colourless_stl_obj_bytes_ignore_manual_colour_and_schema_defaults() {
-    let (mut c, a, _) = fixture();
+    let (mut c, a, b) = fixture();
     let scratch = Scratch::new();
     let listed = c.request("tools/list", json!({}));
     for name in ["export", "render"] {
@@ -253,7 +286,8 @@ fn e4_stdio_colourless_stl_obj_bytes_ignore_manual_colour_and_schema_defaults() 
         let coloured = scratch.path(&format!("coloured.{format}"));
         let report = c.ok("export", json!({"format":format,"path":coloured,"bodies":[a]}));
         assert_eq!(report["colors"], false);
-        assert_eq!(report["skipped_hidden"], json!([]));
+        // QymCAD 0.2 names the hidden body left out of the shown set (0.1.1: [] for an explicit list).
+        assert_eq!(report["skipped_hidden"], json!([b]));
         assert_eq!(report["bodies"][0]["color_rgb"], json!([17, 34, 51]));
         assert_eq!(report["bodies"][0]["color_source"], "manual");
         assert_eq!(report["triangles"], 6 * 2); // Six prism faces × two triangles.

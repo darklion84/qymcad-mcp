@@ -3,26 +3,19 @@ use qymcad_mcp::tools::Registry;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::Write,
     path::Path,
     process::{Command, Stdio},
 };
 
-fn saved_breps(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
+/// The whole saved archive. QymCAD 0.2 keeps bodies under `cache/brep/` (0.1.1: `brep/`); the comparison is
+/// `crate::archive::same_after_rollback`, every entry, OCCT bodies by shape.
+fn saved_archive(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
     call(r, "doc_save", json!({"path":path}));
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..archive.len())
-        .filter_map(|i| {
-            let mut entry = archive.by_index(i).unwrap();
-            if !entry.name().starts_with("brep/") {
-                return None;
-            }
-            let name = entry.name().to_owned();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            Some((name, bytes))
-        })
-        .collect()
+    crate::archive::entries(path)
+}
+fn breps(archive: &BTreeMap<String, Vec<u8>>) -> usize {
+    archive.keys().filter(|name| name.starts_with("cache/brep/")).count()
 }
 
 fn call(r: &mut Registry, tool: &str, args: Value) -> Value {
@@ -85,11 +78,18 @@ fn a_stdio_discovery_strict_assembly_schemas_and_typed_refs() {
             assert!(field["description"].is_string(), "{name}: {field}");
         }
     }
-    assert_ne!(responses[3]["result"]["isError"], true, "part creation: {}", responses[3]);
-    for i in [2, 4, 5, 6, 7, 8, 10, 11, 12, 13] {
+    // 0.1.1 made a second Part named "drawer" (9), then refused selecting and renaming "drawer" as ambiguous (10,
+    // 11). QymCAD 0.2 names a Part through the app's rename door, which refuses a name a sibling shows
+    // (`qymcad-ops/src/tree_doors.rs:37-45`), so 9 is refused and 10, 11 find the one "drawer".
+    for i in [3, 10, 11] {
+        assert_ne!(responses[i]["result"]["isError"], true, "request {i}: {}", responses[i]);
+    }
+    for i in [2, 4, 5, 6, 7, 8, 9, 12, 13] {
         assert_eq!(responses[i]["result"]["isError"], true, "request {i}: {}", responses[i]);
     }
-    assert!(responses[10]["result"]["content"][0]["text"].as_str().unwrap().contains("several parts are named 'drawer'"));
+    let duplicate = responses[9]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(duplicate.contains("drawer"), "{duplicate}");
+    assert_eq!(payload(&responses[11])["name"], "renamed");
 }
 
 fn plate_steps(name: &str) -> Vec<Value> {
@@ -113,8 +113,9 @@ fn mechanism_steps() -> Vec<Value> {
         json!({"tool":"part_select","args":{"part":"carcass"}}),
         json!({"tool":"part_place","args":{"part":"drawer","translation_mm":[0,0,250]}}),
         json!({"tool":"ground","args":{"part":"carcass","grounded":true}}),
-        json!({"tool":"joint_create","args":{"name":"slide","kind":"slider","a":{"body":"fixed","face":{"facing":"+x"}},"b":{"body":"moving","face":{"facing":"-x"}},"mode":"as_built","axis":{"base_plane":"XZ"},"offset":0}}),
-        json!({"tool":"joint_set","args":{"joint":"slide","offset":"opening"}}),
+        // QymCAD 0.2 names a joint itself: the first slider is "Slider 1" (0.1.1 took name "slide").
+        json!({"tool":"joint_create","args":{"kind":"slider","a":{"body":"fixed","face":{"facing":"+x"}},"b":{"body":"moving","face":{"facing":"-x"}},"mode":"as_built","axis":{"base_plane":"XZ"},"offset":0}}),
+        json!({"tool":"joint_set","args":{"joint":"Slider 1","offset":"opening"}}),
     ]
 }
 
@@ -123,8 +124,8 @@ fn a_batch_restores_all_assembly_state_and_success_is_one_undo() {
     let mut r = Registry::new();
     fixture(&mut r);
     let path = crate::scratch::path("a-mcp-batch.qcad");
-    let breps = saved_breps(&mut r, &path);
-    assert_eq!(breps.len(), 2, "both Parts retain native B-reps");
+    let saved = saved_archive(&mut r, &path);
+    assert_eq!(breps(&saved), 2, "both Parts retain native B-reps");
     let before = call(&mut r, "assembly_info", json!({}));
     let before_doc = call(&mut r, "doc_info", json!({}));
     let mut failed = mechanism_steps();
@@ -132,16 +133,21 @@ fn a_batch_restores_all_assembly_state_and_success_is_one_undo() {
     assert!(r.call("batch", json!({"steps":failed})).unwrap().unwrap_err().contains("step 7"));
     assert_eq!(call(&mut r, "assembly_info", json!({})), before, "placements, active part, ground, connectors, joints restored");
     assert_eq!(call(&mut r, "doc_info", json!({})), before_doc, "geometry/diagnostics restored");
-    assert_eq!(saved_breps(&mut r, &path), breps, "failure retains exact local B-reps");
+    crate::archive::same_after_rollback(&saved_archive(&mut r, &path), &saved);
     let batch = call(&mut r, "batch", json!({"steps":mechanism_steps()}));
     assert_eq!(batch["steps"][0]["created"]["name"], "extra");
     assert!(batch["steps"][0]["created"]["id"].is_u64());
-    assert_eq!(batch["steps"][4]["created"]["name"], "slide");
+    assert_eq!(batch["steps"][4]["created"]["name"], "Slider 1");
     assert!(batch["steps"][4]["created"]["id"].is_u64());
+    let done = call(&mut r, "assembly_info", json!({}));
+    assert_eq!(done["components"].as_array().unwrap().len(), 5, "root, Part 1, carcass, drawer, extra: {done}");
+    assert_eq!(done["joints"][0]["expressions"]["offset"], "opening", "{done}");
+    assert_eq!(done["joints"][0]["read"][1], 300.0, "{done}");
+    assert_eq!(done["active_component"], before["components"].as_array().unwrap().iter().find(|c| c["name"] == "carcass").unwrap()["id"]);
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "batch");
     assert_eq!(call(&mut r, "assembly_info", json!({})), before);
     assert_eq!(call(&mut r, "doc_info", json!({})), before_doc);
-    assert_eq!(saved_breps(&mut r, &path), breps, "one undo restores exact local B-reps");
+    crate::archive::same_after_rollback(&saved_archive(&mut r, &path), &saved);
     std::fs::remove_file(&path).unwrap();
     let _ = std::fs::remove_file(path.with_extension("qcad.bak"));
 }
@@ -155,9 +161,16 @@ fn a_part_selection_noop_history_and_typed_rename_labels() {
     let undo = call(&mut r, "undo", json!({}));
     assert_eq!(undo["undone"]["tool"], "part_new");
     assert_eq!(undo["undone"]["label"], "drawer");
+    // QymCAD 0.2 keeps the Part worked in outside the document: a selection is no undo step (0.1.1 undid
+    // "part_select" here). Undo takes back the part_new before it and returns to the Part worked in before that.
+    let first = call(&mut r, "doc_info", json!({}))["active_component"].clone();
+    call(&mut r, "part_new", json!({"name":"drawer"}));
+    let selected = call(&mut r, "part_select", json!({"part":{"root":true}}));
+    assert_eq!((selected["changed"].clone(), selected["active_component"].clone()), (json!(true), Value::Null));
+    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "part_new");
+    let info = call(&mut r, "doc_info", json!({}));
+    assert_eq!((info["components"].as_array().unwrap().len(), info["active_component"].clone()), (2, first));
     let p = call(&mut r, "part_new", json!({"name":"drawer"}))["part"]["id"].clone();
-    call(&mut r, "part_select", json!({"part":{"root":true}}));
-    assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "part_select");
     let renamed = call(&mut r, "rename", json!({"target":{"part":p},"name":"drawer renamed"}));
     assert_eq!(renamed["target"]["kind"], "part");
     call(&mut r, "part_select", json!({"part":"drawer renamed"}));
@@ -182,12 +195,12 @@ fn a_stdio_mechanism_compact_batch_typed_joint_rename_and_undo() {
         wire("batch", json!({"steps":build})),
         wire("assembly_info", json!({})),
         wire("batch", json!({"steps":mechanism_steps()})),
-        wire("rename", json!({"target":{"joint":"slide"},"name":"moving"})),
+        wire("rename", json!({"target":{"joint":"Slider 1"},"name":"moving"})),
         wire("joint_set", json!({"joint":"moving","offset":0})),
-        wire("joint_set", json!({"joint":"moving","offset":0,"release":"offset"})),
-        wire("joint_set", json!({"joint":"moving","release":"angle"})),
-        wire("joint_set", json!({"joint":"moving","extra":true,"offset":0})),
-        wire("undo", json!({})),
+        wire("joint_set", json!({"joint":"Slider 1","offset":0})),
+        wire("joint_set", json!({"joint":"Slider 1","offset":0,"release":"offset"})),
+        wire("joint_set", json!({"joint":"Slider 1","release":"angle"})),
+        wire("joint_set", json!({"joint":"Slider 1","extra":true,"offset":0})),
         wire("undo", json!({})),
         wire("undo", json!({})),
         wire("assembly_info", json!({})),
@@ -195,15 +208,19 @@ fn a_stdio_mechanism_compact_batch_typed_joint_rename_and_undo() {
     let initial = payload(&responses[2]);
     let mechanism = payload(&responses[3]);
     assert_eq!(mechanism["steps"][0]["created"]["name"], "extra");
-    assert_eq!(mechanism["steps"][4]["created"]["name"], "slide");
+    assert_eq!(mechanism["steps"][4]["created"]["name"], "Slider 1");
     assert!(mechanism["steps"][4]["created"]["id"].is_u64());
-    assert_eq!(payload(&responses[4])["target"]["kind"], "joint");
-    payload(&responses[5]); // Body and joint share "moving": typed joint lookup remains unambiguous.
-    for i in [6, 7, 8] {
+    // 0.1.1 renamed the joint "moving", the name of a body too, and found the joint by it. QymCAD 0.2 has no rename
+    // of a joint: refused (4). A body named "moving" is never taken for a joint (5); the joint's own name works (6).
+    let text = |i: usize| responses[i]["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(text(4).contains("not available in QymCAD 0.2"), "{}", text(4));
+    assert!(text(5).contains("no joint named 'moving'"), "{}", text(5));
+    let set = payload(&responses[6]);
+    assert_eq!((set["drive"][1].clone(), set["read"].clone(), set["changed"].clone()), (json!(0.0), json!(0.0), json!(true)));
+    for i in [4, 5, 7, 8, 9] {
         assert_eq!(responses[i]["result"]["isError"], true, "{i}: {}", responses[i]);
     }
-    assert_eq!(payload(&responses[9])["undone"]["tool"], "joint_set");
-    assert_eq!(payload(&responses[10])["undone"]["tool"], "rename");
+    assert_eq!(payload(&responses[10])["undone"]["tool"], "joint_set");
     assert_eq!(payload(&responses[11])["undone"]["tool"], "batch");
     assert_eq!(payload(&responses[12]), initial);
 }

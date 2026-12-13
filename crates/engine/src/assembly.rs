@@ -1,16 +1,19 @@
-//! Native root-child Parts and planar Rigid/Slider joints (ADR 0051).
+//! Native root-child Parts: made, entered, placed and grounded through QymCAD 0.2's assembly requests.
 
 use crate::error::Error;
 use crate::error::Result;
-use crate::session::Session;
+use crate::session::{words, Session};
 use crate::sketch::BaseName;
 use crate::topology::Sel;
 use crate::value::Num;
 use crate::Id;
+use qymcad_doc::{AnyId, ComponentRec, Grounding, Id as NativeId, ItemRef, Name};
+use qymcad_math::{Angle, Length, Placement, Rotation3, Vec3};
+use qymcad_ops::{AssemblyOp, ContextPath, NewComponent, OpRequest, PlaceComponent, SetGrounding};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
@@ -63,16 +66,16 @@ pub enum AnchorPick {
 
 #[derive(Clone, Debug)]
 pub struct JointAnchor {
-    pub body: Id,
+    pub body: crate::BodyId,
     pub pick: AnchorPick,
 }
 
 impl JointAnchor {
-    pub fn face(body: Id, sel: Sel) -> Self {
+    pub fn face(body: crate::BodyId, sel: Sel) -> Self {
         Self { body, pick: AnchorPick::Face(sel) }
     }
 
-    pub fn edge(body: Id, sel: Sel) -> Self {
+    pub fn edge(body: crate::BodyId, sel: Sel) -> Self {
         Self { body, pick: AnchorPick::Edge(sel) }
     }
 }
@@ -114,71 +117,138 @@ pub struct JointCreate {
     pub limits: Option<JointLimits>,
 }
 
-/// The limit fields' range in the app's joint box (`popup.rs:113-118`).
-/// The text of the F-166 note.
-pub const EDGE_ANCHOR_NOTE: &str = "QymCAD.app reports this joint's anchor as lost after opening the file until Edit → Rebuild all (F-166)";
-
-#[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
-    pub fn assembly_info(&self) -> Value {
-        Value::Null
-    }
-
-    // PORT-STUB
-    /// The note a result carries while the document holds a joint on an edge or a vertex (F-166): QymCAD.app itself loses such
-    /// an anchor on opening a saved file, and a workaround in the file is not ours to make.
-    pub fn edge_anchor_note(&self) -> Option<&'static str> {
-        None
-    }
-
-    // PORT-STUB
-    pub fn ground(&mut self, part: &PartRef, grounded: bool) -> Result<Value> {
-        Err(Error::NotPorted("ground"))
-    }
-
-    // PORT-STUB
-    pub fn joint_create(&mut self, o: &JointCreate) -> Result<Value> {
-        Err(Error::NotPorted("joint_create"))
-    }
-
-    // PORT-STUB
-    pub fn joint_delete(&mut self, joint: &JointRef) -> Result<Value> {
-        Err(Error::NotPorted("joint_delete"))
-    }
-
-    // PORT-STUB
-    /// The app's Limits section of the joint box for the joint's free slot. A bound that excludes the current value
-    /// clamps it, as natively; the clamp is reported, never silent.
-    pub fn joint_limits(&mut self, joint: &JointRef, slot: Option<JointSlot>, min: &LimitEdit, max: &LimitEdit) -> Result<Value> {
-        Err(Error::NotPorted("joint_limits"))
-    }
-
-    // PORT-STUB
-    pub fn joint_set(&mut self, joint: &JointRef, offset: Option<&Num>, release: Option<&str>) -> Result<Value> {
-        Err(Error::NotPorted("joint_set"))
-    }
-
-    // PORT-STUB
-    /// The app's value field of a joint's free slot (Slider offset in mm, Revolute angle in degrees), or its
-    /// release. A value outside the limits is clamped natively and reported.
-    pub fn joint_set_slot(&mut self, joint: &JointRef, slot: JointSlot, value: Option<&Num>, release: bool) -> Result<Value> {
-        Err(Error::NotPorted("joint_set_slot"))
-    }
-
-    // PORT-STUB
+    /// The app's New Part (`qymcad-assembly/src/acts.rs:57`, `AfterMade::Entered`): a Part at the origin of the root,
+    /// entered at once, then named through the app's rename door (`qymcad_ops::rename_item_request`).
     pub fn part_new(&mut self, name: &str) -> Result<Value> {
-        Err(Error::NotPorted("part_new"))
+        let name = part_name(name)?;
+        self.edit_group("part_new", json!({"name": name}), |s| {
+            let root = s.native.read().doc().root();
+            let made = s.run(&OpRequest::Assembly(AssemblyOp::NewPart(NewComponent { parent: root, placement: Placement::IDENTITY })))?;
+            let part = made_component(&made)?;
+            s.name_component(part, name)?;
+            s.work_in(&ContextPath::through(vec![part]));
+            Ok(json!({"part": s.part_head(part), "active_component": part.raw(), "changed": true}))
+        })
     }
 
-    // PORT-STUB
-    pub fn part_place(&mut self, part: &PartRef, translation_mm: [f64; 3], rotation: Option<&PartRotation>) -> Result<Value> {
-        Err(Error::NotPorted("part_place"))
-    }
-
-    // PORT-STUB
+    /// The Part worked in, or the root: QymCAD 0.2 keeps it in the session, so a selection is never an undo step
+    /// (`qymcad-session/src/session/context.rs:72`).
     pub fn part_select(&mut self, part: &PartRef) -> Result<Value> {
-        Err(Error::NotPorted("part_select"))
+        let id = self.component(self.resolve_part(part)?)?;
+        let (previous, path, kind) = {
+            let read = self.native.read();
+            let doc = read.doc();
+            let root = id == doc.root();
+            let path = if root { ContextPath::root() } else { ContextPath::to_component(doc, id) };
+            (read.context().active().map(NativeId::raw), path, if root { "assembly" } else { "part" })
+        };
+        let changed = self.native.read().context() != &path;
+        if changed {
+            self.work_in(&path);
+        }
+        let active = self.native.read().context().active().map(NativeId::raw);
+        Ok(json!({"previous_component": previous, "active_component": active, "context_kind": kind, "changed": changed}))
+    }
+
+    /// The app's typed placement of a component in its parent (`AssemblyOp::Place`).
+    pub fn part_place(&mut self, part: &PartRef, translation_mm: [f64; 3], rotation: Option<&PartRotation>) -> Result<Value> {
+        let id = self.root_child(part)?;
+        let record = self.component_record(id)?;
+        if record.grounding == Grounding::Grounded || self.part_jointed(id) {
+            return Err(Error::Assembly(format!(
+                "part_place requires a free, ungrounded part; part {} is grounded or constrained; use joint_set",
+                id.raw()
+            )));
+        }
+        let placement = placement_of(translation_mm, rotation)?;
+        if record.placement.same_as(placement, Length::mm(1e-12)) {
+            return Ok(self.part_result(id, false));
+        }
+        let args = json!({"part": part, "translation_mm": translation_mm, "rotation": rotation});
+        self.edit_group("part_place", args, |s| {
+            s.assembly_run(&OpRequest::Assembly(AssemblyOp::Place(PlaceComponent { component: id, placement })))?;
+            Ok(s.part_result(id, true))
+        })
+    }
+
+    /// The app's ground switch (`AssemblyOp::Ground`): any Part may be fixed or freed (`qymcad-ops/src/assembly/tree.rs:390`).
+    pub fn ground(&mut self, part: &PartRef, grounded: bool) -> Result<Value> {
+        let id = self.root_child(part)?;
+        let grounding = if grounded { Grounding::Grounded } else { Grounding::Free };
+        if self.component_record(id)?.grounding == grounding {
+            return Ok(self.part_result(id, false));
+        }
+        self.edit_group("ground", json!({"part": part, "grounded": grounded}), |s| {
+            s.assembly_run(&OpRequest::Assembly(AssemblyOp::Ground(SetGrounding { component: id, grounding })))?;
+            Ok(s.part_result(id, true))
+        })
+    }
+
+    /// A component of the document by raw id.
+    pub(crate) fn component(&self, raw: Id) -> Result<NativeId<ComponentRec>> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let found = doc.components().store().iter().find(|c| c.id.raw() == raw).map(|c| c.id);
+        found.ok_or_else(|| Error::Assembly(format!("no part with id {raw}")))
+    }
+
+    pub(crate) fn component_record(&self, id: NativeId<ComponentRec>) -> Result<ComponentRec> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let found = doc.components().get(id).cloned();
+        found.ok_or_else(|| Error::Assembly(format!("no part with id {}", id.raw())))
+    }
+
+    /// A Part standing directly in the root, as every Part this server makes does.
+    pub(crate) fn root_child(&self, part: &PartRef) -> Result<NativeId<ComponentRec>> {
+        let id = self.component(self.resolve_part(part)?)?;
+        let read = self.native.read();
+        let doc = read.doc();
+        if id == doc.root() {
+            return Err(Error::Assembly("the root assembly is not a Part; name a root-child Part".into()));
+        }
+        if doc.components().get(id).and_then(|c| c.parent) != Some(doc.root()) {
+            return Err(Error::Assembly(format!("part {} is nested; only root-child Parts are supported", id.raw())));
+        }
+        Ok(id)
+    }
+
+    /// Whether a joint holds the Part at one of its ends.
+    pub(crate) fn part_jointed(&self, part: NativeId<ComponentRec>) -> bool {
+        let read = self.native.read();
+        let doc = read.doc();
+        let owner = |c| doc.connector(c).map(|c: &qymcad_doc::ConnectorRec| c.owner);
+        doc.joints().iter().any(|j| owner(j.first) == Some(part) || owner(j.second) == Some(part))
+    }
+
+    /// A component named through the app's rename door, which refuses a name a sibling shows.
+    pub(crate) fn name_component(&mut self, id: NativeId<ComponentRec>, name: &str) -> Result<()> {
+        let request = {
+            let read = self.native.read();
+            let item = ItemRef::Record(AnyId::Component(id));
+            qymcad_ops::rename_item_request(read.doc(), item, Name::Given(name.into()), &|shown| words().name(shown))
+                .ok_or_else(|| Error::Internal("QymCAD offers no rename of a Part".into()))?
+        };
+        self.run(&request).map(drop)
+    }
+
+    /// An assembly request run at the root, where QymCAD 0.2 makes, changes and deletes joints
+    /// (`qymcad-ops/src/assembly/joints.rs:11`); the Part worked in is entered again after it.
+    pub(crate) fn assembly_run(&mut self, request: &OpRequest) -> Result<Vec<AnyId>> {
+        let context = self.native.read().context().clone();
+        self.work_in(&ContextPath::root());
+        let result = self.run(request);
+        self.work_in(&context);
+        result
+    }
+
+    /// `{id, name, parent}` of a component.
+    pub(crate) fn part_head(&self, id: NativeId<ComponentRec>) -> Value {
+        let read = self.native.read();
+        let doc = read.doc();
+        let parent = doc.components().get(id).and_then(|c| c.parent).map(NativeId::raw);
+        json!({"id": id.raw(), "name": words().name(&qymcad_doc::display_name(&doc, AnyId::Component(id))), "parent": parent})
     }
 
     /// A joint by id, or by its unique stored or shown name.
@@ -249,4 +319,41 @@ impl Session {
         }
         Ok(id)
     }
+}
+
+/// A Part name as the rename tool takes it.
+fn part_name(raw: &str) -> Result<&str> {
+    let name = raw.trim();
+    if name.is_empty() || raw.chars().any(char::is_control) {
+        return Err(Error::Invalid("part name must be nonempty without control characters".into()));
+    }
+    if name.parse::<Id>().is_ok() {
+        return Err(Error::Invalid(format!("part name `{name}` is interpreted as an id; choose a nonnumeric name")));
+    }
+    Ok(name)
+}
+
+/// The component a request made.
+pub(crate) fn made_component(made: &[AnyId]) -> Result<NativeId<ComponentRec>> {
+    made.iter()
+        .find_map(|id| if let AnyId::Component(c) = id { Some(*c) } else { None })
+        .ok_or_else(|| Error::Internal("QymCAD made no component".into()))
+}
+
+/// The parent-local placement of a translation and an optional axis-angle rotation.
+pub(crate) fn placement_of(translation_mm: [f64; 3], rotation: Option<&PartRotation>) -> Result<Placement> {
+    if !translation_mm.iter().all(|v| v.is_finite()) {
+        return Err(Error::Assembly("part_place translation must be finite".into()));
+    }
+    let [x, y, z] = translation_mm;
+    let rotation = match rotation {
+        None => Rotation3::IDENTITY,
+        Some(r) => {
+            let [ax, ay, az] = r.axis;
+            let axis = Vec3 { x: ax, y: ay, z: az }.unit().filter(|_| r.angle_deg.is_finite() && r.axis.iter().all(|v| v.is_finite()));
+            let axis = axis.ok_or_else(|| Error::Assembly("part_place rotation axis must be finite and nonzero".into()))?;
+            Rotation3::about(axis, Angle::degrees(r.angle_deg))
+        }
+    };
+    Ok(Placement { rotation, shift: Vec3 { x, y, z } })
 }

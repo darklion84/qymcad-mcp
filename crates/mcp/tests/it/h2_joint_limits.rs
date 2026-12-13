@@ -1,4 +1,5 @@
 //! H2 over real stdio: joint_limits (null clears, omitted keeps), clamps reported, batch with rollback, undo.
+//! QymCAD 0.2 names the joint itself ("Slider 1"), refuses a number past a limit and holds a formula at it.
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -80,9 +81,10 @@ fn setup() -> (Client, u64) {
     c.ok("extrude", json!({"sketch":"drawer-sk", "height":150, "name":"drawer-box"}));
     c.ok("part_place", json!({"part":"drawer", "translation_mm":[0, 0, 100]}));
     c.ok("ground", json!({"part":"carcass", "grounded":true}));
+    c.ok("param_set", json!({"name":"reach", "value":400}));
     let made = c.ok(
         "joint_create",
-        json!({"name":"slide", "kind":"slider", "mode":"as_built", "axis":{"base_plane":"XZ"}, "offset":0,
+        json!({"kind":"slider", "mode":"as_built", "axis":{"base_plane":"XZ"}, "offset":0,
                "limits":{"min":0, "max":300},
                "a":{"body":"carcass-box", "face":{"facing":[1, 0, 0]}},
                "b":{"body":"drawer-box", "face":{"facing":[-1, 0, 0]}}}),
@@ -97,28 +99,36 @@ fn joint_limits_over_stdio_registered_strict_batchable_undoable() {
     let tools = c.request("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"joint_limits"), "{names:?}");
-    let (error, text) = c.tool("joint_limits", json!({"joint":"slide", "max":10, "bogus":1}));
+    let (error, text) = c.tool("joint_limits", json!({"joint":"Slider 1", "max":10, "bogus":1}));
     assert!(error && text.as_str().unwrap().contains("bogus"), "{text}");
 
-    let r = c.ok("joint_set", json!({"joint":"slide", "offset":400}));
+    // 0.1.1 clamped a number 400 to 300; QymCAD 0.2 refuses it (`qymcad-ops/src/value_ops.rs:184`) and holds a
+    // formula of 400 at 300, which is the clamp reported.
+    let (error, text) = c.tool("joint_set", json!({"joint":"Slider 1", "offset":400}));
+    assert!(error && text.as_str().unwrap().contains("outside the limits"), "{text}");
+    let r = c.ok("joint_set", json!({"joint":"Slider 1", "offset":"reach"}));
+    assert_eq!(r["read"], 300.0, "{r}");
     assert_eq!(r["clamped"], json!({"joint":joint, "slot":1, "requested":400.0, "applied":300.0}));
     assert_eq!(c.ok("assembly_info", json!({}))["joints"][0]["at_limit"], json!([{"joint":joint, "slot":"offset"}]));
     // Omitted keeps a bound; null ticks it off.
-    let r = c.ok("joint_limits", json!({"joint":"slide", "max":null}));
+    let r = c.ok("joint_limits", json!({"joint":"Slider 1", "max":null}));
     assert_eq!(r["limit_min"], json!([null, 0.0, null]));
     assert_eq!(r["limit_max"], json!([null, null, null]));
-    let r = c.ok("joint_limits", json!({"joint":"slide", "slot":"offset", "max":"250"}));
+    assert_eq!((r["read"].clone(), r["clamped"].clone()), (json!(400.0), Value::Null), "{r}");
+    let r = c.ok("joint_limits", json!({"joint":"Slider 1", "slot":"offset", "max":"250"}));
     assert_eq!(r["limit_max"], json!([null, 250.0, null]));
-    assert_eq!(r["clamped"], json!({"joint":joint, "slot":1, "requested":300.0, "applied":250.0}));
+    assert_eq!(r["clamped"], json!({"joint":joint, "slot":1, "requested":400.0, "applied":250.0}));
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "joint_limits");
-    let (error, text) = c.tool("joint_limits", json!({"joint":"slide", "min":200, "max":100}));
-    assert!(error && text.as_str().unwrap().contains("F-157"), "{text}");
+    // 0.1.1 refused crossed bounds with its own F-157 text; QymCAD 0.2 refuses them with the app's.
+    let (error, text) = c.tool("joint_limits", json!({"joint":"Slider 1", "min":200, "max":100}));
+    assert!(error && text.as_str().unwrap().contains("stands above the upper limit"), "{text}");
+    assert_eq!(c.ok("assembly_info", json!({}))["joints"][0]["limit_min"], json!([null, 0.0, null]));
 
     let batch = c.ok(
         "batch",
         json!({"steps":[
-            {"tool":"joint_limits", "args":{"joint":"slide", "max":200}},
-            {"tool":"joint_set", "args":{"joint":"slide", "offset":150}}
+            {"tool":"joint_limits", "args":{"joint":"Slider 1", "max":200}},
+            {"tool":"joint_set", "args":{"joint":"Slider 1", "offset":150}}
         ]}),
     );
     assert_eq!(batch["ok"], true, "{batch}");
@@ -126,8 +136,8 @@ fn joint_limits_over_stdio_registered_strict_batchable_undoable() {
     let (error, text) = c.tool(
         "batch",
         json!({"steps":[
-            {"tool":"joint_limits", "args":{"joint":"slide", "max":200}},
-            {"tool":"joint_limits", "args":{"joint":"slide", "min":300}}
+            {"tool":"joint_limits", "args":{"joint":"Slider 1", "max":200}},
+            {"tool":"joint_limits", "args":{"joint":"Slider 1", "min":300}}
         ]}),
     );
     assert!(error && text.to_string().contains("step 2"), "{text}");
@@ -142,15 +152,16 @@ fn a_compact_batch_step_carries_its_clamp() {
     let batch = c.ok(
         "batch",
         json!({"steps":[
-            {"tool":"joint_set", "args":{"joint":"slide", "offset":100}},
-            {"tool":"joint_set", "args":{"joint":"slide", "offset":400}},
-            {"tool":"joint_limits", "args":{"joint":"slide", "max":250}}
+            {"tool":"joint_set", "args":{"joint":"Slider 1", "offset":100}},
+            {"tool":"joint_set", "args":{"joint":"Slider 1", "offset":"reach"}},
+            {"tool":"joint_limits", "args":{"joint":"Slider 1", "max":250}}
         ]}),
     );
     assert_eq!(batch["ok"], true, "{batch}");
     assert!(batch["steps"][0].get("clamped").is_none(), "{batch}");
     assert_eq!(batch["steps"][1]["clamped"], json!({"joint":joint, "slot":1, "requested":400.0, "applied":300.0}), "{batch}");
-    assert_eq!(batch["steps"][2]["clamped"], json!({"joint":joint, "slot":1, "requested":300.0, "applied":250.0}), "{batch}");
+    // The formula asks 400 (0.1.1: the 300 the number had been clamped to); the narrowed limit holds it at 250.
+    assert_eq!(batch["steps"][2]["clamped"], json!({"joint":joint, "slot":1, "requested":400.0, "applied":250.0}), "{batch}");
     // The assembly report of a batch uses the same at_limit format as assembly_info.
     assert_eq!(batch["assembly"]["at_limit"], json!([{"joint":joint, "slot":"offset"}]), "{batch}");
 }

@@ -149,6 +149,28 @@ All notable changes to this project are documented here. The format follows
 - **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole on QymCAD 0.2
   (0.1.1 refused the re-pick).
 - The chamfer refusal on a sheet cites FINDINGS F-197 again, as in 0.1.1.
+- Port the assembly tools (`part_new`, `part_select`, `part_place`, `ground`, `part_instance`, `part_copy`,
+  `part_delete`, `joint_create`, `joint_set`, `joint_limits`, `joint_delete`, `assembly_info`) to QymCAD 0.2 native
+  assembly operations. Anchor `body` takes a body id, `{node, slot}` or a name; anchor faces/edges are decimal strings.
+- **Incompatible:** `joint_create` with `name` and `rename` of a joint are refused: QymCAD 0.2 names a joint by its
+  kind and number ("Slider 1") and has no rename of it (`qymcad-ops/src/tree_doors.rs:39`).
+- **Incompatible:** `joint_create` grounds A's Part when nothing is grounded and no longer requires a grounded A or a
+  free B, as the app does (`qymcad-ops/src/assembly/joints.rs:339`). Grounding a jointed Part (or any edit) after
+  which the solve cannot hold a joint is refused as a conflict (0.1.1: F-159).
+- **Incompatible:** a number past a joint limit is refused with the app's words (`qymcad-ops/src/value_ops.rs:184`);
+  0.1.1 clamped it. A formula past a limit, or a limit narrowed under a drive, is held at the limit and reported as
+  `clamped`. Crossed limits are refused with the app's words (`qymcad-doc/src/evaluate.rs:133`), not F-157.
+- **Incompatible:** `joint_limits` with `null` takes the bound off with its formula; `dormant_limit_formulas` is
+  always `{}`. Deleting a joint or a Part takes the joint's connectors and formulas (`native_leftovers` is empty).
+- **Incompatible:** `part_select` is not an undo step and is not saved (QymCAD 0.2 keeps the Part worked in in the
+  session); undo and redo return to the Part worked in at that step.
+- **Incompatible:** a Part name a sibling Part already shows is refused (the app's rename door).
+- **Incompatible:** `part_copy` without `translation_mm` stands beside its source, as the app pastes
+  (`qymcad-ops/src/paste/mod.rs:4-5`); `part_instance` accepts a multi-body source (its clone repeats every body).
+- `joint_set` with `release` keeps the pose the drive reached (written as the moving Part's placement).
+  `signed_world_axis` is the axis the solve measures the slot along, with the joint's side.
+- The save note about edge anchors lost on open (F-166) is gone: QymCAD 0.2 opens them holding.
+- `datum_point` with the root selected is refused with the 0.1.1 words, not "there is no active part".
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

@@ -152,7 +152,6 @@ pub struct Rebuild {
     /// Native assembly state and separate joint diagnostics.
     /// Null (and omitted) for documents without joints, mates or relations.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    // PORT-STUB: structured joint/assembly diagnostics are deferred.
     pub assembly: serde_json::Value,
 }
 
@@ -186,6 +185,10 @@ pub(crate) struct Health {
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Draft angles and plate thicknesses outside the old server's rules ([`Session::face_edit_ranges`]).
     ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
+    /// Joints the last solve could not hold (`RuleState::Conflict`, `qymcad-rebuild/src/holding.rs:84`). QymCAD 0.2
+    /// shows such a joint and leaves it; the server refuses an edit that makes one, as the 0.1.1 server refused a
+    /// violated joint.
+    conflicts: std::collections::BTreeSet<qymcad_doc::Id<qymcad_doc::JointRec>>,
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -212,7 +215,17 @@ impl Session {
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
             ranges: self.face_edit_ranges(),
+            conflicts: self.joint_conflicts(),
         }
+    }
+
+    /// The joints in conflict after the last solve.
+    pub(crate) fn joint_conflicts(&self) -> std::collections::BTreeSet<qymcad_doc::Id<qymcad_doc::JointRec>> {
+        use qymcad_ops::DerivedFacts;
+        let read = self.native.read();
+        let facts = read.facts();
+        let joints = read.doc().joints().iter().map(|j| j.id).collect::<Vec<_>>();
+        joints.into_iter().filter(|id| facts.rule_state(AnyId::Joint(*id)) == qymcad_ops::RuleState::Conflict).collect()
     }
 
     /// The nodes a switched-off node leaves unbuilt: itself when it has no source to pass through, and every node whose
@@ -274,6 +287,13 @@ impl Session {
         }));
         problems.extend(now.ranges.difference(&before.ranges).map(|(node, message)| {
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message: message.clone() }.to_string()
+        }));
+        problems.extend(now.conflicts.difference(&before.conflicts).map(|joint| {
+            let name = words().name(&qymcad_doc::display_name(&self.native.read().doc(), AnyId::Joint(*joint)));
+            format!(
+                "{name} ({}): the mechanism cannot hold this joint where the other joints and grounding put its parts (conflict)",
+                joint.raw()
+            )
         }));
         problems.extend(now.boreless.difference(&before.boreless).map(|(node, point)| {
             let message = format!("hole point {point} produced no non-zero-area bore face");
@@ -355,6 +375,7 @@ impl Session {
                 });
             }
         }
+        result.assembly = self.assembly_report();
         result
     }
 

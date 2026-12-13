@@ -72,7 +72,8 @@ pub(crate) fn xyz([x, y, z]: [Value; 3]) -> XyzValues {
 impl Session {
     pub(crate) fn datum_part(&self) -> Result<NativeId<ComponentRec>> {
         let read = self.native.read();
-        let part = read.context().active().ok_or_else(|| Error::Invalid("there is no active part".into()))?;
+        // QymCAD 0.2 keeps no component active at the root: the root is then the context worked in.
+        let part = read.context().active().unwrap_or_else(|| read.doc().root());
         if read.doc().component(part).is_some_and(|c| c.kind != ComponentKind::Part) {
             return Err(Error::Invalid(
                 "the assembly root is the active context; datums of the root assembly are not covered by this server (part_select a Part first)".into(),

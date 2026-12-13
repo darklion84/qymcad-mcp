@@ -7,7 +7,6 @@ use crate::session::Session;
 use crate::sketch::SketchInfo;
 use crate::Id;
 use serde::Serialize;
-use serde_json::Value;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct NodeInfo {
@@ -112,9 +111,14 @@ impl Session {
                 world_transform: qymcad_doc::component_world(&doc, component.id, placements).unwrap_or(Placement::IDENTITY).rows().values,
                 grounded: component.grounding == Grounding::Grounded,
                 bodies: bodies.iter().filter(|body| body.owner_part == Some(component.id.raw())).map(BodyInfo::body_id).collect(),
-                // PORT-STUB: instance membership and mechanism reporting are deferred.
-                instance_of: None,
-                instances: Vec::new(),
+                instance_of: clone_source(&doc, component.id).map(qymcad_doc::Id::raw),
+                instances: doc
+                    .components()
+                    .store()
+                    .iter()
+                    .filter(|other| clone_source(&doc, other.id) == Some(component.id))
+                    .map(|other| other.id.raw())
+                    .collect(),
             })
             .collect();
         let crate::Rebuild { errors, warnings, notes, .. } = self.diagnostics();
@@ -133,8 +137,7 @@ impl Session {
             path: self.path().map(|path| path.display().to_string()),
             components,
             active_component: read.context().active().map(qymcad_doc::Id::raw),
-            // PORT-STUB: detailed mechanisms.
-            assembly: Value::Null,
+            assembly: self.assembly_report(),
             named_dimensions: self.named_dimensions(),
             sketches: doc
                 .timeline()
@@ -190,9 +193,20 @@ impl Session {
         self.diagnostics().warnings.iter().map(ToString::to_string).collect()
     }
 
+    /// The shown name of a timeline node, or of a Part or a joint a tool made (their ids share the document's counter).
     pub fn node_name(&self, id: Id) -> String {
         let doc = self.native.read().doc();
-        doc.timeline().nodes().ids().find(|node| node.raw() == id).map_or_else(String::new, |node| self.native_node_name(node))
+        if let Some(node) = doc.timeline().nodes().ids().find(|node| node.raw() == id) {
+            return self.native_node_name(node);
+        }
+        let record = doc
+            .components()
+            .store()
+            .iter()
+            .find(|c| c.id.raw() == id)
+            .map(|c| AnyId::Component(c.id))
+            .or_else(|| doc.joints().iter().find(|j| j.id.raw() == id).map(|j| AnyId::Joint(j.id)));
+        record.map_or_else(String::new, |record| words().name(&qymcad_doc::display_name(&doc, record)))
     }
 
     pub(crate) fn native_node_name(&self, id: qymcad_doc::Id<Node>) -> String {
@@ -238,6 +252,18 @@ impl Session {
                 matches.into_iter().collect::<Vec<_>>()
             ))),
         }
+    }
+}
+
+/// The Part a clone repeats: its one node repeating another Part's body (`FeatureKind::Instance`,
+/// `qymcad-ops/src/assembly/tree.rs:199`).
+pub(crate) fn clone_source(
+    doc: &qymcad_doc::DocView<'_>,
+    part: qymcad_doc::Id<qymcad_doc::ComponentRec>,
+) -> Option<qymcad_doc::Id<qymcad_doc::ComponentRec>> {
+    match doc.timeline().instance_of(part).map(|node| &node.kind) {
+        Some(FeatureKind::Instance(instance)) => Some(instance.source),
+        _ => None,
     }
 }
 
