@@ -36,7 +36,9 @@ pub struct Revolve {
 use crate::datum_axis::manual_axis;
 use crate::Axis;
 use qymcad_doc::{Axis2, AxisOnBody, BodyAxis, EntityKind, FeatureKind, RevolveAxis, RevolveFeature, Turn, Value, Way};
+use qymcad_math::{AxisLine, Point3, Vec3};
 use qymcad_ops::DatumShape;
+use qymcad_rebuild::DatumPlace;
 use serde_json::json;
 
 impl Session {
@@ -47,6 +49,21 @@ impl Session {
     pub fn revolve_with_selection(&mut self, a: &Revolve) -> Result<(Id, Rebuild, Option<&'static str>)> {
         let sketch = self.sketch_id(a.sketch)?;
         let part = self.native_sketch_owner(sketch)?;
+        let plane = self
+            .native
+            .read()
+            .derived()
+            .sketch(sketch)
+            .ok_or_else(|| Error::NotFound(format!("sketch {} is not built", a.sketch)))?
+            .frame
+            .plane();
+        let check_axis = |axis: AxisLine| {
+            if plane.normal.get().dot(axis.direction.get()).abs() > 1e-7 || plane.depth(axis.origin).abs() > 1e-7 {
+                Err(Error::Invalid("revolve axis must lie in the sketch plane".into()))
+            } else {
+                Ok(())
+            }
+        };
         let profiles = self.closed_profiles(sketch, a.sketch, a.profiles.as_deref())?;
         let angle = self.eval_num(&a.angle)?;
         if !(angle > 0.0 && angle <= 360.0) {
@@ -81,19 +98,30 @@ impl Session {
                         .ok_or_else(|| Error::NotFound(format!("line {raw} in sketch {}", a.sketch)))?;
                     RevolveAxis::Line(line.id)
                 }
-                AxisRef::Datum(id) => RevolveAxis::Datum(s.axis_record(id, part)?),
+                AxisRef::Datum(id) => {
+                    let axis = s.axis_record(id, part)?;
+                    if let Some(DatumPlace::Axis(line)) = s.native.read().derived().datums().get(&qymcad_doc::AnyId::Axis(axis)) {
+                        check_axis(*line)?;
+                    }
+                    RevolveAxis::Datum(axis)
+                }
                 AxisRef::World(axis) => {
                     let dir = match axis {
                         Axis::X => [1., 0., 0.],
                         Axis::Y => [0., 1., 0.],
                         Axis::Z => [0., 0., 1.],
                     };
-                    s.revolve_fixed_axis(part, [0.; 3], dir)?
+                    s.revolve_fixed_axis(part, [0.; 3], dir, check_axis)?
                 }
-                AxisRef::Through { origin, dir } => s.revolve_fixed_axis(part, origin, dir)?,
+                AxisRef::Through { origin, dir } => s.revolve_fixed_axis(part, origin, dir, check_axis)?,
                 AxisRef::FaceAxis { body, face } => {
                     let body = s.part_pick_body(body, part, "faces", false)?;
                     let reference = s.round_face_pick(body, face)?;
+                    if let Some(line) =
+                        s.native.read().derived().body(body).and_then(|b| b.axes.get(&qymcad_doc::NameId::from_bits(face.0)))
+                    {
+                        check_axis(*line)?;
+                    }
                     storage = Some("picks");
                     RevolveAxis::Body(AxisOnBody { body: body.into(), axis: BodyAxis::Face(reference) })
                 }
@@ -114,8 +142,13 @@ impl Session {
         part: qymcad_doc::Id<qymcad_doc::ComponentRec>,
         origin: [f64; 3],
         dir: [f64; 3],
+        check: impl FnOnce(AxisLine) -> Result<()>,
     ) -> Result<RevolveAxis> {
         let def = manual_axis(origin, dir)?;
+        let [x, y, z] = origin;
+        let direction =
+            Vec3 { x: dir[0], y: dir[1], z: dir[2] }.unit().ok_or_else(|| Error::Invalid("axis direction has no length".into()))?;
+        check(AxisLine { origin: Point3 { x, y, z }, direction })?;
         let (id, _) = self.make_datum(part, DatumShape::Axis(def), None, "revolve")?;
         Ok(RevolveAxis::Datum(self.axis_record(id, part)?))
     }

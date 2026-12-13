@@ -140,7 +140,9 @@ impl Session {
         let mut derived_rev = self.native.read().derived().rev();
         let mut running = Vec::new();
         loop {
+            self.check_native_step_budget()?;
             let tick = self.native.tick(Instant::now());
+            self.check_native_step_budget()?;
             let read = self.native.read();
             let revision = read.derived().rev();
             if revision != derived_rev || tick.landed != 0 || tick.running != running {
@@ -168,10 +170,19 @@ impl Session {
     }
 
     pub(crate) fn run(&mut self, request: &OpRequest) -> Result<Vec<AnyId>> {
+        self.check_native_step_budget()?;
         let read = self.native.read();
         let before = read.head().key;
         let told = read.board().told();
+        let array_faults = matches!(request, OpRequest::Value(qymcad_ops::ValueOp::SetValue(_))).then(|| self.array_copy_faults());
         let outcome = self.native.run(request);
+        if let Some(before) = array_faults {
+            for (id, total) in self.array_copy_faults() {
+                if before.get(&id) != Some(&total) {
+                    crate::patterns::check_total(total)?;
+                }
+            }
+        }
         let committed = self.native.read().head().key;
         self.settle()?;
         let after = self.native.read();

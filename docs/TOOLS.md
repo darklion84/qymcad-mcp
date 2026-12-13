@@ -151,7 +151,7 @@ The whole document: components, active_component, assembly health, parameters, s
 
 ## dimension_set
 
-Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Named dimensions work in formulas; doc_info lists them. Feature keys: extrude, revolve, fillet, chamfer, shell, hole, primitive, arrays, move, split, datum plane, datum point, manual datum axis (ox..oz, dx..dz). A reversed extrude height or revolve angle is negative, as formulas read it. Pattern dx/dy keep their sign; counts keep sketch_pattern's 2..=1000 rules. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
+Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Named dimensions work in formulas; doc_info lists them. Feature keys: extrude, revolve, fillet, chamfer, shell, hole, primitive, arrays, move, split, datum plane, datum point, manual datum axis (ox..oz, dx..dz). A reversed extrude height or revolve angle is negative, as formulas read it. Sketch pattern steps report spacing and direction; a negative edit runs against the axis. Counts follow sketch_pattern. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
 
 ```json
 {
@@ -2634,7 +2634,7 @@ Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, br
 
 ## sketch_pattern
 
-Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Instances are derived results and must be edited through the pattern.
+Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Results report native spacing and row directions; edit copies through their pattern.
 
 ```json
 {
@@ -3324,7 +3324,7 @@ Extrude sketch contours: add material (the first add creates the part's body), c
           "type": "null"
         }
       ],
-      "description": "Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Checked only here: QymCAD 0.2 keeps it signed on later parameter/dimension edits, as the app does (a negative value lifts the body off the sketch plane). Omit for one side."
+      "description": "Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Later edits may be negative, with |down| > 1e-9. Omit for one side."
     },
     "height": {
       "anyOf": [
@@ -3526,7 +3526,7 @@ Revolve sketch contours about an axis in the sketch plane: add material (the fir
           "type": "object"
         }
       ],
-      "description": "The axis to revolve about; must lie in the sketch plane and must not cross the profile: \"sketch_x\" /\n\"sketch_y\", {\"line\": <line id of this sketch>}, \"X\"/\"Y\"/\"Z\", {\"origin\", \"dir\"}, {\"face\", \"body\"?}\n(axis of a round face) or {\"datum\": <id>}."
+      "description": "The axis to revolve about; must lie in the sketch plane and must not cross the profile: \"sketch_x\" /\n\"sketch_y\", {\"line\": <line id of this sketch>}, \"X\"/\"Y\"/\"Z\", {\"origin\", \"dir\"}, {\"face\", \"body\"?}\n(round face) or {\"datum\": <id>}. XYZ and manual axes use the Part frame."
     },
     "direction": {
       "$ref": "#/$defs/Direction",
@@ -4229,7 +4229,7 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
 
 ## hole
 
-Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or countersink; blind (`depth`) or `through`. `at`/`offset` are face-only; `points`/`flip` are sketch-only. The face may be described ({"facing": "+z"}, {"of_feature": "plate", "role": "cap_end"}): it is stored as the app's pick, frozen to the persistent face id it matched. `at` is a world point. A sketch hole uses every isolated point along the negative sketch normal (`flip` reverses); optional `points` must list ALL eligible ids exactly once, and every point must retain a nonzero bore face or the call refuses atomically, naming it. Sketch placement supports world/fixed datum frames and stock-lineage face hosts; parameterized/named datum, projected marker or independent face support is refused. The whole named-expression source graph must be free of reference (non-driving) measurements; the refusal names the measurement. Global parameters, driving dimensions and named driving Point coordinates stay allowed. Persisted sketch dependency metadata covers global and named edits; unnamed in-app sketch dimension edits leave holes stale: reopen and save through the engine to refresh. `through` stores a fixed 10000 mm depth; a span over 10000 mm is refused, and an explicit depth edit switches to blind. Later stock growth in the app can make a through hole blind. Sketch holes refuse off_u/off_v dimension edits. Refused on a sheet. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or countersink; blind (`depth`) or `through`. `at`/`offset` are face-only; `points`/`flip` are sketch-only. The face may be described ({"facing": "+z"}, {"of_feature": "plate", "role": "cap_end"}): it is stored as the app's pick, frozen to the persistent face id it matched. `at` is a world point. A sketch hole uses every isolated point along the negative sketch normal (`flip` reverses); optional `points` must list ALL eligible ids exactly once, and every point must retain a nonzero bore face or the call refuses atomically, naming it. `through` stores a fixed 10000 mm depth; a span over 10000 mm is refused, and an explicit depth edit switches to blind. Later stock growth in the app can make a through hole blind. Sketch holes refuse off_u/off_v dimension edits. Refused on a sheet. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
@@ -4442,7 +4442,7 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
           "type": "null"
         }
       ],
-      "description": "Sketch id or name: drills every isolated point along the negative sketch normal. Excludes face, at and offset.\nSaved dependency metadata rebuilds global/named coordinate edits; unnamed in-app dimension edits leave holes stale."
+      "description": "Sketch id or name: drills every isolated point along the negative sketch normal. Excludes face, at and offset."
     },
     "through": {
       "default": false,
@@ -5662,7 +5662,7 @@ Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `s
 
 ## circular_array
 
-Copy the WHOLE body `count` times about an axis (default world Z), including all existing holes and cuts. The result is one body. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Copy the WHOLE body `count` times about an axis (default Part Z), including all existing holes and cuts. The result is one body. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
@@ -5707,7 +5707,7 @@ Copy the WHOLE body `count` times about an axis (default world Z), including all
     "angle": {
       "$ref": "#/$defs/Num",
       "default": 360.0,
-      "description": "Degrees, (0, 360] (default 360). 360 is a full turn: copies 360/count apart. A smaller angle is the span:\ncopies angle/(count−1) apart, the last one at the angle (QymCAD's rule)."
+      "description": "Degrees, [1, 360] (default 360). At least 359.9° is a full turn, with copies 360/count apart. Otherwise:\ncopies angle/(count−1) apart, the last one at the angle (QymCAD's rule)."
     },
     "axis": {
       "anyOf": [
@@ -5733,7 +5733,7 @@ Copy the WHOLE body `count` times about an axis (default world Z), including all
           "type": "null"
         }
       ],
-      "description": "Default: world Z through the origin."
+      "description": "XYZ and manual axes use Part coordinates. Default: Part Z."
     },
     "body": {
       "anyOf": [
@@ -6180,7 +6180,7 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
 
 ## primitive
 
-Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=10000 mm, cylinder/sphere r 0.05..=10000, cone r1 0.01..=10000 and r2 0..=10000, torus minor under major, prism n a WHOLE number 3..=64 (a formula's number is rounded, with a warning). Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away primitive becomes a second piece, slot 1 of its node. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete takes a primitive out of the Part's body. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the primitive's node, which carries the Part's body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.
+Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism commands do: `kind` box {dx, dy, dz} | cylinder {r, h} | sphere {r} | cone {r1, r2, h} | torus {major, minor} | prism {r, h, n}, every size a number or a formula (formulas stay on the node and follow parameters). The app's field limits hold at creation and on every later edit: box edges, cylinder h, cone h, torus and prism lengths 0.1..=10000 mm, cylinder/sphere r 0.05..=10000, cone r1 0.01..=10000 and r2 0..=10000, torus minor under major, prism n integral 3..=64 at creation and dimension_set (later parameter edits round with a warning). Standing: box, cylinder, cone and prism sit on z = 0 centred on XY, sphere and torus are centred on the origin. `place` {point: datum point} or {vertex: {edge, end, body?}} translates it there (pure translation, no association: the point or vertex does not lead it afterwards); the point must be built (not beyond the rollback bar), the vertex at an end of an edge; planes and faces are not covered (use move or part_place). A Part is one body: like the app, the primitive is UNITED with the Part's current body (the last one when several exist); the first primitive in an empty Part is the body. A primitive over a suppressed body is refused. A far-away primitive becomes a second piece, slot 1 of its node. Suppressing a united primitive unbuilds the union and so hides the Part's body; feature_delete takes a primitive out of the Part's body. Not offered while an assembly (root or nested) is the active context (part_select a Part first). Returns feature (the primitive's node: target of dimension_set, keys are the size names dx, dy, dz, r, h, r1, r2, major, minor, n), body (the primitive's node, which carries the Part's body), kind, name, sizes (evaluated after the rebuild), placed_at, joined {prior, union} and rebuild.
 
 ```json
 {
@@ -6526,7 +6526,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
         },
         "n": {
           "$ref": "#/$defs/Num",
-          "description": "Number of sides: a whole number 3..=64 (a formula's value is rounded)."
+          "description": "Number of sides: a whole number 3..=64. Later parameter edits can round it."
         },
         "name": {
           "description": "Name for the primitive's node (what `dimension_set` targets); the resulting body keeps the id in `body`.",
@@ -6566,7 +6566,7 @@ Create a primitive, as the app's Box, Cylinder, Sphere, Cone, Torus and Prism co
 
 ## thread
 
-Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm; QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for. The rim's face must lie between the thread's minor and major diameters. Custom angle 5..170 degrees. Later edits are checked by the same rules; the result reports the fit and reason. Every numeric field remains editable through dimension_set's feature/key target; numeric strings retain the same full precision as JSON numbers. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.
+Cut a native parametric thread from exactly one circular rim of the current stock. Use size M8/M8x1.25/Tr16x4 or canonical standard/nominal/pitch; length is required. The engine detects external/internal material and refuses an explicit kind mismatch, off-size stock, overlong threads and cuts that remove nothing. App print defaults are lead_in/lead_out 1.5 mm and fit 0.2 mm; QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for. The rim's face must lie between the thread's minor and major diameters. Custom angle 5° through 2.6 rad. Later edits obey the same limits. dimension_set edits stored values; standard pitch/radii have no key, and angle is custom-only. Returns the new body id, persistent rim, detected side, effective pitch/lead, standard basic diameters and fit radial relief, plus the normal rebuild report. For internal threads, basic_major_diameter is the reference root diameter, basic_minor_diameter the reference crest diameter, and basic_pitch_diameter the reference pitch cylinder. Tr includes ISO root clearance (Tr16x4 internal: major 16.5, minor 12); Rd includes DIN 405 internal crest/root clearance. ACME reports the basic profile without cutter backlash. Custom reports nominal, nominal-depth, nominal-2*depth on either side. These are design references, not measured fit-adjusted limits; fit is modelling clearance, not an ISO tolerance class. Read topology again before selecting edges on the resulting body.
 
 ```json
 {
@@ -6597,7 +6597,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
           "type": "null"
         }
       ],
-      "description": "Included flank angle, custom profile only, degrees (number or expression): 5..170 (the app's range). Default 60."
+      "description": "Included flank angle, custom profile only, degrees (number or expression): 5° through 2.6 radians (about 148.97°). Default 60."
     },
     "body": {
       "anyOf": [
@@ -6780,7 +6780,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
 
 ## body_boolean
 
-Apply a native parametric boolean between two distinct current bodies in the same part. Both operands are consumed; the node is created in their owning part without changing the active part. cut computes A minus B; union and intersect are explicit. Refuses same/stale bodies, no-op cuts, empty intersections and rebuild errors atomically. Cut/intersect may create multiple named bodies; union remains one body even when it contains multiple solids. Output names are reported and resolvable; omitted names use the next unused <feature name> N suffix. A later change in output body count is refused; recreate the boolean for topology changes. Returns the feature/body, operation, consumed ids, each output body's volume/bounds and rebuild diagnostics. A sheet as A is refused.
+Apply a native parametric boolean between two distinct current bodies in the same part. Both operands are consumed; the node is created in their owning part without changing the active part. cut computes A minus B; union and intersect are explicit. Refuses same/stale bodies, no-op cuts, empty intersections and rebuild errors atomically. Cut/intersect may create multiple named bodies; union remains one body even when it contains multiple solids. Output names are reported and resolvable; omitted names use the next unused <feature name> N suffix. A later change in output body count is refused; recreate the boolean for topology changes. Returns the feature/body, operation, consumed ids, each output body's volume/bounds and rebuild diagnostics. Cut-face edges cannot be picked by id. A sheet as A is refused.
 
 ```json
 {
@@ -6856,7 +6856,7 @@ Apply a native parametric boolean between two distinct current bodies in the sam
 
 ## split
 
-Split one body into separate bodies using a base plane, datum plane or planar face and a formula-capable offset. Base-plane offset directions are XY +Z, XZ +Y and YZ +X. Refuses a plane that cuts nothing. The piece count is fixed at creation; later edits that change it fail atomically, as do edits that swap or move pieces without overlap: recreate the split for such changes. Returns the feature/body id and every piece's native id, name, volume and bounds. Names default to <feature name> 1..n or use piece_names; names interpreted as numeric ids are refused. Use an explicit body after a split for further modelling; omitting body retains the usual current-tip behavior. Numeric ids and native piece names select any piece in modelling tools and export bodies; export writes one file per call, and bodies:[piece] writes that piece alone. Refused on a sheet (its face still works as the plane).
+Split one body into separate bodies using a base plane, datum plane or planar face and a formula-capable offset. Base-plane offset directions are XY +Z, XZ +Y and YZ +X. Refuses a plane that cuts nothing. The piece count is fixed at creation; later edits that change it fail atomically, as do edits after which overlap no longer tells the pieces apart: recreate the split for such changes. Returns the feature/body id and every piece's native id, name, volume and bounds. Names default to <feature name> 1..n or use piece_names; names interpreted as numeric ids are refused. Use an explicit body after a split for further modelling; omitting body retains the usual current-tip behavior. Use a piece id/name in modelling tools or export bodies:[piece]. Cut-face edges cannot be picked by id. Refused on a sheet (its face still works as the plane).
 
 ```json
 {
@@ -7356,7 +7356,7 @@ Recognise an imported mesh body as a closed B-rep solid. Exact mode uses the app
 
 ## export
 
-Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
+Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours and imported exact face colours; STL/OBJ are colourless. visible_only defaults false, which refuses export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 (mm³; compare with doc_info volume_mm3). A sheet is written as an open surface: no mesh_volume_mm3, a `note` says it is not printable. Refuses export if any timeline node has a regeneration error, even when the selected bodies are clean.
 
 ```json
 {
@@ -7632,10 +7632,10 @@ Move the active Part's native rollback marker with exactly one selector: after k
   "properties": {
     "after": {
       "$ref": "#/$defs/ObjRef",
-      "description": "Timeline node id/name to keep active immediately before the marker. Includes sketches and datums; the last node means end."
+      "description": "Timeline node id/name to keep active immediately before the marker. Operations only; the last means end."
     },
     "position": {
-      "description": "Move to \"start\" (no active nodes) or \"end\" (entire timeline). Supply exactly one of after or position; no numeric indexes.",
+      "description": "Move to \"start\" (sketches/datums stay active) or \"end\". Supply exactly one of after or position; no numeric indexes.",
       "type": "string"
     }
   },

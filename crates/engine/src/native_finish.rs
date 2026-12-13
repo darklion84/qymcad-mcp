@@ -108,7 +108,7 @@ impl Session {
         }
         let read = self.native.read();
         let derived = read.derived();
-        let body = derived.body(source).expect("resolved body");
+        let body = derived.body(source).ok_or_else(|| crate::selection::unbuilt_body(source))?;
         let face = face
             .map(|reference| {
                 derived.resolve(reference, source).map_err(|error| Error::Invalid(crate::session::words().say(&error.phrase())))
@@ -124,6 +124,16 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn chamfer_reference_fault(&self, spec: &ChamferFeature) -> Option<Error> {
+        let face = spec.reference.face.as_ref()?;
+        let source = spec.source.into();
+        let read = self.native.read();
+        let derived = read.derived();
+        let ids = derived.resolve(&spec.edges, source).ok()?;
+        let ids: Vec<_> = ids.into_iter().map(TopoId::from).collect();
+        self.check_chamfer_reference(source, &spec.size, Some(face), &ids).err()
     }
 
     pub fn chamfer_info(&self, id: Id) -> Result<ChamferInfo> {
@@ -168,7 +178,7 @@ impl Session {
     }
 
     fn shell_faces(&mut self, source: BodyKey, sel: &Sel) -> Result<(TopoRef, Vec<TopoId>, &'static str)> {
-        let (mut reference, ids, storage) = self.selection(source, Element::Faces, sel)?;
+        let (mut reference, ids, storage) = self.frozen_selection(source, Element::Faces, sel)?;
         if ids.is_empty() {
             return Err(Error::Invalid(format!("the open-face selection matched no face of body {}", BodyId::from(source))));
         }

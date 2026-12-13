@@ -108,8 +108,13 @@ fn linear_arrays_of_a_boss_grid_counts_and_keys() {
     close(only(&s).bbox[3], 95., 0.05);
     refused(&mut s, "count must be a whole number from 1 to 1000, got 2.5", |s| set(s, array, "count", n(2.5)));
     refused(&mut s, "an array needs at least 2 copies", |s| set(s, array, "count", n(1.)));
-    // A second direction not in use has no keys.
-    assert!(set(&mut s, array, "dx2", n(5.)).unwrap_err().to_string().contains("dx2"));
+    // A19: the second row's vector keys stay (QymCAD stores an unused row as count 1, the same as count2 cut to 1);
+    // with one copy its step moves nothing.
+    let grid = only(&s);
+    set(&mut s, array, "dx2", n(5.)).unwrap();
+    volume(&s, 4. * BOSS);
+    bbox_close(only(&s).bbox, grid.bbox, 1e-6);
+    assert_eq!(s.undo().unwrap().call.unwrap().tool, "dimension_set");
     assert_eq!(s.undo().unwrap().call.unwrap().tool, "dimension_set");
     assert_eq!(s.undo().unwrap().call.unwrap().tool, "dimension_set");
     lifecycle(&mut s, array, &before);
@@ -161,7 +166,9 @@ fn circular_arrays_full_turn_span_and_face_axis() {
     close(only(&s).bbox[0], -35., 0.05); // the last copy at 180°: (−30, 0)
     set(&mut s, array, "count", n(5.)).unwrap();
     volume(&s, 5. * BOSS);
-    refused(&mut s, "angle must be in (0, 360]", |s| set(s, array, "angle", n(400.)));
+    for bad in [0.5, 400.] {
+        refused(&mut s, "angle must be in [1, 360]", |s| set(s, array, "angle", n(bad)));
+    }
     assert_eq!(undo_all(&mut s)[..3], ["dimension_set", "dimension_set", "circular_array"]);
 
     // About the axis of a cylindrical face of another body: a hub at (hx, 0) and a boss 30 beside it; moving the hub

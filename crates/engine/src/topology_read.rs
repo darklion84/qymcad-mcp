@@ -143,7 +143,7 @@ impl Session {
                 let axis_point = axis.map(|axis| axis.origin + axis.direction.get() * (centroid - axis.origin).dot(axis.direction.get()));
                 FaceInfo {
                     id: face.name.into(),
-                    ambiguous_id: counts[&face.name] > 1,
+                    ambiguous_id: counts.get(&face.name).is_some_and(|count| *count > 1),
                     kind,
                     centroid: xyz(centroid),
                     normal: (kind == FaceKind::Plane).then(|| face.face.normal().map(direction)).flatten(),

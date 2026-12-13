@@ -22,6 +22,7 @@ pub struct SketchPatternResult {
     pub created_instances: Vec<Id>,
     pub removed_instances: Vec<Id>,
     pub evaluated: HashMap<String, f64>,
+    pub directions: HashMap<String, &'static str>,
     pub formulas: HashMap<String, String>,
     pub names: HashMap<String, String>,
     pub contours: Vec<crate::ContourInfo>,
@@ -90,7 +91,7 @@ impl Session {
             };
             s.refresh_volumes();
             let new_copies = after.patterns.get(made).map(|p| p.copies.clone()).unwrap_or_default();
-            let (evaluated, formulas, names) = s.pattern_values(id, made);
+            let (evaluated, formulas, names, directions) = s.pattern_values(id, made);
             let detail = s.sketch_detail(sketch)?;
             Ok(SketchPatternResult {
                 pattern: made.raw(),
@@ -99,6 +100,7 @@ impl Session {
                 created_instances: new_copies.iter().filter(|e| !old_copies.contains(e)).map(|e| e.raw()).collect(),
                 removed_instances: old_copies.iter().filter(|e| !new_copies.contains(e)).map(|e| e.raw()).collect(),
                 evaluated,
+                directions,
                 formulas,
                 names,
                 contours: detail.summary.contours,
@@ -134,8 +136,8 @@ impl Session {
                 number("dx2", dx2)?;
                 number("dy2", dy2)?;
                 check_total(total)?;
-                let second = count2.as_ref().map(|n| row(n, dx2, dy2)).transpose()?;
-                PatternLayout::Linear(Box::new(LinearLayout { first: row(c, dx, dy)?, second }))
+                let second = count2.as_ref().map(|n| self.pattern_row(n, dx2, dy2)).transpose()?;
+                PatternLayout::Linear(Box::new(LinearLayout { first: self.pattern_row(c, dx, dy)?, second }))
             }
             SketchPatternKind::Circular { count: c, centre, angle } => {
                 let total = count("count", c)?;
@@ -161,12 +163,14 @@ impl Session {
         let mut out = PatternValues::default();
         let Some(rec) = doc.sketch(sketch).and_then(|rec| rec.patterns.get(pattern)) else { return out };
         for (key, value_key) in pattern_keys(sketch, rec) {
-            let against = runs_against(&doc, &value_key);
+            if let Some(direction) = step_direction(&doc, &value_key) {
+                out.3.insert(key.clone(), direction);
+            }
             if let Ok(number) = read.head().evaluation.number(&value_key) {
-                out.0.insert(key.clone(), if against { -number } else { number });
+                out.0.insert(key.clone(), number);
             }
             if let Some(value) = qymcad_doc::stored_value(&doc, &value_key) {
-                out.1.insert(key.clone(), signed_text(value.input(), against));
+                out.1.insert(key.clone(), input_text(value.input()));
             }
             if let Some(name) = doc.names().name_of(&value_key) {
                 out.2.insert(key, name.as_str().into());
@@ -177,7 +181,7 @@ impl Session {
 }
 
 type SketchId = NativeId<SketchRec>;
-type PatternValues = (HashMap<String, f64>, HashMap<String, String>, HashMap<String, String>);
+type PatternValues = (HashMap<String, f64>, HashMap<String, String>, HashMap<String, String>, HashMap<String, &'static str>);
 
 /// The patterns `sketch_pattern` makes and edits: every pattern of a layout, never a mirror.
 pub(crate) fn layout_patterns(rec: &SketchRec) -> impl Iterator<Item = &PatternRec> {
@@ -227,17 +231,6 @@ pub(crate) fn pattern_keys(sketch: SketchId, rec: &PatternRec) -> Vec<(String, V
 
 /// The text of a stored input, negated when `negated`: `-(f)` for a formula (or `f` back from `-(f)`), the negative
 /// number for a literal.
-pub(crate) fn signed_text(input: &ValueInput, negated: bool) -> String {
-    match input {
-        ValueInput::Literal(number) if negated => (-number).to_string(),
-        ValueInput::Formula(formula) if negated => {
-            let text = formula.text();
-            text.strip_prefix("-(").and_then(|t| t.strip_suffix(')')).map_or_else(|| format!("-({text})"), str::to_string)
-        }
-        input => input_text(input),
-    }
-}
-
 /// The row of a linear pattern a spacing key belongs to, when the server shows it as a signed `dx`/`dy` (`dx2`/`dy2`):
 /// a row along a sketch axis at the literal angle 0.
 fn axis_row<'a>(doc: &qymcad_doc::DocView<'a>, key: &ValueKey) -> Option<(&'a PatternRec, bool)> {
@@ -256,14 +249,12 @@ fn axis_row<'a>(doc: &qymcad_doc::DocView<'a>, key: &ValueKey) -> Option<(&'a Pa
     (along && matches!(row.direction.from, RowFrom::AxisX | RowFrom::AxisY)).then_some((rec, second))
 }
 
-/// Whether the server reads `key` negated: the `dx`/`dy` spacing of a row that runs against its axis (QymCAD keeps the
-/// length positive and the side in the row's way, as its migration of old negative steps does).
-pub(crate) fn runs_against(doc: &qymcad_doc::DocView<'_>, key: &ValueKey) -> bool {
-    axis_row(doc, key).is_some_and(|(rec, second)| {
-        let PatternKind::Linear(linear) = &rec.kind else { return false };
-        let row = if second { linear.second.as_ref() } else { Some(&linear.first) };
-        row.is_some_and(|row| row.direction.way == RowWay::Against)
-    })
+/// Native row orientation, separate from the magnitude read by formulas.
+pub(crate) fn step_direction(doc: &qymcad_doc::DocView<'_>, key: &ValueKey) -> Option<&'static str> {
+    let (rec, second) = axis_row(doc, key)?;
+    let PatternKind::Linear(linear) = &rec.kind else { return None };
+    let row = if second { linear.second.as_ref()? } else { &linear.first };
+    Some(if row.direction.way == RowWay::Against { "against" } else { "along" })
 }
 
 impl Session {
@@ -273,11 +264,8 @@ impl Session {
     pub(crate) fn signed_step_request(&self, key: &ValueKey, value: &Num) -> Result<Option<OpRequest>> {
         let doc = self.native.read().doc();
         let Some((rec, second)) = axis_row(&doc, key) else { return Ok(None) };
-        let (spacing, way) = match value.input()? {
-            ValueInput::Literal(v) if v < 0.0 => (ValueInput::Literal(-v), RowWay::Against),
-            input => (input, RowWay::Along),
-        };
-        if runs_against(&doc, key) == (way == RowWay::Against) {
+        let (spacing, way) = self.step_input(value)?;
+        if (step_direction(&doc, key) == Some("against")) == (way == RowWay::Against) {
             return Ok(Some(OpRequest::Value(qymcad_ops::ValueOp::SetValue(qymcad_ops::SetValue { key: key.clone(), input: spacing }))));
         }
         let PatternKind::Linear(linear) = &rec.kind else { return Ok(None) };
@@ -329,20 +317,26 @@ impl Session {
 }
 
 /// One native row from the old `dx`/`dy` step. Native rows store a spacing and an angle: a step along one axis keeps its
-/// formula as the spacing (a negative literal runs against the axis); a diagonal step must be two literal numbers.
-fn row(count: &Num, dx: &Num, dy: &Num) -> Result<PatternRowBy> {
-    let literal = |n: &Num| match n.input() {
-        Ok(ValueInput::Literal(v)) => Some(v),
-        _ => None,
-    };
-    let along = |from, step: &Num| -> Result<PatternRowBy> {
-        let (spacing, way) = match literal(step) {
-            Some(v) if v < 0.0 => (ValueInput::Literal(-v), RowWay::Against),
-            _ => (step.input()?, RowWay::Along),
+/// formula as the spacing (a negative step runs against the axis); a diagonal step must be two literal numbers.
+impl Session {
+    fn step_input(&self, step: &Num) -> Result<(ValueInput, RowWay)> {
+        if self.eval_num(step)? < 0.0 {
+            Ok((step.negated().input()?, RowWay::Against))
+        } else {
+            Ok((step.input()?, RowWay::Along))
+        }
+    }
+
+    fn pattern_row(&self, count: &Num, dx: &Num, dy: &Num) -> Result<PatternRowBy> {
+        let literal = |n: &Num| match n.input() {
+            Ok(ValueInput::Literal(v)) => Some(v),
+            _ => None,
         };
-        Ok(PatternRowBy { count: count.input()?, spacing, direction: RowDirectionBy { from, angle: ValueInput::Literal(0.0), way } })
-    };
-    match (literal(dx), literal(dy)) {
+        let along = |from, step: &Num| -> Result<PatternRowBy> {
+            let (spacing, way) = self.step_input(step)?;
+            Ok(PatternRowBy { count: count.input()?, spacing, direction: RowDirectionBy { from, angle: ValueInput::Literal(0.0), way } })
+        };
+        match (literal(dx), literal(dy)) {
         (_, Some(0.0)) => along(RowFrom::AxisX, dx),
         (Some(0.0), _) => along(RowFrom::AxisY, dy),
         (Some(x), Some(y)) => Ok(PatternRowBy {
@@ -353,6 +347,7 @@ fn row(count: &Num, dx: &Num, dy: &Num) -> Result<PatternRowBy> {
         _ => Err(Error::Invalid(
             "a diagonal pattern step with a formula (dx and dy both nonzero) is not available in QymCAD 0.2: its rows store a spacing and an angle; give dx or dy as 0, or both as numbers".into(),
         )),
+    }
     }
 }
 

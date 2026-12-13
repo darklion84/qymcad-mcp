@@ -215,7 +215,7 @@ fn feature_dimension_value_formula_name_and_refusals() {
     assert!(s.named_dimensions().is_empty());
 }
 
-/// golden_dimensions_1 two sides and a reversed prism: `down` stays above 1e-9. A reversed height is QymCAD's signed
+/// golden_dimensions_1 two sides and a reversed prism: `down` stays signed on edits, with magnitude above 1e-9. A reversed height is QymCAD's signed
 /// distance, the number formulas read (stage 3 review, finding 12: QymCAD 0.2 has no side flag on a one-sided prism;
 /// the 0.1.1 oracle and the first port kept it a positive length).
 #[test]
@@ -224,8 +224,8 @@ fn two_sides_and_reversed_heights() {
     let (sk, _) = rect(&mut s, 0.0, 0.0, 10.0, 6.0);
     let body = extrude(&mut s, json!({"sketch": sk, "height": 7, "down": 3, "name": "two"}));
     let down = DimensionTarget::Feature { feature: body, key: "down".into() };
-    for v in [0.0, 1e-10, -1.0] {
-        refused(&mut s, "down must be finite and greater than 1e-9", |s| s.dimension_set(&down, Some(&n(v)), None));
+    for v in [0.0, 1e-10, -1e-10] {
+        refused(&mut s, "|down| must be finite and greater than 1e-9", |s| s.dimension_set(&down, Some(&n(v)), None));
     }
     s.dimension_set(&down, Some(&n(5.0)), None).unwrap();
     close(volume(&s), 720.0, "7 + 5");

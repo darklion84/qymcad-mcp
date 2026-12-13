@@ -51,7 +51,7 @@ pub enum PatternKindArg {
 }
 
 pub(super) fn tools() -> Vec<Tool> {
-    vec![tool("sketch_pattern", "Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Instances are derived results and must be edited through the pattern.", |st, a: PatternArgs| {
+    vec![tool("sketch_pattern", "Create or update a native linked sketch pattern. Linear patterns use count, dx, dy and optional count2/dx2/dy2; circular patterns use count, centre and total angle. Native circular spacing is total/count for a full circle and total/max(count,2) for a sector. Counts are strict integral values 2..=1000, with total copies capped at 1000; invalid edits roll back before native work. Results report native spacing and row directions; edit copies through their pattern.", |st, a: PatternArgs| {
         let s = st.doc()?;
         let sketch = a.sketch.resolve(s)?;
         let kind = match a.kind {
@@ -75,6 +75,6 @@ pub(super) fn tools() -> Vec<Tool> {
             None => s.sketch_pattern_create(sketch, a.entities.as_deref().ok_or("create requires entities")?, &kind).map_err(err)?,
         };
         st.created_node = creates.then_some(r.pattern);
-        Ok(json!({"pattern":r.pattern,"source":r.source,"created_instances":r.created_instances,"removed_instances":r.removed_instances,"evaluated":r.evaluated,"formulas":r.formulas,"names":r.names,"contours":r.contours,"rebuild":r.rebuild.as_ref().map(rebuild_json)}))
+        Ok(json!({"pattern":r.pattern,"source":r.source,"created_instances":r.created_instances,"removed_instances":r.removed_instances,"evaluated":r.evaluated,"directions":r.directions,"formulas":r.formulas,"names":r.names,"contours":r.contours,"rebuild":r.rebuild.as_ref().map(rebuild_json)}))
     })]
 }

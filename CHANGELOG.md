@@ -8,9 +8,16 @@ All notable changes to this project are documented here. The format follows
 - Port native sketch drawing and constraints, extrusion, topology, selection, fillets and staged exchange export
   to QymCAD 0.2. Descriptive fillets keep native queries where supported.
 - Face, edge and vertex IDs use decimal strings. Secondary output bodies use `{"node": n, "slot": k}`.
-- **Incompatible:** `extrude` lengths are checked only when the feature is created. After parameter or dimension edits
-  QymCAD 0.2 keeps `height` and `down` signed, as the app does: a negative height goes to the other side, a negative
-  `down` lifts the body off the sketch plane. 0.1.1 refused such edits.
+- A reversed `extrude` exposes its signed first length. The second length `down` is positive at creation.
+  Both direct and parameter edits accept negative `down`, with magnitude greater than 1e-9 mm.
+- **Incompatible:** sketch-pattern step results give the spacing that formulas read and the row's direction.
+  A negative literal or formula at creation or edit sets the direction against the sketch axis.
+- Model edits stop before native history can evict their rollback boundary. Selected-body exports publish
+  only after restoring visibility.
+- Hole, shell and sweep store the persistent picks resolved at creation. Rebuilds reject invalid hole
+  recesses, chamfer reference faces and thread profiles. Split guards the identities of its output slots.
+- Circular arrays use Part axes, accept 1..=360°, and count a span from 359.9° as a full turn.
+  The 1000-copy cap applies to parameter edits.
 - A sketch has one id and one name: the id of its timeline node (also in `sketch_*`, `doc_info`, `feature_delete`,
   history and `batch.created`); a name given at creation goes to both the node and the sketch record, as the app's
   rename does.

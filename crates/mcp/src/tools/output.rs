@@ -66,7 +66,7 @@ pub fn tools() -> Vec<Tool> {
             "export",
             "Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for printing, CAM or other CAD. Each body \
              is placed where it stands in the document; one object per body (STEP/3MF/GLB nest them by Part). STEP/3MF/GLB carry Part override colours \
-             and imported face/triangle colours; STL/OBJ are colourless. visible_only defaults false, which refuses \
+             and imported exact face colours; STL/OBJ are colourless. visible_only defaults false, which refuses \
              export while any current body is hidden (QymCAD 0.2 writes shown bodies only); true skips hidden bodies and lists them \
              in skipped_hidden. A bodies list writes only those. STEP leaves out bodies without an exact shape and \
              lists them in left_out. Returns colors, triangle count, warnings, skipped_hidden, left_out and per body color_rgb/color_source, sheet, area_mm2, mesh_volume_mm3 \

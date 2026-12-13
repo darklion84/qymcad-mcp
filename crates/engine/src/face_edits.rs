@@ -230,8 +230,12 @@ impl Session {
         if !self.is_native_sheet(source) {
             return ThickenJoin::Into(source.into());
         }
-        match self.current_body_for(Some(self.body_owner(source))) {
-            Some(body) if body != source && !self.is_native_sheet(body) => ThickenJoin::Into(body.into()),
+        let read = self.native.read();
+        let derived = read.derived();
+        match derived.part_body(self.body_owner(source)) {
+            Some(body) if body != source && derived.body(body).is_some_and(|b| b.sheet == qymcad_rebuild::Sheetness::Solid) => {
+                ThickenJoin::Into(body.into())
+            }
             _ => ThickenJoin::Alone,
         }
     }
@@ -295,22 +299,42 @@ impl Session {
     /// Evaluated draft angles, plate thicknesses and thread numbers outside the old server's rules, per node: a parameter
     /// edit that drives one there is refused by `check_health` (the app would take a draft angle up to 60, a solid's plate
     /// either way, and round a thread's starts).
-    pub(crate) fn face_edit_ranges(&self) -> BTreeSet<(qymcad_doc::Id<Node>, String)> {
+    pub(crate) fn feature_ranges(&self) -> BTreeSet<(qymcad_doc::Id<Node>, String)> {
         let read = self.native.read();
         let mut out = BTreeSet::new();
         // The formula's own number: QymCAD refuses a value past its field's limits without evaluating it.
         let number = |value: &qymcad_doc::Value| value.input().number(read.head().evaluation.as_ref()).ok();
         for node in read.doc().timeline().in_order() {
             let checked = match &node.kind {
+                FeatureKind::Chamfer(spec) => self.chamfer_reference_fault(spec).map(Err),
                 FeatureKind::Draft(spec) => number(&spec.angle).map(draft_angle),
-                FeatureKind::Thicken(spec) if self.is_native_sheet(spec.source.into()) => number(&spec.thickness).map(sheet_thickness),
-                FeatureKind::Thicken(spec) => number(&spec.thickness).map(thicken_thickness),
+                FeatureKind::Thicken(spec) => read.derived().body(spec.source.into()).and_then(|source| {
+                    number(&spec.thickness).map(if source.sheet == qymcad_rebuild::Sheetness::Sheet {
+                        sheet_thickness
+                    } else {
+                        thicken_thickness
+                    })
+                }),
+                FeatureKind::Hole(spec) if matches!(spec.place, qymcad_doc::HolePlace::Face { .. }) => {
+                    let recess = match &spec.shape {
+                        qymcad_doc::HoleShape::Counterbore { diameter, depth } | qymcad_doc::HoleShape::Countersink { diameter, depth } => {
+                            number(diameter).zip(number(depth))
+                        }
+                        qymcad_doc::HoleShape::Simple => None,
+                    };
+                    number(&spec.diameter)
+                        .zip(number(&spec.depth))
+                        .zip(recess)
+                        .map(|((diameter, depth), (d2, h2))| crate::native_hole::check_recess(diameter, depth, d2, h2).map(|()| depth))
+                }
+                FeatureKind::Prism(spec) => match &spec.extent {
+                    qymcad_doc::Extent::TwoSides { second, .. } => number(second).map(|v| crate::native_features::extrude_down(v, false)),
+                    _ => None,
+                },
+                FeatureKind::CircularArray(spec) => number(&spec.angle).map(crate::patterns::circular_angle),
                 FeatureKind::OffsetSurface(spec) => number(&spec.offset).map(crate::surfaces::offset_distance),
                 FeatureKind::Stitch(spec) => number(&spec.tolerance).map(crate::surfaces::stitch_tolerance),
-                FeatureKind::Thread(spec) => crate::thread::thread_values(spec).into_iter().find_map(|(key, value)| {
-                    let checked = number(value).map(|v| crate::thread::validate(key, v).map(|()| v));
-                    checked.filter(Result::is_err)
-                }),
+                FeatureKind::Thread(spec) => self.thread_fault(spec).map(Err),
                 _ => None,
             };
             if let Some(Err(Error::Invalid(message))) = checked {

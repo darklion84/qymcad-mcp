@@ -264,7 +264,9 @@ fn e2_stdio_strict_refusals_preserve_state_archive_and_history() {
     let batch_error =
         c.refuse_unchanged("batch", json!({"steps":[{"tool":"measure","args":{"a":{"point":[0,0,0]},"b":{"point":[3,4,0]}}}]}));
     assert!(batch_error.contains("measure") && batch_error.contains("not allowed"), "{batch_error}");
+    let before_measure = c.snapshot();
     assert_eq!(measure(&mut c, json!({"point":[0,0,0]}), Some(json!({"point":[3,4,0]})))["distance_mm"], 5.0);
+    assert_eq!(c.snapshot(), before_measure);
     same_archive(&archive(&mut c, &path), &before);
     let schema = c.request("tools/list", json!({}));
     let measure_schema = &schema["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "measure").unwrap()["inputSchema"];

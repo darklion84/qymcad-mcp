@@ -94,8 +94,9 @@ pub(crate) fn sweep_scratch(temp: &Path) {
 impl Session {
     /// Open directly for reading. A failed open leaves the caller's previous session intact.
     pub fn open(path: &Path) -> Result<(Self, Rebuild)> {
-        let mut session = Self::new_part()?;
         let native_path = fs::canonicalize(path).map_err(|error| file_error(path, error))?;
+        ordinary_file(&native_path)?;
+        let mut session = Self::new_part()?;
         let told = session.native.read().board().told();
         session.file_job(FileRequest::Open(native_path.clone()), &native_path, told)?;
         let notes: Vec<_> = session

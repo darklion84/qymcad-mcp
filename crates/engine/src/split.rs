@@ -80,20 +80,34 @@ impl Session {
         })
     }
 
-    /// THE CHECK OF A SPLIT ASKED AHEAD, as the app's tool asks it while the person sets the plane: Apply reads the
-    /// kernel's count of the pieces from the trial desk only (`qymcad-ops` `feature/mod.rs` `counted`, `qymcad-session`
-    /// `probe.rs` `Asking::Only`), so without it a body that falls into three pieces is refused as "3 pieces instead of
-    /// 2". Asked here and waited for; a trial that never answers leaves the app's own count of 2 and its refusal.
-    fn split_trial(&mut self, part: qymcad_doc::Id<qymcad_doc::ComponentRec>, spec: &FeatureKind) {
+    /// Apply reads its native piece count from the trial desk. Do not apply without a completed trial.
+    fn split_trial(&mut self, part: qymcad_doc::Id<qymcad_doc::ComponentRec>, spec: &FeatureKind) -> Result<()> {
         use qymcad_ops::{TrialAnswer, TrialProbe};
-        let deadline = Instant::now() + Duration::from_secs(60);
+        use qymcad_phrase::Said;
+        let timeout = Duration::from_secs(60);
+        #[cfg(test)]
+        let timeout = TRIAL_TIMEOUT.with(|limit| limit.get().unwrap_or(timeout));
+        let deadline = Instant::now() + timeout;
         loop {
             let answer = self.native.read().trials().try_feature(part, NodePlace::AtBar, spec);
-            if !matches!(answer, TrialAnswer::NotReady | TrialAnswer::Busy) || Instant::now() >= deadline {
-                return;
+            if Instant::now() >= deadline {
+                return Err(Error::Invalid("split preview timed out; the split was not applied".into()));
             }
-            self.native.tick(Instant::now());
-            std::thread::sleep(Duration::from_millis(2));
+            match answer {
+                TrialAnswer::Fits => return Ok(()),
+                // The native Apply reads this completed answer and writes the actual count.
+                TrialAnswer::Refused(qymcad_doc::Refusal { cause: qymcad_doc::RefusalCode::Kernel(refusal), .. })
+                    if matches!(refusal.reason, qymcad_kernel_port::RefusalReason::SplitPieceCount { .. }) =>
+                {
+                    return Ok(())
+                }
+                TrialAnswer::Refused(reason) => return Err(Error::Invalid(crate::session::words().say(&reason.phrase()))),
+                TrialAnswer::NotReady | TrialAnswer::Busy => {
+                    self.native.tick(Instant::now());
+                    self.check_native_step_budget()?;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
         }
     }
 
@@ -123,8 +137,10 @@ impl Session {
                 offset: Value::typed(options.offset.input()?),
                 pieces: qymcad_kernel_port::PieceCount::of(2),
             });
-            s.split_trial(part, &spec);
-            let (feature, report) = s.create_feature(part, spec, options.name.as_deref(), "split", json!(null))?;
+            let created =
+                s.split_trial(part, &spec).and_then(|()| s.create_feature(part, spec, options.name.as_deref(), "split", json!(null)));
+            s.native.let_trials_go();
+            let (feature, report) = created?;
             let pieces: Vec<_> = report.bodies.iter().filter(|body| body.id == feature).map(BodyInfo::body_id).collect();
             if pieces.len() < 2 {
                 return Err(Error::Invalid("split plane cuts nothing: it must divide the body into at least two pieces".into()));
@@ -141,4 +157,93 @@ impl Session {
             Ok(SplitResult { body: feature, feature, name: s.node_name(feature), pieces, offset, rebuild })
         })
     }
+}
+
+type NodeId = qymcad_doc::Id<qymcad_doc::Node>;
+pub(crate) type SplitBounds = std::collections::BTreeMap<NodeId, Vec<(BodyKey, qymcad_math::Span3)>>;
+
+impl Session {
+    /// Local display-mesh bounds of each built output, including consumed slots.
+    pub(crate) fn split_bounds(&self) -> SplitBounds {
+        let read = self.native.read();
+        let derived = read.derived();
+        read.doc()
+            .timeline()
+            .in_order()
+            .filter_map(|node| {
+                if !matches!(node.kind, FeatureKind::SplitBody(_)) || node.state == qymcad_doc::NodeState::Suppressed {
+                    return None;
+                }
+                let built = derived.nodes().get(&node.id)?;
+                if built.outputs.len() < 2 {
+                    return None;
+                }
+                let pieces = built
+                    .outputs
+                    .iter()
+                    .map(|key| {
+                        let body = derived.body(*key)?;
+                        let qymcad_math::Box3::Spanned(span) = body.built.mesh().bounds() else { return None };
+                        Some((*key, span))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some((node.id, pieces))
+            })
+            .collect()
+    }
+
+    pub(crate) fn split_identity_changes(&self, before: &SplitBounds, after: &SplitBounds) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (node, old) in before {
+            let Some(new) = after.get(node).filter(|new| *new != old && new.len() == old.len()) else { continue };
+            let scores: Vec<Vec<f64>> = old.iter().map(|(_, a)| new.iter().map(|(_, b)| overlap(a, b)).collect()).collect();
+            let tolerances: Vec<f64> =
+                old.iter().zip(new).map(|((_, a), (_, b))| (overlap(a, a).max(overlap(b, b)) * 1e-8).max(1e-9)).collect();
+            let uncertain = uncertain_piece_assignment(&scores, &tolerances);
+            if !uncertain.is_empty() {
+                let pieces = uncertain
+                    .into_iter()
+                    .map(|i| {
+                        let key = old[i].0;
+                        format!("`{}` ({})", self.body_name(key), BodyId::from(key))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                errors.push(format!("split piece identity would change or is ambiguous for {pieces}; recreate the split for this change"));
+            }
+        }
+        errors
+    }
+}
+
+fn overlap(a: &qymcad_math::Span3, b: &qymcad_math::Span3) -> f64 {
+    (a.max.x.min(b.max.x) - a.min.x.max(b.min.x)).max(0.0)
+        * (a.max.y.min(b.max.y) - a.min.y.max(b.min.y)).max(0.0)
+        * (a.max.z.min(b.max.z) - a.min.z.max(b.min.z)).max(0.0)
+}
+
+// As in 0.1.1, a competing assignment decomposes into cycles. Max-plus closure finds a cycle whose overlap gain
+// (including its per-slot tolerances) is nonnegative, so the native slot assignment is not uniquely best.
+fn uncertain_piece_assignment(scores: &[Vec<f64>], tolerances: &[f64]) -> Vec<usize> {
+    let count = scores.len();
+    let mut gain: Vec<Vec<f64>> = scores
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter().enumerate().map(|(j, score)| if i == j { f64::NEG_INFINITY } else { score - row[i] + tolerances[i] }).collect()
+        })
+        .collect();
+    for k in 0..count {
+        for i in 0..count {
+            for j in 0..count {
+                gain[i][j] = gain[i][j].max(gain[i][k] + gain[k][j]);
+            }
+        }
+    }
+    (0..count).filter(|&i| scores[i][i] <= tolerances[i] || gain[i][i] >= 0.0).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TRIAL_TIMEOUT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }

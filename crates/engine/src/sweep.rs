@@ -82,6 +82,9 @@ impl Session {
     /// Loft through closed section contours in order: the app's Loft record (`LoftFeature::of_sections`), a solid
     /// meeting the part's body by `op`, or with `surface` an open sheet of its own. Returns the new body id.
     pub fn loft(&mut self, a: &Loft) -> Result<(Id, Rebuild)> {
+        if a.surface && a.target.is_some() {
+            return Err(Error::Invalid("a surface loft excludes target".into()));
+        }
         if a.sections.len() < 2 {
             return Err(Error::Invalid(format!("a loft needs at least two sections, got {}", a.sections.len())));
         }
@@ -161,7 +164,7 @@ impl Session {
             }
             SweepPath::Edges { body, edges } => {
                 let source = self.modifier_source(body.map(BodyId::from))?;
-                let (mut reference, ids, _) = self.selection(source, Element::Edges, edges)?;
+                let (mut reference, ids, _) = self.frozen_selection(source, Element::Edges, edges)?;
                 if ids.is_empty() {
                     return Err(Error::Invalid(format!("the edge selection matched no edge of body {}", BodyId::from(source))));
                 }

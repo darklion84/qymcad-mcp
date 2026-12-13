@@ -73,6 +73,7 @@ fn thread_canonical_arguments_are_strict_batchable_and_atomic() {
         (json!({"edge":{"kind":"circle"},"size":"M8","length":20}), "one"),
         (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"kind":"internal"}), "internal"),
         (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"starts":1.5}), "starts"),
+        (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"angle":60}), "only to standard custom"),
         // 0.1.1 refused fit 0.2 here (over its groove limit 0.15944 mm); QymCAD 0.2 takes it, so a negative fit is the refusal.
         (json!({"edge":{"extreme":"-z"},"size":"M8","length":20,"fit":-0.1}), "thread fit must be nonnegative"),
     ] {
@@ -86,11 +87,55 @@ fn thread_canonical_arguments_are_strict_batchable_and_atomic() {
         json!({"verbose":true,"steps":[{"tool":"thread","args":{
             "body":"stock","edge":{"extreme":"-z"},"standard":"metric_iso","nominal":8,"pitch":0,
             "length":20,"kind":"external","fit":0.15,"lead_in":1.5,"lead_out":1.5,"starts":1,"left":false,
-            "crest_r":0,"root_r":0,"angle":60,"depth":0,"name":"bolt"
+            "crest_r":0,"root_r":0,"depth":0,"name":"bolt"
         }}]}),
     );
     assert_eq!(result["steps"][0]["created"]["name"], "bolt");
     assert_eq!(result["steps"][0]["result"]["pitch"], 1.25);
     assert_eq!(call(&mut registry, "undo", json!({}))["undone"]["tool"], "batch");
     assert_eq!(call(&mut registry, "doc_info", json!({}))["bodies"], before["bodies"]);
+}
+
+#[test]
+fn silent_thread_substitutions_are_refused_at_creation_and_after_edits() {
+    let mut r = stock();
+    let before = call(&mut r, "doc_info", json!({}));
+    for (angle, pitch, depth, root, lead, message) in [
+        (160., 1.25, 0.5, 0., 0., "custom thread angle"),
+        (80., 5., 3.6, 0., 0., "infeasible"),
+        (60., 1.25, 0.6, 25., 0., "root_r"),
+        (60., 5., 0.4, 0., 0., "side would be inferred incorrectly"),
+        (60., 1.25, 0.6, 0., 19., "runouts"),
+        (60., 1.25, 0.6, 0., 1e-8, "runout"),
+    ] {
+        let error = r
+            .call(
+                "thread",
+                json!({"edge":{"extreme":"-z"},"standard":"custom","nominal":8,"length":20,
+                    "fit":0,"angle":angle,"pitch":pitch,"depth":depth,"root_r":root,"lead_in":lead,"lead_out":0
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains(message), "expected {message}, got {error}");
+        assert_eq!(call(&mut r, "doc_info", json!({})), before);
+    }
+    call(&mut r, "param_set", json!({"name":"A","value":60}));
+    call(
+        &mut r,
+        "thread",
+        json!({"edge":{"extreme":"-z"},"standard":"custom","nominal":8,"length":20,
+            "fit":0,"angle":"A","pitch":1.25,"depth":0.55,"lead_in":1,"lead_out":0,"name":"bolt"
+        }),
+    );
+    let built = call(&mut r, "doc_info", json!({}));
+    for (tool, args, message) in [
+        ("param_set", json!({"name":"A","value":160}), "custom thread angle"),
+        ("dimension_set", json!({"target":{"feature":"bolt","key":"depth"},"value":0.01}), "side would be inferred incorrectly"),
+        ("dimension_set", json!({"target":{"feature":"bolt","key":"lead_in"},"value":19}), "runouts"),
+    ] {
+        let error = r.call(tool, args).unwrap().unwrap_err();
+        assert!(error.contains(message), "expected {message}, got {error}");
+        assert_eq!(call(&mut r, "doc_info", json!({})), built);
+    }
 }

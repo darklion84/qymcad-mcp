@@ -25,27 +25,87 @@ pub(crate) fn entries(path: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// `bytes` with the digits of every `rev:N` stamp taken out.
-fn unstamped(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"rev:") {
-            out.extend_from_slice(b"rev:");
-            i += 4;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
+/// Split fields or list entries of the compact RON written by QymCAD, respecting nested values and strings.
+fn items(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    let mut depth = 0;
+    let mut string = false;
+    let mut escaped = false;
+    text.char_indices().chain([(text.len(), ',')]).filter_map(move |(at, ch)| {
+        if string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                string = false;
             }
         } else {
-            out.push(bytes[i]);
-            i += 1;
+            match ch {
+                '"' => string = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    let part = text[start..at].trim();
+                    start = at + 1;
+                    return (!part.is_empty()).then_some(part);
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+fn field<'a>(record: &'a str, name: &str) -> Option<&'a str> {
+    items(record.trim().strip_prefix('(')?.strip_suffix(')')?)
+        .filter_map(|item| item.split_once(':'))
+        .find_map(|(key, value)| (key.trim() == name).then_some(value.trim()))
+}
+
+fn cache_body(text: &str) -> &str {
+    // The full cache is two RON records separated by a newline (qymcad-rebuild/src/cache.rs).
+    text.split_once('\n').map_or(text, |(_, body)| body)
+}
+
+fn unstamped(bytes: &[u8]) -> String {
+    let text = std::str::from_utf8(bytes).expect("derived.bin is RON text");
+    let Some(rev) = field(cache_body(text), "rev") else { return text.to_owned() };
+    rev.parse::<u64>().expect("derived cache revision is an integer");
+    let start = rev.as_ptr() as usize - text.as_ptr() as usize;
+    format!("{}{}", &text[..start], &text[start + rev.len()..])
+}
+
+fn validate_blobs(archive: &BTreeMap<String, Vec<u8>>) {
+    for (name, blob) in archive.iter().filter(|(name, _)| name.starts_with("cache/brep/")) {
+        brep::check_sum(blob).unwrap_or_else(|why| panic!("archive entry {name}: {why}"));
+    }
+    let Some(cache) = archive.get("cache/derived.bin") else { return };
+    let text = std::str::from_utf8(cache).expect("derived.bin is RON text");
+    if let Some(bodies) = field(cache_body(text), "bodies") {
+        for body in items(bodies.strip_prefix('[').and_then(|b| b.strip_suffix(']')).expect("cached body list")) {
+            if field(body, "shape").expect("cached body shape") != "Exact" {
+                continue;
+            }
+            let key = field(body, "key").expect("cached body key");
+            let number = |record, name| {
+                field(record, name)
+                    .unwrap_or_else(|| panic!("missing {name} in key field {record}"))
+                    .parse::<u64>()
+                    .expect("valid key number")
+            };
+            let node: u64 = field(key, "node").expect("key node").parse().expect("numeric key node");
+            let slot = number(field(key, "slot").expect("key slot"), "index");
+            let name = format!("cache/brep/{}.brep", (node << 16) | slot);
+            assert!(archive.contains_key(&name), "missing exact body blob {name}");
         }
     }
-    out
 }
 
 /// The same entries, each byte-identical, except the revision stamp of `cache/derived.bin`.
 pub(crate) fn same_but_revision(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
+    validate_blobs(actual);
+    validate_blobs(expected);
     assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>(), "archive entry names");
     for (name, bytes) in expected {
         let same = if name == "cache/derived.bin" { unstamped(&actual[name]) == unstamped(bytes) } else { actual[name] == *bytes };
@@ -110,8 +170,7 @@ fn name_entries(map: &str) -> BTreeMap<String, String> {
 /// the vertices at such edges, and the record that such a name was absorbed into another (`absorbed`, keyed by the
 /// absorbed name). Nothing else of the table, nor any other byte, may differ.
 fn same_derived_after_rollback(actual: &[u8], expected: &[u8], first_new: u64) {
-    let text = |bytes: &[u8]| String::from_utf8(unstamped(bytes)).expect("derived.bin is RON text");
-    let (actual, expected) = (text(actual), text(expected));
+    let (actual, expected) = (unstamped(actual), unstamped(expected));
     let (names_a, names_e) = (bracketed(&actual, "names:("), bracketed(&expected, "names:("));
     let outside = |text: &str, names: std::ops::Range<usize>| format!("{}{}", &text[..names.start], &text[names.end..]);
     assert!(outside(&actual, names_a.clone()) == outside(&expected, names_e.clone()), "cache/derived.bin differs outside its names table");
@@ -158,6 +217,8 @@ fn same_document_after_rollback(actual: &[u8], expected: &[u8]) -> u64 {
 /// - `cache/brep/<body>.brep`: the order OCCT writes a rebuilt body in ([`brep::same_shape`]);
 /// - `cache/derived.bin`: `absorbed` records of names of the call taken back (step 4b fixes, item 2).
 pub(crate) fn same_after_rollback(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
+    validate_blobs(actual);
+    validate_blobs(expected);
     assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>(), "archive entry names");
     let first_new = same_document_after_rollback(&actual["document.ron"], &expected["document.ron"]);
     for (name, bytes) in expected {
@@ -268,7 +329,7 @@ pub(crate) mod brep {
     struct Shape {
         kind: u8,
         geometry: Vec<u8>,
-        /// The curve representations of an edge, sorted: their order is not read.
+        /// Curve representations in stream order, with only runs of p-curves normalized.
         curves: Vec<Vec<u8>>,
         flags: Vec<u8>,
         subs: Vec<(u8, i32, i32)>,
@@ -285,12 +346,24 @@ pub(crate) mod brep {
         labels: Vec<u8>,
     }
 
+    pub(super) fn check_sum(blob: &[u8]) -> Parsed<()> {
+        let (bytes, sum) = blob.split_last_chunk::<8>().ok_or("missing QYMB checksum")?;
+        let computed =
+            bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
+        if computed != u64::from_le_bytes(*sum) {
+            return Err("invalid QYMB checksum".into());
+        }
+        Ok(())
+    }
+
     fn parse(blob: &[u8]) -> Parsed<Blob> {
+        check_sum(blob)?;
         if blob.get(..8) != Some(b"QYMB\x02\x00\x00\x00".as_slice()) {
             return Err("not a version 2 QYMB blob".into());
         }
-        let length = usize::try_from(u64::from_le_bytes(blob[8..16].try_into().unwrap())).unwrap();
-        let stream = blob.get(16..16 + length).ok_or("the stream is cut short")?;
+        let length = u64::from_le_bytes(blob.get(8..16).and_then(|bytes| bytes.try_into().ok()).ok_or("missing stream length")?);
+        let end = usize::try_from(length).ok().and_then(|length| length.checked_add(16)).ok_or("invalid stream length")?;
+        let stream = blob.get(16..end).ok_or("the stream is cut short")?;
         // The version line and the locations, up to the 2D curves, as written.
         let pcurves_at = stream.windows(9).position(|w| w == b"Curve2ds ").ok_or("no Curve2ds")?;
         let header = stream[..pcurves_at].to_vec();
@@ -377,7 +450,9 @@ pub(crate) mod brep {
                         }
                         curves.push(rep);
                     }
-                    curves.sort();
+                    for group in curves.chunk_by_mut(|a, b| matches!(a[0], 2 | 3) && matches!(b[0], 2 | 3)) {
+                        group.sort();
+                    }
                 }
                 // A face: natural restriction, tolerance (read as BRep_Tool reads it), surface, location, triangulation.
                 4 => {
@@ -402,8 +477,7 @@ pub(crate) mod brep {
         if r.at != stream.len() {
             return Err(format!("{} bytes after the shape", stream.len() - r.at));
         }
-        let rest = &blob[16 + length..];
-        let labels = rest.get(..rest.len().saturating_sub(8)).ok_or("no sum")?.to_vec();
+        let labels = blob.get(end..blob.len() - 8).ok_or("labels overlap the checksum")?.to_vec();
         Ok(Blob { header, curves, surfaces, curves2d: curves2d.len(), shapes, root, labels })
     }
 
@@ -472,4 +546,74 @@ fn a_rollback_may_leave_only_a_grown_allocator_and_the_names_of_what_it_took_bac
     ] {
         assert!(std::panic::catch_unwind(|| same_after_rollback(&actual, &expected)).is_err(), "{actual:?}");
     }
+}
+
+#[test]
+fn rollback_comparison_refuses_a_bad_sum_even_when_both_archives_match() {
+    let derived = b"(rev:1,names:(faces:{},edges:{},vertices:{},absorbed:{}))";
+    let invalid = BTreeMap::from([
+        ("cache/derived.bin".into(), derived.to_vec()),
+        ("document.ron".into(), b"(next_id: 1)".to_vec()),
+        ("cache/brep/65536.brep".into(), vec![0; 8]),
+    ]);
+    assert!(std::panic::catch_unwind(|| same_after_rollback(&invalid, &invalid)).is_err());
+}
+
+#[test]
+fn rollback_comparison_refuses_a_missing_exact_blob_in_both_archives() {
+    let derived = b"(rev:1,bodies:[(key:(node:1,slot:(index:0)),shape:Exact)],names:(faces:{},edges:{},vertices:{},absorbed:{}))";
+    let invalid = BTreeMap::from([("cache/derived.bin".into(), derived.to_vec()), ("document.ron".into(), b"(next_id: 2)".to_vec())]);
+    assert!(std::panic::catch_unwind(|| same_after_rollback(&invalid, &invalid)).is_err());
+}
+
+#[test]
+fn topology_and_select_report_an_ambiguous_cached_face_id() {
+    use serde_json::{json, Value};
+    use std::io::Write;
+    let call = |r: &mut qymcad_mcp::tools::Registry, tool, args| -> Value {
+        let c = r.call(tool, args).unwrap().unwrap_or_else(|e| panic!("{tool}: {e}"));
+        serde_json::from_str(c[0]["text"].as_str().unwrap()).unwrap()
+    };
+    let mut r = qymcad_mcp::tools::Registry::new();
+    call(&mut r, "doc_new", json!({}));
+    let body = call(&mut r, "primitive", json!({"kind":"box","dx":4,"dy":5,"dz":6}))["body"].clone();
+    let topo = call(&mut r, "topology", json!({"body":body}));
+    let face = topo["faces"][0]["id"].clone();
+    let selected = call(&mut r, "select", json!({"body":body,"faces":[face]}));
+    assert_eq!(selected["count"], 1);
+    assert_eq!(selected["faces"][0]["id"], face);
+    let path = crate::scratch::path("review2-ambiguous-source.qcad");
+    call(&mut r, "doc_save", json!({"path":path}));
+
+    // Duplicate the name of a cached face without changing the model or the mesh.
+    let mut archive = entries(&path);
+    let cache = archive.get_mut("cache/derived.bin").unwrap();
+    let text = std::str::from_utf8(cache).unwrap();
+    let list = |value: &str| value.len() - 2;
+    let bodies = field(cache_body(text), "bodies").unwrap();
+    let cached_body = items(&bodies[1..=list(bodies)]).next().unwrap();
+    let faces = field(cached_body, "faces").unwrap();
+    let mut rows = items(&faces[1..=list(faces)]);
+    let first = rows.next().unwrap();
+    let second = rows.next().unwrap();
+    drop(rows);
+    let first_name = field(first, "name").unwrap();
+    let second_name = field(second, "name").unwrap();
+    let start = second_name.as_ptr() as usize - text.as_ptr() as usize;
+    *cache = format!("{}{}{}", &text[..start], first_name, &text[start + second_name.len()..]).into_bytes();
+
+    let rewritten = crate::scratch::path("review2-ambiguous.qcad");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&rewritten).unwrap());
+    for (name, data) in archive {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap();
+    call(&mut r, "doc_open", json!({"path":rewritten}));
+    let topo = call(&mut r, "topology", json!({"body":body}));
+    let ambiguous: Vec<_> = topo["faces"].as_array().unwrap().iter().filter(|row| row["ambiguous_id"] == true).collect();
+    assert_eq!(ambiguous.len(), 2, "{topo}");
+    assert_eq!(ambiguous[0]["id"], ambiguous[1]["id"]);
+    let error = r.call("select", json!({"body":body,"faces":[ambiguous[0]["id"]]})).unwrap().unwrap_err();
+    assert!(error.contains("ambiguous"), "{error}");
 }

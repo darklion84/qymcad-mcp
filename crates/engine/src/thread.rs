@@ -8,8 +8,9 @@ use crate::topology::Sel;
 use crate::value::Num;
 use crate::{BodyId, Element, Id, TopoId};
 use qymcad_curve2::thread::{CustomProfile, Hand, Pitch, ThreadSide, ThreadSpec, ThreadStandard};
+use qymcad_curve2::{Curve, Sweep};
 use qymcad_doc::{ByStandard, FeatureKind, HelixRun, ThreadFeature, ThreadPitch, ThreadSize, Value};
-use qymcad_math::{Angle, Length};
+use qymcad_math::{tol, Angle, Length};
 use qymcad_ops::{DerivedFacts, FaceAxis};
 use serde::Serialize;
 use serde_json::json;
@@ -209,14 +210,19 @@ pub(crate) const THREAD_KEYS: [(&str, qymcad_doc::FeatureField); 11] = {
 /// The stored numbers of a thread node by the old keys (`ByStandard::Standard` and a standard pitch hold none).
 pub(crate) fn thread_values(spec: &ThreadFeature) -> Vec<(&'static str, &Value)> {
     let size = &spec.size;
-    let mut out = vec![("nominal", &size.nominal), ("fit", &size.fit), ("angle", &size.profile_angle), ("starts", &size.starts)];
+    let mut out = vec![("nominal", &size.nominal), ("fit", &size.fit), ("starts", &size.starts)];
+    if size.standard == ThreadStandard::Custom {
+        out.push(("angle", &size.profile_angle));
+    }
     out.extend([("length", &spec.run.length), ("lead_in", &spec.run.lead_in), ("lead_out", &spec.run.lead_out)]);
     if let ThreadPitch::Given(value) = &size.pitch {
         out.push(("pitch", value));
     }
     for (key, by) in [("crest_r", &size.crest_radius), ("root_r", &size.root_radius), ("depth", &size.depth)] {
         if let ByStandard::Given(value) = by {
-            out.push((key, value));
+            if key != "depth" || size.standard == ThreadStandard::Custom {
+                out.push((key, value));
+            }
         }
     }
     out
@@ -224,19 +230,101 @@ pub(crate) fn thread_values(spec: &ThreadFeature) -> Vec<(&'static str, &Value)>
 
 /// Inputs QymCAD 0.2 ignores, each refused rather than stored (`qymcad-curve2/src/thread.rs`: the angle and depth are
 /// read only for a custom profile; buttress is built as a symmetric 52 degree profile).
-fn check_profile_inputs(standard: ThreadStandard, values: &std::collections::HashMap<&str, f64>) -> Result<()> {
+fn check_profile_inputs(standard: ThreadStandard, options: &ThreadOptions, values: &std::collections::HashMap<&str, f64>) -> Result<()> {
     if standard == ThreadStandard::Buttress {
         return Err(Error::Invalid(
             "thread standard buttress is refused: native builds a symmetric 52 degree profile, not the 7/45 degree buttress".into(),
         ));
     }
-    if standard != ThreadStandard::Custom && (values["angle"] != 60.0 || values["depth"] != 0.0) {
+    if standard != ThreadStandard::Custom && (options.angle.is_some() || values["depth"] != 0.0) {
         return Err(Error::Invalid(format!(
             "thread angle and depth apply only to standard custom; native ignores angle {} and depth {} for this standard",
             values["angle"], values["depth"]
         )));
     }
     Ok(())
+}
+
+/// Validate only differences the native builder would silently accept. The profile itself comes from QymCAD.
+fn check_geometry(spec: &ThreadSpec, geom: &qymcad_curve2::thread::ThreadGeom, length: f64, lead_in: f64, lead_out: f64) -> Result<()> {
+    let custom_limit = (2.0 * 1.3_f64).to_degrees();
+    if spec.standard == ThreadStandard::Custom && !(spec.custom.angle.to_degrees() > 1.0 && spec.custom.angle.to_degrees() <= custom_limit)
+    {
+        return Err(Error::Invalid(format!("custom thread angle must be greater than 1 degree and at most {custom_limit:.12} degrees")));
+    }
+    if matches!(spec.pitch, Pitch::Given(p) if p.mm > 0.0 && p.mm <= tol::SAME_POINT.mm) {
+        return Err(Error::Invalid("thread pitch is below the native minimum; use 0 for standard pitch".into()));
+    }
+    if spec.custom.depth.is_some_and(|depth| depth.mm > 0.0 && depth.mm <= tol::SAME_POINT.mm) {
+        return Err(Error::Invalid("thread depth is below the native minimum; use 0 on creation for default depth".into()));
+    }
+    let half_width = ((geom.pitch.mm - geom.crest_flat.mm) * 0.5 + spec.fit.mm).clamp(0.02 * geom.pitch.mm, 0.49 * geom.pitch.mm);
+    let deepest = half_width / (geom.angle.to_radians() * 0.5).clamp(1e-3, 1.3).tan();
+    // A standard root closing to a point is the app's own profile (M3-M5 at the default fit 0.2): only a custom
+    // angle and depth, which the closing would silently change, are refused.
+    if spec.standard == ThreadStandard::Custom && geom.depth.mm + spec.fit.mm > deepest + tol::SAME_POINT.mm {
+        return Err(Error::Invalid(format!(
+            "thread profile depth plus fit is infeasible: native maximum depth {deepest:.12} mm including fit"
+        )));
+    }
+    let internal = spec.side == ThreadSide::Internal;
+    for (key, asked) in [("crest_r", spec.crest_radius), ("root_r", spec.root_radius)] {
+        if let Some(radius) = asked.filter(|r| r.mm > 0.0) {
+            let exists = geom.groove.iter().any(|curve| {
+                matches!(curve, Curve::Round(arc) if matches!(arc.sweep, Sweep::Part(angle)
+                    if ((angle.to_radians() > 0.0) != internal) == (key == "crest_r"))
+                    && (arc.radius - radius.mm).abs() <= 1e-9 * radius.mm.max(1.0))
+            });
+            if !exists {
+                return Err(Error::Invalid(format!(
+                    "thread {key} {} mm would be clamped or dropped; choose a radius the profile can hold",
+                    radius.mm
+                )));
+            }
+        }
+    }
+    let (low, high) = sampled_radial_extents(&geom.groove);
+    if (high > -low) != internal {
+        return Err(Error::Invalid(format!(
+            "thread profile side would be inferred incorrectly by native: sampled radial extents [{low:.12}, {high:.12}] mm"
+        )));
+    }
+    for (key, runout) in [("lead_in", lead_in), ("lead_out", lead_out)] {
+        if runout > 0.0 && runout <= tol::SAME_POINT.mm {
+            return Err(Error::Invalid(format!("thread {key} runout {runout} is below the native minimum; use 0 or a larger runout")));
+        }
+    }
+    if lead_in + lead_out >= 0.95 * length {
+        return Err(Error::Invalid(format!(
+            "thread runouts lead_in {lead_in} + lead_out {lead_out} must be less than 0.95 of the length {length} mm"
+        )));
+    }
+    Ok(())
+}
+
+// The kernel infers side from the sampled vertices in helical.cpp (lay_edge), not from analytic arc extrema.
+// QymCAD 0.2 does not expose this predicate. Use the same sampling of its returned groove, as in 0.1.1.
+fn sampled_radial_extents(groove: &[Curve]) -> (f64, f64) {
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for curve in groove {
+        let count = match curve {
+            Curve::Round(arc) => match arc.sweep {
+                Sweep::Part(angle) => {
+                    let step = if arc.radius > 0.01 { 2.0 * (1.0 - 0.01 / arc.radius).acos() } else { std::f64::consts::PI / 6.0 };
+                    (angle.to_radians().abs() / step.max(1e-3)).ceil().clamp(2.0, 400.0) as u32
+                }
+                Sweep::Whole => 64,
+            },
+            _ => 1,
+        };
+        for i in 0..count {
+            let y = curve.at(f64::from(i) / f64::from(count)).y;
+            low = low.min(y);
+            high = high.max(y);
+        }
+    }
+    (low, high)
 }
 
 // Standard design/reference diameters, separate from the cutter's allowances (F-105).
@@ -281,7 +369,52 @@ fn by_standard(n: &Num) -> Result<ByStandard> {
     Ok(if input.plain_number() == Some(0.0) { ByStandard::Standard } else { ByStandard::Given(Value::typed(input)) })
 }
 
+fn evaluated_spec(record: &ThreadFeature, number: &impl Fn(&str) -> Option<f64>) -> Option<ThreadSpec> {
+    let size = &record.size;
+    let given = |key, field: &ByStandard| match field {
+        ByStandard::Standard => Some(None),
+        ByStandard::Given(_) => number(key).map(|v| Some(Length::mm(v))),
+    };
+    Some(ThreadSpec {
+        standard: size.standard,
+        nominal: Length::mm(number("nominal")?),
+        pitch: match size.pitch {
+            ThreadPitch::Standard => Pitch::Standard,
+            ThreadPitch::Given(_) => Pitch::Given(Length::mm(number("pitch")?)),
+        },
+        starts: number("starts")? as u32,
+        hand: size.hand,
+        side: size.side,
+        fit: Length::mm(number("fit")?),
+        crest_radius: given("crest_r", &size.crest_radius)?,
+        root_radius: given("root_r", &size.root_radius)?,
+        custom: CustomProfile { depth: given("depth", &size.depth)?, angle: Angle::degrees(number("angle").unwrap_or(60.0)) },
+    })
+}
+
 impl Session {
+    pub(crate) fn thread_fault(&self, record: &ThreadFeature) -> Option<Error> {
+        let read = self.native.read();
+        let evaluation = read.head().evaluation.as_ref();
+        let values = thread_values(record);
+        let number = |key: &str| values.iter().find(|(name, _)| *name == key)?.1.input().number(evaluation).ok();
+        for (key, _) in &values {
+            if let Some(n) = number(key) {
+                if let Err(error) = validate(key, n) {
+                    return Some(error);
+                }
+            }
+        }
+        let source = record.source.into();
+        let derived = read.derived();
+        let names = derived.resolve(&record.rim, source).ok()?;
+        let [rim] = names.as_slice() else { return None };
+        let face = self.rim_cylinder(source, (*rim).into()).map(|round| Length::mm(2.0 * round.radius.mm));
+        let spec = evaluated_spec(record, &number)?;
+        let geom = spec.geometry_in(face);
+        check_geometry(&spec, &geom, number("length")?, number("lead_in")?, number("lead_out")?).err()
+    }
+
     /// The cylinder a circular rim bounds, as the app finds it (`cylinder_beside`, `qymcad-part/src/dress/rim.rs:130`):
     /// of the two faces the edge's name was made between, the one that is a cylinder; its side and its span.
     fn rim_cylinder(&self, source: qymcad_rebuild::BodyKey, edge: TopoId) -> Option<qymcad_ops::RoundFace> {
@@ -308,7 +441,7 @@ impl Session {
             validate(key, v)?;
             values.insert(*key, v);
         }
-        check_profile_inputs(standard, &values)?;
+        check_profile_inputs(standard, options, &values)?;
         let (_, ids, _) = self.selection(source, Element::Edges, edge)?;
         let [id] = ids.as_slice() else {
             return Err(Error::Invalid(format!(
@@ -366,25 +499,15 @@ impl Session {
             },
             run: HelixRun { length: typed("length")?, lead_in: typed("lead_in")?, lead_out: typed("lead_out")? },
         };
-        let spec = ThreadSpec {
-            standard,
-            nominal: Length::mm(values["nominal"]),
-            pitch: if values["pitch"] > 0.0 { Pitch::Given(Length::mm(values["pitch"])) } else { Pitch::Standard },
-            starts: values["starts"] as u32,
-            hand,
-            side,
-            fit: Length::mm(values["fit"]),
-            crest_radius: (values["crest_r"] > 0.0).then(|| Length::mm(values["crest_r"])),
-            root_radius: (values["root_r"] > 0.0).then(|| Length::mm(values["root_r"])),
-            custom: CustomProfile {
-                depth: (values["depth"] > 0.0).then(|| Length::mm(values["depth"])),
-                angle: Angle::degrees(values["angle"]),
-            },
-        };
+        let lengths = |key| Length::mm(values[key]);
+        let spec =
+            evaluated_spec(&record, &|key| values.get(key).copied()).ok_or_else(|| Error::Internal("missing thread input".into()))?;
+        let geometry = spec.geometry_in(Some(Length::mm(2.0 * radius)));
+        check_geometry(&spec, &geometry, lengths("length").mm, values["lead_in"], values["lead_out"])?;
         let name = options.name.clone();
         let (node, rebuild) =
             self.create_feature(self.body_owner(source), FeatureKind::Thread(record), name.as_deref(), "thread", json!({"name":name}))?;
-        let g = spec.geometry_in(Some(Length::mm(2.0 * radius)));
+        let g = geometry;
         let [major, pitch_d, minor] = basic_diameters(&spec, g.major.mm, g.pitch_diameter.mm, g.minor.mm, g.pitch.mm);
         let given = options.fit.is_some();
         Ok(ThreadResult {

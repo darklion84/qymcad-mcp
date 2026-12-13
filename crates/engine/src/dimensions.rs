@@ -6,7 +6,7 @@
 use crate::error::Error;
 use crate::error::Result;
 use crate::session::{Rebuild, Session};
-use crate::sketch::patterns::{layout_patterns, pattern_keys, runs_against, signed_text};
+use crate::sketch::patterns::{layout_patterns, pattern_keys, step_direction};
 use crate::value::Num;
 use crate::Id;
 use qymcad_doc::{
@@ -58,6 +58,9 @@ pub struct DimensionInfo {
     /// Unit of a chamfer numeric target: mm, or deg for DistAngle d2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Orientation of a sketch pattern step, separate from its spacing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<&'static str>,
 }
 
 /// The edited dimension and the dependent geometry rebuilt atomically with it.
@@ -199,7 +202,14 @@ impl Session {
                 FeatureKind::OffsetSurface(_) => fields(&[("dist", FeatureField::OffsetDistance)]),
                 FeatureKind::Stitch(_) => fields(&[("tol", FeatureField::StitchTolerance)]),
                 FeatureKind::SplitFace(_) => fields(&[("offset", FeatureField::SplitOffset)]),
-                FeatureKind::Thread(_) => fields(&crate::thread::THREAD_KEYS),
+                FeatureKind::Thread(spec) => {
+                    let stored = crate::thread::thread_values(spec);
+                    crate::thread::THREAD_KEYS
+                        .iter()
+                        .filter(|(key, _)| stored.iter().any(|(stored, _)| key == stored))
+                        .map(|(key, native)| (key.to_string(), field(*native)))
+                        .collect()
+                }
                 FeatureKind::Hole(_) => fields(&[
                     ("diameter", FeatureField::Diameter),
                     ("depth", FeatureField::HoleDepth),
@@ -359,10 +369,8 @@ impl Session {
         };
         let number = |field| read.head().evaluation.number(&ValueKey::Feature(FeatureValue { node: value.node, field })).ok();
         match (&node.kind, value.field) {
-            (FeatureKind::Prism(_), SecondDistance) if !evaluated.is_finite() || evaluated <= 1e-9 => {
-                return Err(Error::Invalid(format!(
-                    "down must be finite and greater than 1e-9, got {evaluated}; recreate the feature to return to one side"
-                )));
+            (FeatureKind::Prism(_), SecondDistance) => {
+                crate::native_features::extrude_down(evaluated, false)?;
             }
             // A reversed revolve holds QymCAD's signed angle, like a reversed prism its signed distance.
             (FeatureKind::Revolve(_), Angle) if !(evaluated.abs() > 0.0 && evaluated.abs() <= 360.0) => {
@@ -449,13 +457,11 @@ impl Session {
         let (target, references, sketch) = self.dimension_selector(key);
         let read = self.native.read();
         let doc = read.doc();
-        // A row's `dx`/`dy` carries the side the row runs to; every other number is read as QymCAD stores it.
-        let negated = runs_against(&doc, key);
         let expression = qymcad_doc::stored_value(&doc, key).and_then(|value| match value.input() {
-            ValueInput::Formula(_) => Some(signed_text(value.input(), negated)),
+            ValueInput::Formula(formula) => Some(formula.text().into()),
             ValueInput::Literal(_) => None,
         });
-        let value = read.head().evaluation.number(key).ok().map(|v| if negated { -v } else { v });
+        let value = read.head().evaluation.number(key).ok();
         let (mode, unit) = match key {
             ValueKey::Feature(FeatureValue { node, field })
                 if matches!(field, FeatureField::ChamferDistance | FeatureField::ChamferSecond) =>
@@ -478,6 +484,7 @@ impl Session {
             dof: sketch.and_then(|node| self.sketch_detail(node).ok()).map(|detail| detail.summary.dof),
             mode,
             unit,
+            direction: step_direction(&doc, key),
         }
     }
 

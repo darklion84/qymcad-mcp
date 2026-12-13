@@ -13,6 +13,9 @@ use std::ops::Range;
 /// Retain at most this many successful modelling tool calls per open document.
 pub const UNDO_LIMIT: usize = 16;
 
+// Leave one group-sized reserve for follow-up commits during native run/tick.
+const NATIVE_STEP_RESERVE: usize = 512;
+
 /// A settled native boundary and the tool metadata to commit with it.
 pub struct Snapshot {
     before: Boundary,
@@ -22,7 +25,7 @@ pub struct Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Boundary {
+pub(crate) struct Boundary {
     key: DocKey,
     revision: DocRev,
     undo: usize,
@@ -34,7 +37,9 @@ pub(crate) struct ToolHistory {
     undo: VecDeque<Group>,
     redo: Vec<Group>,
     dropped: bool,
-    editing: bool,
+    editing_from: Option<usize>,
+    #[cfg(test)]
+    pub(crate) step_limit: Option<usize>,
     broken: bool,
 }
 
@@ -247,8 +252,7 @@ impl Session {
         })
     }
 
-    /// Each datum that stands on an element of a body by its topological name, with the nodes that made that element:
-    /// the first node of its Part making a body that holds the name (`qymcad-ops/src/feature/datum_reads.rs:42-75`).
+    /// Each datum's topological support makers, including ones whose bodies are past the rollback marker.
     fn datum_name_reads(&self) -> Vec<(qymcad_doc::Id<qymcad_doc::Node>, Vec<qymcad_doc::Id<qymcad_doc::Node>>)> {
         let read = self.native.read();
         let doc = read.doc();
@@ -261,14 +265,10 @@ impl Session {
             let makers: Vec<_> = refs
                 .names()
                 .iter()
-                .filter_map(|name| {
-                    timeline
-                        .in_order()
-                        .filter(|maker| maker.part == node.part && maker.kind.code().makes_body())
-                        .map(|maker| maker.id)
-                        .find(|maker| {
-                            derived.seen_place(qymcad_rebuild::BodyKey { node: *maker, slot: qymcad_doc::BodySlot::OWN }, *name).is_some()
-                        })
+                .flat_map(|name| {
+                    qymcad_doc::nodes_of_name(derived.names(), *name)
+                        .into_iter()
+                        .filter(|maker| timeline.node(*maker).is_some_and(|maker| maker.part == node.part))
                 })
                 .collect();
             if !makers.is_empty() {
@@ -280,7 +280,7 @@ impl Session {
 }
 
 impl Session {
-    fn boundary(&self) -> Boundary {
+    pub(crate) fn boundary(&self) -> Boundary {
         let read = self.native.read();
         let names = read.names();
         Boundary { key: read.head().key, revision: read.head().rev, undo: names.undo.len(), redo: names.redo.len() }
@@ -303,23 +303,42 @@ impl Session {
         Ok(())
     }
 
+    /// Stop before the native cap can evict history, reserving room for automatic projection steps.
+    pub(crate) fn check_native_step_budget(&self) -> Result<()> {
+        let Some(start) = self.history.editing_from else { return Ok(()) };
+        let depth = self.native.read().names().undo.len();
+        let limit = (NATIVE_UNDO_CAP as usize - NATIVE_STEP_RESERVE).saturating_sub(start);
+        #[cfg(test)]
+        let limit = self.history.step_limit.map_or(limit, |test_limit| test_limit.min(limit));
+        if depth.saturating_sub(start) >= limit {
+            return Err(Error::Invalid(format!(
+                "native history step budget exhausted ({limit}); split the edit into smaller calls or save and reopen the document"
+            )));
+        }
+        Ok(())
+    }
+
     /// Begin a server call at a settled native history boundary.
     pub fn begin_tool_edit(&mut self) -> Result<Snapshot> {
         self.require_idle()?;
-        if self.history.editing {
+        if self.history.editing_from.is_some() {
             return Err(Error::Internal("a tool edit is already open".into()));
         }
-        self.history.editing = true;
-        Ok(Snapshot { before: self.boundary(), health: self.health(), call: None, created_node: None })
+        let before = self.boundary();
+        self.history.editing_from = Some(before.undo);
+        Ok(Snapshot { before, health: self.health(), call: None, created_node: None })
     }
 
     /// Validate the resulting head, then retain the whole call or take back every step it made.
     pub fn finish_tool_edit(&mut self, snapshot: Snapshot, keep: bool) -> Result<()> {
-        self.history.editing = false;
-        let settled = self.settle();
+        let settled = if keep { self.settle() } else { Ok(()) };
+        self.history.editing_from = None;
         let after = self.boundary();
         let validation = settled.and_then(|()| {
-            self.check_health(&snapshot.health)?;
+            if keep {
+                let batch = snapshot.call.as_ref().is_some_and(|call| call.tool == "batch");
+                self.check_health_at_boundary(&snapshot.health, batch)?;
+            }
             if after.undo < snapshot.before.undo
                 || (after.undo == snapshot.before.undo && after.key != snapshot.before.key)
                 || after.undo >= NATIVE_UNDO_CAP as usize
@@ -386,7 +405,7 @@ impl Session {
             || doc.timeline().nodes().iter().any(|node| node.id.raw() == raw && matches!(node.name, qymcad_doc::Name::Given(_)))
     }
 
-    fn rollback_tool(&mut self, before: Boundary) -> Result<()> {
+    pub(crate) fn rollback_tool(&mut self, before: Boundary) -> Result<()> {
         let result = (|| {
             let at_cap = self.boundary().undo >= NATIVE_UNDO_CAP as usize;
             loop {
@@ -439,7 +458,7 @@ impl Session {
         arguments: serde_json::Value,
         action: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        let snapshot = if self.history.editing {
+        let snapshot = if self.history.editing_from.is_some() {
             None
         } else {
             let mut snapshot = self.begin_tool_edit()?;
@@ -470,7 +489,7 @@ impl Session {
 
     fn walk_history(&mut self, redo: bool) -> Result<Undone> {
         self.require_idle()?;
-        if self.history.editing {
+        if self.history.editing_from.is_some() {
             return Err(Error::Internal("cannot navigate history during a tool edit".into()));
         }
         let start = self.boundary();

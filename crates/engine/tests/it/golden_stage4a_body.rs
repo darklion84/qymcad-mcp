@@ -224,7 +224,7 @@ fn shell_inward_outward_and_centred() {
         block(&mut s, 40., 30., 20.);
         let before = snap(&s);
         let (id, _, storage) = s.shell_with_selection(None, &top(), &n(2.), side, None).unwrap();
-        assert_eq!(storage, "query");
+        assert_eq!(storage, "picks");
         volume(&s, want);
         bbox(&s, bb, 0.05);
         let topo = s.topology(None, false).unwrap();
@@ -268,7 +268,7 @@ fn face_hole_placement_and_recesses() {
         let mut request = hole(kind, depth);
         request.at = Some([12., 5., 0.]);
         let (id, _, storage) = s.hole_with_selection(&request).unwrap();
-        assert_eq!(storage, "query");
+        assert_eq!(storage, "picks");
         volume(&s, 12_000. - removed);
         bbox(&s, [-20., -15., 0., 20., 15., 10.], 1e-6);
         let t = s.topology(None, false).unwrap();

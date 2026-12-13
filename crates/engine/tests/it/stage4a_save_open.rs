@@ -25,7 +25,7 @@ fn same(a: &Session, b: &Session, tag: &str) {
     let (x, y) = (a.result_bodies(), b.result_bodies());
     assert_eq!(x.len(), y.len(), "{tag}: bodies");
     for (x, y) in x.iter().zip(&y) {
-        assert_eq!((&x.id, &x.body_name, x.sheet), (&y.id, &y.body_name, y.sheet), "{tag}");
+        assert_eq!((x.body_id(), &x.body_name, x.sheet), (y.body_id(), &y.body_name, y.sheet), "{tag}");
         close(x.volume.unwrap(), y.volume.unwrap(), 1e-6);
         for (p, q) in x.bbox.iter().zip(y.bbox) {
             close(*p, q, 1e-6);
@@ -147,13 +147,26 @@ fn every_stage4a_tool_survives_save_open_and_the_next_edit() {
     let sk = s.sketch_create(&xy(), None).unwrap();
     s.sketch_rectangle(sk, &serde_json::from_value(json!({"cx":"p","cy":0,"w":2,"h":12})).unwrap()).unwrap();
     let b: BodyId = extrude(&mut s, sk, 20.).into();
-    let names = Some(vec!["east".to_string(), "west".to_string()]);
+    let names = Some(vec!["west".to_string(), "east".to_string()]);
     let cut = s.body_boolean(&BodyBooleanOptions { a, b, op: BooleanOp::Cut, name: None, piece_names: names }).unwrap();
+    let check_pieces = |s: &Session, center: f64| {
+        let bodies = s.result_bodies();
+        assert_eq!(bodies.len(), 2);
+        // QymCAD gives slot 0 to the piece at -x.
+        for (piece, slot, x0, x1) in [("west", 0, -15., center - 1.), ("east", 1, center + 1., 15.)] {
+            let expected_id = if slot == 0 { cut.feature.into() } else { BodyId::Piece { node: cut.feature, slot } };
+            assert_eq!(s.resolve_body(piece).unwrap(), expected_id);
+            let body = bodies.iter().find(|row| row.body_id() == expected_id).unwrap();
+            assert_eq!(body.body_name, piece);
+            for (p, q) in body.bbox.iter().zip([x0, -5., 0., x1, 5., 20.]) {
+                close(*p, q, 1e-6);
+            }
+            close(body.volume.unwrap(), (x1 - x0) * 10. * 20., 1e-6);
+        }
+    };
+    check_pieces(&s, 1.);
     let s = round_trip(s, "body_boolean", 3.);
-    assert_eq!(s.resolve_body("west").unwrap(), BodyId::Piece { node: cut.feature, slot: 1 });
-    let volumes: Vec<f64> = s.result_bodies().iter().map(|b| b.volume.unwrap()).collect();
-    assert_eq!(volumes.len(), 2);
-    close(volumes.iter().sum(), 28. * 10. * 20., 1e-6);
+    check_pieces(&s, 3.);
 }
 
 fn hole_at(at: [f64; 3]) -> Hole {
