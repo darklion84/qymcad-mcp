@@ -57,8 +57,8 @@ pub struct PolygonArgs {
     pub dimensioned: bool,
 }
 
-/// Fixed native text geometry with baked glyphs; remove and recreate text to change height, anchor,
-/// angle, font or characters. Dimension and parameter edits cannot change existing text geometry.
+/// Native text with baked glyphs; dimension_set `height` resizes it, and anchor, angle, font or characters
+/// change only by removing and recreating it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextArgs {
@@ -67,7 +67,7 @@ pub struct TextArgs {
     /// Anchor [x, y] in sketch mm, fixed numbers. Native text has no placement formula path.
     #[serde(deserialize_with = "fixed_text_at")]
     pub at: [f64; 2],
-    /// Positive em height in mm, a fixed number. Recreate text to resize: app height edits can swap letters and counters.
+    /// Positive em height in mm, a number here; dimension_set `height` changes it later (value or formula).
     #[serde(deserialize_with = "fixed_text_number")]
     pub height: f64,
     /// Rotation in degrees about the anchor, a fixed number. Default 0; no native angle formula path.
@@ -81,7 +81,7 @@ pub struct TextArgs {
     pub construction: bool,
 }
 
-const FIXED_TEXT_REASON: &str = "text height, at and angle must be fixed numbers; recreate text to resize it: QymCAD 0.1.1 height edits can swap glyph/counter contour ids, and at/angle have no native formula path";
+const FIXED_TEXT_REASON: &str = "text height, at and angle must be fixed numbers; recreate text to move or turn it (at/angle have no native formula path) and use dimension_set `height` to resize it";
 
 fn fixed_text_value<E: serde::de::Error>(value: Value) -> Result<f64, E> {
     value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| E::custom(FIXED_TEXT_REASON))
@@ -285,7 +285,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "sketch_add",
-            "Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused); a dimensioned ellipse arc takes numbers only (QymCAD 0.2 holds no end angle) and refuses w/h/turn edits. Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.",
+            "Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; dimension_set `height` resizes it, and placement, angle, font or characters change by recreating it. Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused); a dimensioned ellipse arc takes numbers only (QymCAD 0.2 holds no end angle) and refuses w/h/turn edits. Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.",
             |st, a: AddArgs| {
                 let s = st.doc()?;
                 let sketch = a.sketch.resolve(s)?;

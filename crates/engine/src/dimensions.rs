@@ -301,12 +301,6 @@ impl Session {
         let input = value.input()?;
         let evaluated = self.eval_num(value)?;
         match key {
-            ValueKey::SketchItem(SketchItemValue { item: SketchItem::TextHeight(_), .. }) => {
-                return Err(Error::Invalid(
-                    "text geometry is fixed: text height edits can exchange glyph/counter contour ids; remove and recreate the text instead"
-                        .into(),
-                ));
-            }
             ValueKey::SketchItem(SketchItemValue { item: SketchItem::PolygonSides(_), .. })
                 if evaluated.fract() != 0.0 || !(3.0..=64.0).contains(&evaluated) =>
             {

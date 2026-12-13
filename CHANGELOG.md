@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- `dimension_set` resizes text through its `height` key (value, formula or name): QymCAD 0.2 names letter contours
+  by text and loop, so the edit matches a fresh build (F-097, F-098 fixed in 0.2).
 - Port native sketch drawing and constraints, extrusion, topology, selection, fillets and staged exchange export
   to QymCAD 0.2. Descriptive fillets keep native queries where supported.
 - Face, edge and vertex IDs use decimal strings. Secondary output bodies use `{"node": n, "slot": k}`.
