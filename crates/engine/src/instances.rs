@@ -60,7 +60,7 @@ impl Session {
                     before.len()
                 )));
             }
-            s.copy_body_marks(&before, &copied)?;
+            s.copy_body_marks(src, part)?;
             let mut out = s.derived_result(part);
             out["copied_from"] = json!(src.raw());
             out["body_map"] = json!(before.iter().zip(&copied).map(|(a, b)| json!([a, b])).collect::<Vec<_>>());
@@ -107,22 +107,38 @@ impl Session {
     }
 
     /// R5-10: the app's paste copies node names and colours but not the body marks (`body_marks`: a body's own name
-    /// and its hidden tick); they are written on the copy's bodies through the app's own doors, pair by pair.
-    fn copy_body_marks(&mut self, from: &[crate::BodyId], to: &[crate::BodyId]) -> Result<()> {
+    /// and its hidden tick); they are written on the copy's bodies through the app's own doors. R7-16: every mark of a
+    /// node of the source, a consumed body's too, so a body that comes back in the copy (its consumer deleted) keeps
+    /// it: the graft puts the copied nodes in, in their order (`qymcad_doc::graft`), so the source's n-th node is the
+    /// copy's n-th, and a body is the same slot of it.
+    fn copy_body_marks(&mut self, src: NativeId<ComponentRec>, copy: NativeId<ComponentRec>) -> Result<()> {
         use qymcad_doc::{BodyRef, Visibility};
         use qymcad_ops::{RenameBody, TimelineOp, VisibilityTarget};
         let mut requests = Vec::new();
-        for (source, copy) in from.iter().zip(to) {
-            let (source, copy) = (BodyRef::from(self.body_key(*source)?), BodyRef::from(self.body_key(*copy)?));
+        {
             let read = self.native.read();
             let doc = read.doc();
-            let marks = doc.body_marks();
-            if let Some(name) = marks.name(source).filter(|_| marks.name(copy) != marks.name(source)) {
-                requests.push(OpRequest::Timeline(TimelineOp::RenameBody(RenameBody { body: copy, name: name.clone() })));
+            let nodes = |part| {
+                doc.timeline().in_order().filter(|node| node.part == part).map(|node| (node.id, node.kind.code())).collect::<Vec<_>>()
+            };
+            let (from, to) = (nodes(src), nodes(copy));
+            if from.len() != to.len() || from.iter().zip(&to).any(|(a, b)| a.1 != b.1) {
+                return Err(Error::Internal(format!(
+                    "the copy of Part {} does not hold the operations of its source in their order; nothing was changed",
+                    src.raw()
+                )));
             }
-            let hidden = marks.visibility(source);
-            if hidden == Visibility::Hidden && marks.visibility(copy) != hidden {
-                requests.extend(qymcad_ops::visibility_request(doc, &[VisibilityTarget::Body(copy)], hidden));
+            let marks = doc.body_marks();
+            for source in marks.bodies() {
+                let Some(at) = from.iter().position(|(node, _)| *node == source.node) else { continue };
+                let copy = BodyRef { node: to[at].0, slot: source.slot };
+                if let Some(name) = marks.name(source).filter(|name| marks.name(copy) != Some(*name)) {
+                    requests.push(OpRequest::Timeline(TimelineOp::RenameBody(RenameBody { body: copy, name: name.clone() })));
+                }
+                let hidden = marks.visibility(source);
+                if hidden == Visibility::Hidden && marks.visibility(copy) != hidden {
+                    requests.extend(qymcad_ops::visibility_request(doc, &[VisibilityTarget::Body(copy)], hidden));
+                }
             }
         }
         for request in requests {

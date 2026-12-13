@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- Round E, group 2 (review R7: files, export, Part copies). `doc_open` reads the project once (at most 1 GiB, no
+  wait on a FIFO, no link followed once resolved) and QymCAD opens a private copy of exactly the bytes checked for
+  embedded STEP external references; the document's path stays the one given. A `doc_save` whose undoing fails too
+  says which backup is left changed and keeps the previous `.bak` where the error says. Joining points in OBJ/3MF/GLB
+  pairs two triangles on an edge only when they run it opposite ways, so a flipped triangle of a mesh body stays
+  apart. `export.bytes` is the size of the published (joined) file. A one-body clone written beside its source is
+  reported with the colour the file holds (the source's, in STEP/3MF/GLB) and a warning of what it lost (also the
+  name in 3MF). `part_copy` carries the names and hidden flags of consumed bodies too, so a body that comes back in
+  the copy keeps them. The several-body clone guard stays for every mesh format: QymCAD 0.2 writes the clone wrong in
+  OBJ and STL as well.
+
 - Round D1 (review R5, assemblies). `export` refuses a file holding a clone of a several-body Part together with its
   source: QymCAD 0.2 writes every body of such a clone as the source's first body. `part_delete` refuses while other
   Parts build on the Part (QymCAD 0.2 would delete them too) and names them. An edit, rollback or suppression that

@@ -93,6 +93,9 @@ pub struct ExportReport {
     /// Shown bodies QymCAD did not write into this file, with the reason (STEP holds exact shapes only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOutBody>,
+    /// What the file holds otherwise than the document shows it (a clone written as its source's object, R7-14).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A shown body the export did not write.
@@ -322,7 +325,9 @@ impl Session {
             triangles: mesh.then_some(0),
             bytes,
             left_out: Vec::new(),
+            warnings: Vec::new(),
         };
+        let repeats = if report.colors { repeated_bodies(&read, native_format, &set.items, mesh) } else { Vec::new() };
         // F-093: the meshes the file is laid from, by item, for the formats whose triangles share points by index
         let joins = matches!(format, ExportFormat::Obj | ExportFormat::ThreeMf | ExportFormat::Glb);
         let mut pieces: Vec<Option<MeshPiece>> = Vec::new();
@@ -378,12 +383,44 @@ impl Session {
             } else {
                 None
             };
+            let (mut color_rgb, mut color_source) = (body.color_rgb, body.color_source);
+            if let Some(repeat) = repeats.iter().find(|repeat| repeat.body == item.body) {
+                let source = all
+                    .iter()
+                    .find(|row| row.body_id() == BodyId::from(repeat.of))
+                    .ok_or_else(|| Error::Internal(format!("repeated body {} is not a current body", BodyId::from(repeat.of))))?;
+                let hex = |[r, g, b]: [u8; 3]| format!("#{r:02X}{g:02X}{b:02X}");
+                let mut lost = Vec::new();
+                if (source.color_rgb, source.color_source) != (color_rgb, color_source) {
+                    lost.push(format!(
+                        "the colour of the source, {} ({}), not its own {} ({}); color_rgb reports the source's",
+                        hex(source.color_rgb),
+                        source.color_source,
+                        hex(color_rgb),
+                        color_source
+                    ));
+                    (color_rgb, color_source) = (source.color_rgb, source.color_source);
+                }
+                if format == ExportFormat::ThreeMf && repeat.name != repeat.of_name {
+                    lost.push(format!("the object name `{}`, not `{}`", repeat.of_name, repeat.name));
+                }
+                if !lost.is_empty() {
+                    report.warnings.push(format!(
+                        "body {} of Part `{}` is a clone written beside its source, body {} of Part `{}`, and QymCAD 0.2 writes it as the source's object placed again, so the file gives it {}. Export the clone apart from its source (bodies), or make it with part_copy, to keep its own",
+                        body.body_id(),
+                        repeat.name,
+                        source.body_id(),
+                        repeat.of_name,
+                        lost.join(", and ")
+                    ));
+                }
+            }
             report.bodies.push(ExportedBody {
                 id: body.body_id(),
                 name: body.name.clone(),
                 body_name: body.body_name.clone(),
-                color_rgb: body.color_rgb,
-                color_source: body.color_source,
+                color_rgb,
+                color_source,
                 sheet: body.sheet,
                 area_mm2: body.area,
                 mesh_volume_mm3,
@@ -402,6 +439,8 @@ impl Session {
                 .ok_or_else(|| file_error(path, "QymCAD gave no mesh for a written body, so its shared points could not be joined"))?;
             let triangles = self.join_shared_points(native_format, staged, &set.items, &pieces).map_err(|why| file_error(path, why))?;
             report.triangles = Some(triangles);
+            // R7-17: the size of the file as joined, the one published
+            report.bytes = staged.metadata().map_err(|error| file_error(path, error))?.len();
         }
         Ok(report)
     }
@@ -524,6 +563,38 @@ fn laid(view: &DocView<'_>, derived: &Derived, items: &[ExportItem], tree: bool)
     nodes
 }
 
+/// A written body the app lays as a repeat of another Part's body (`Laid::repeats`): a clone beside its source.
+struct Repeat {
+    body: BodyKey,
+    /// The node's own name, and the name of the node it repeats.
+    name: String,
+    of: BodyKey,
+    of_name: String,
+}
+
+/// R7-14: the bodies of `items` written as the object of another body placed again. A repeat carries the source's
+/// piece, so in 3MF and GLB it takes the source's colour (3MF: its object and name too; GLB keeps the node's name); in
+/// STEP it is the source's product, coloured as the source, under its own occurrence name
+/// (`qymcad-occt/cpp/exchange_write.cpp` `same_as`). Laid over the bodies the writer takes: in STEP, those with an
+/// exact shape.
+fn repeated_bodies(read: &qymcad_session::SessionView<'_>, format: FormatId, items: &[ExportItem], mesh: bool) -> Vec<Repeat> {
+    let written: Vec<ExportItem> = items.iter().filter(|item| !matches!(fate(mesh, item.shape), Fate::LeftOut(_))).cloned().collect();
+    let tree = format_row(format).is_some_and(|row| row.keeps.tree == Holds::Kept);
+    let nodes = laid(&read.doc(), read.derived(), &written, tree);
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let of = nodes.get(node.repeats?)?;
+            Some(Repeat {
+                body: written.get(node.item?)?.body,
+                name: node.name.clone(),
+                of: written.get(of.item?)?.body,
+                of_name: of.name.clone(),
+            })
+        })
+        .collect()
+}
+
 /// The mesh tree of `laid` nodes carrying `pieces` (by item), in millimetres (`mesh_tree` of the app).
 fn mesh_tree(laid: &[Laid], pieces: &[MeshPiece]) -> std::result::Result<MeshTree, String> {
     let nodes = laid
@@ -569,7 +640,9 @@ fn remeshed<M: DeserializeOwned>(_like: &M, points: &[Point3], tris: &[[u32; 3]]
 /// Solids of one body that only touch (pattern copies meeting at an edge or a corner, a ring closing on itself along
 /// an edge) must not share the point there: an edge of four triangles or a corner of two fans is non-manifold. So each
 /// point is given once per fan of triangles around it, where a fan hangs together across the edges two triangles are
-/// paired on: the only two of an edge, or around an edge of more, the two holding a wedge of solid (`wedges`).
+/// paired on: the only two of an edge, or around an edge of more, the two holding a wedge of solid (`wedges`). A pair
+/// must run the edge in opposite directions, as two faces of one consistently wound surface do (R7-15): two triangles
+/// running it the same way (one of them flipped) are left apart, each as open as it was.
 fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> (Vec<Point3>, Vec<[u32; 3]>) {
     let mut at = HashMap::with_capacity(verts.len());
     let mut points = Vec::with_capacity(verts.len());
@@ -604,11 +677,12 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
         *colours = kept_colours;
     }
 
-    // every edge of every triangle, sorted so that the triangles of one edge stand together
-    let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(tris.len() * 3);
+    // every edge of every triangle, sorted so that the triangles of one edge stand together, with whether the triangle
+    // runs it from its lower point to its higher
+    let mut edges: Vec<(u32, u32, u32, bool)> = Vec::with_capacity(tris.len() * 3);
     for (k, &[a, b, c]) in tris.iter().enumerate() {
         for (u, v) in [(a, b), (b, c), (c, a)] {
-            edges.push((u.min(v), u.max(v), k as u32));
+            edges.push((u.min(v), u.max(v), k as u32, u < v));
         }
     }
     edges.sort_unstable();
@@ -625,10 +699,11 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
     for run in edges.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
         let pairs = match run.len() {
             2 => vec![(run[0].2, run[1].2)],
-            n if n > 2 => wedges(&points, &tris, run),
+            n if n > 2 => wedges(&points, &tris, &run.iter().map(|e| (e.0, e.1, e.2)).collect::<Vec<_>>()),
             _ => Vec::new(),
         };
-        for (a, b) in pairs {
+        let forward = |t: u32| run.iter().find(|e| e.2 == t).map(|e| e.3);
+        for (a, b) in pairs.into_iter().filter(|&(a, b)| forward(a) != forward(b)) {
             for end in [run[0].0, run[0].1] {
                 let (a, b) = (root(&mut fan, corner(a, end)), root(&mut fan, corner(b, end)));
                 fan[a as usize] = b;
@@ -808,6 +883,7 @@ mod fate_tests {
             triangles: None,
             bytes: 1,
             left_out: vec![LeftOutBody { id: 7.into(), name: "b".into(), reason: "r" }],
+            warnings: Vec::new(),
         };
         assert!(written_as_reported(Some((0, 1)), &report).is_ok());
         let error = written_as_reported(Some((0, 2)), &report).unwrap_err();
@@ -1040,14 +1116,15 @@ mod weld_tests {
         assert_manifold(&m);
     }
 
-    /// -0 and 0 are one point; the first copy's bits are kept, and no two distinct points ever join.
+    /// -0 and 0 are one point; the first copy's bits are kept, and no two distinct points ever join. (The two
+    /// triangles run their common edge opposite ways, R7-15.)
     #[test]
     fn welding_matches_points_exactly() {
         let next = f64::from_bits(1.0f64.to_bits() + 1);
         let verts = [[0.0, 0.0, 0.0], [-0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [next, 0.0, 0.0], [0.0, 1.0, 0.0]].map(pt);
-        let (points, tris) = weld(&verts, &[[0, 2, 4], [1, 3, 4]], &mut Vec::new());
+        let (points, tris) = weld(&verts, &[[0, 2, 4], [1, 4, 3]], &mut Vec::new());
         assert_eq!(points.len(), 4, "{points:?}");
-        assert_eq!(tris, [[0, 1, 2], [0, 3, 2]]);
+        assert_eq!(tris, [[0, 1, 2], [0, 2, 3]]);
         assert_eq!(points[0].x.to_bits(), 0.0f64.to_bits());
         assert_eq!(points[3].x, next);
     }

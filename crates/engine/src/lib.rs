@@ -76,6 +76,7 @@ pub use dimensions::{DimensionEdit, DimensionInfo, DimensionTarget};
 pub use error::{Error, Result};
 pub use export::{ExportFormat, ExportReport, ExportedBody, Quality};
 pub use features::{Direction, Extrude, Op};
+pub use files::MAX_DOCUMENT_BYTES;
 pub use history::{
     LostBodyMetadata, RollbackInfo, RollbackResult, Snapshot, SuppressResult, SuppressedFeature, ToolCall, Undone, UNDO_LIMIT,
 };
