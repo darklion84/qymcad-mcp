@@ -1,6 +1,6 @@
 //! Typed root-level native Parts and Rigid/Slider joints.
 use super::{
-    common::{err, ObjRef},
+    common::{err, BodyArg},
     tool,
     topology::SelArg,
     Tool,
@@ -54,8 +54,8 @@ struct Ground {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Anchor {
-    /// Current body id or unique name. Its owner Part determines the connector's local coordinate frame.
-    body: ObjRef,
+    /// Current body id, {node, slot} or unique name. Its owner Part determines the connector's local coordinate frame.
+    body: BodyArg,
     /// Rigid/Slider: exactly one current planar face, persistent id or existing face selection description, in
     /// part-local coordinates. Give exactly one of face or edge.
     face: Option<SelArg>,
@@ -82,14 +82,14 @@ struct JointAxis {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Create {
-    /// Optional native joint label. Duplicate labels require ids when referenced later.
+    /// Refused: QymCAD 0.2 names joints itself ("Slider 1"); use the returned id or name.
     name: Option<String>,
     /// Rigid holds a pose with no freedom; Slider permits motion along an explicit local travel axis; Revolute turns
     /// about a hinge made of two straight edges.
     kind: AssemblyJointKind,
-    /// Anchor on grounded root-child Part A: a planar face (Rigid/Slider) or a straight edge (Revolute).
+    /// Anchor on root-child Part A: a planar face (Rigid/Slider) or a straight edge (Revolute).
     a: Anchor,
-    /// Anchor on a different root-child Part B; Slider/Revolute B must be ungrounded.
+    /// Anchor on a different root-child Part B, the Part that moves.
     b: Anchor,
     /// align aligns connector frames (a Revolute's B edge frame lands on A's, so the Part snaps onto the hinge);
     /// as_built captures the existing relative pose before the first solve (a Revolute then needs collinear edges).
@@ -123,10 +123,10 @@ struct Limits {
     joint: JointRef,
     /// The free slot to limit; defaults to the joint's only free slot (Slider: offset, Revolute: angle). Naming another slot is refused.
     slot: Option<JointSlot>,
-    /// Lower bound: number or native formula ticks the bound on; null ticks it off (its formula stays dormant); omitted keeps it.
+    /// Lower bound: number or native formula ticks the bound on; null takes it off; omitted keeps it.
     #[serde(default, deserialize_with = "present")]
     min: Option<Option<Num>>,
-    /// Upper bound: number or native formula ticks the bound on; null ticks it off (its formula stays dormant); omitted keeps it.
+    /// Upper bound: number or native formula ticks the bound on; null takes it off; omitted keeps it.
     #[serde(default, deserialize_with = "present")]
     max: Option<Option<Num>>,
 }
@@ -168,7 +168,7 @@ struct Derived {
     source: PartRef,
     /// Required name of the new root-child Part; must differ from every existing component name.
     name: String,
-    /// Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's own placement.
+    /// Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's place beside the source.
     translation_mm: Option<[f64; 3]>,
     /// Optional axis-angle rotation, as part_place; requires translation_mm.
     rotation: Option<RotationArg>,
@@ -200,11 +200,11 @@ pub fn tools() -> Vec<Tool> {
             let result = st.doc()?.part_place(&a.part, a.translation_mm, rotation.as_ref()).map_err(err)?;
             Ok(changed(st, result))
         }),
-        tool("ground", "Set grounding on a root-child native Part, then solve and verify the mechanism atomically. Refuses ungrounding a joint's anchor A Part or grounding a Slider's or Revolute's moving B Part. No implicit grounding is introduced by joint_create.", |st, a: Ground| {
+        tool("ground", "Set grounding on a root-child native Part, then solve and verify the mechanism atomically. Refused when the solve then cannot hold a joint (conflict). joint_create grounds A's Part when nothing is grounded, as the app does.", |st, a: Ground| {
             let result = st.doc()?.ground(&a.part, a.grounded).map_err(err)?;
             Ok(changed(st, result))
         }),
-        tool("joint_create", "Create a native Rigid or Slider between exactly one current planar face on each of two root-child Parts, or a Revolute hinge between exactly one straight edge on each (the app's Joint tool with an edge picked). A must be grounded. Slider requires ungrounded B and axis.base_plane; XZ travels -Y. Revolute requires ungrounded B, refuses face anchors, axis and offset, and takes angle in degrees within (-180, 180]; the signed angle follows the edge frames, so read the reached pose from the result. Revolute mode as_built needs collinear edges (place the Part on the hinge first); mode align puts B's edge frame on A's, so the Part snaps onto the hinge. A later feature (push_face, fillet, chamfer, reorder) that moves or removes an anchored hinge edge on the current body is refused. as_built preserves the existing pose before solving. Anchors accept descriptions so batch needs no topology call. Optional offset is absolute Slider drive, including zero; optional limits {min,max} are set before it, so an offset past them is clamped and reported. Returns connectors, placements, native slot/drive/formula/limits and health; failures restore everything. For an edge-anchored joint the result adds a note: QymCAD.app reports its anchor as lost after opening the saved file until Edit > Rebuild all.", |st, a: Create| {
+        tool("joint_create", "Create a native Rigid or Slider between exactly one current planar face on each of two root-child Parts, or a Revolute hinge between exactly one straight edge on each (the app's Joint tool with an edge picked). With nothing grounded, A's Part is grounded, as in the app. Slider requires axis.base_plane; XZ travels -Y. Revolute refuses face anchors, axis and offset, and takes angle in degrees within (-180, 180]; the signed angle follows the edge frames, so read the reached pose from the result. Revolute mode as_built needs collinear edges (place the Part on the hinge first); mode align puts B's edge frame on A's, so the Part snaps onto the hinge. as_built preserves the existing pose before solving. Anchors accept descriptions so batch needs no topology call. Optional offset is absolute Slider drive, including zero; optional limits {min,max} are set before it, so a number past them is refused. Returns connectors, placements, native slot/drive/formula/limits and health; failures restore everything.", |st, a: Create| {
             let s = st.doc()?;
             let create = JointCreate {name:a.name, kind:a.kind,
                 a:a.a.resolve(s)?,
@@ -212,7 +212,7 @@ pub fn tools() -> Vec<Tool> {
                 mode:a.mode,axis:a.axis.map(|axis| axis.base_plane),offset:a.offset, angle:a.angle, limits:a.limits.map(|l| JointLimits {min:l.min, max:l.max})};
             s.joint_create(&create).map_err(err)
         }),
-        tool("joint_set", "Set absolute Slider offset in mm or Revolute angle in degrees (within (-180, 180]), or release the slot. Numeric offset clears a prior formula and writes a native drive. A formula persists natively and reasserts after app dragging on regeneration; release:'offset' or 'angle' clears both formula and drive and retains the pose. Exactly one action. A request outside the joint's limits is clamped as in the app and reported as clamped {joint, slot, requested, applied}, also on the step entry in a compact batch; the reached travel is checked against the applied value. Refused when this joint's limits or angle domain are faulty (limit_faults); faults of other joints do not block it.", |st, a: Set| {
+        tool("joint_set", "Set absolute Slider offset in mm or Revolute angle in degrees (within (-180, 180]), or release the slot. Numeric offset clears a prior formula and writes a native drive. A formula persists natively and reasserts after app dragging on regeneration; release:'offset' or 'angle' clears both formula and drive and retains the pose. Exactly one action. A number outside the joint's limits is refused, as in the app; a formula past them is held at the limit and reported as clamped {joint, slot, requested, applied}, also on the step entry in a compact batch.", |st, a: Set| {
             let s = st.doc()?;
             let result = match (a.offset, a.angle, a.release) {
                 (None, Some(angle), None) => s.joint_set_slot(&a.joint, JointSlot::Angle, Some(&angle), false),
@@ -223,20 +223,20 @@ pub fn tools() -> Vec<Tool> {
             .map_err(err)?;
             Ok(changed(st, result))
         }),
-        tool("joint_limits", "The app's Limits section of the joint box for a Slider's offset (mm) or a Revolute's angle (degrees, bounds within [-180, 180]; an angle bound must lie in (-180, 180]: -180 reads as 180): each bound is a tick plus a number or formula (formulas persist natively under min<slot>/max<slot> and follow parameters); a typed number is held to ±100000 as the app's fields are, a formula's value is not. Omitted keeps a bound, null ticks it off as the app does: the value goes and the formula stays dormant, read by nothing (reported as dormant_limit_formulas; a formula given again, or a bound ticked on in the app, makes it live again). A limit clamps a value as QymCAD does: a bound past the current travel moves the Part to it, and the result reports clamped {joint, slot, requested, applied}; at_limit lists {joint, slot} wherever it is reported. Refused: min above max, now or after a parameter edit that this joint's formulas read; a Rigid joint (no free slot). A joint that arrives with such limits (a file edited in the app) does not block edits that do not touch it; it is listed in limit_faults.", |st, a: Limits| {
+        tool("joint_limits", "The app's Limits section of the joint box for a Slider's offset (mm) or a Revolute's angle (degrees, bounds within [-180, 180]; an angle bound must lie in (-180, 180]: -180 reads as 180): each bound is a tick plus a number or formula (formulas persist natively and follow parameters); a typed number is held to ±100000 as the app's fields are, a formula's value is not. Omitted keeps a bound, null takes it off with its formula, as QymCAD 0.2 does. A limit clamps a value as QymCAD does: a bound past the current travel moves the Part to it, and the result reports clamped {joint, slot, requested, applied}; at_limit lists {joint, slot} wherever it is reported. Refused: min above max, now or after a parameter edit that this joint's formulas read; a Rigid joint (no free slot). A joint that arrives with such limits (a file edited in the app) does not block edits that do not touch it; it is listed in limit_faults.", |st, a: Limits| {
             let result = st.doc()?.joint_limits(&a.joint, a.slot, &edit(a.min), &edit(a.max)).map_err(err)?;
             Ok(changed(st, result))
         }),
         tool("joint_delete", "Delete one native joint and its unshared non-standalone auto-connectors while retaining current Part placements; solve and verify the remaining mechanism.", |st, a: Delete| st.doc()?.joint_delete(&a.joint).map_err(err)),
-        tool("part_instance", "The app's tree action Make a clone: a new root-child Part whose one native PartInstance body repeats the source Part's single solid body, so every edit of the source reaches it, while it is placed, grounded and jointed as a Part of its own. A clone of a clone repeats the original; the result reports part.instance_of. Without translation_mm the clone stands beside the source along X, as in the app. Refused unless the source has exactly one solid body (use part_copy for multi-body Parts) and while a history rollback is active. Later edits that would make a cloned source multi-body or bodiless, and any modelling inside a clone, are refused; edit the source part. A clone is removed as a whole Part with part_delete, as in the app.", |st, a: Derived| {
+        tool("part_instance", "The app's tree action Make a clone: a new root-child Part whose one native PartInstance node repeats the source Part's body, so every edit of the source reaches it, while it is placed, grounded and jointed as a Part of its own. A clone of a clone repeats the original; the result reports part.instance_of. Without translation_mm the clone stands beside the source, clear of other bodies, as in the app. Edit the source part. A clone is removed as a whole Part with part_delete, as in the app.", |st, a: Derived| {
             let rotation = a.rotation.map(|rotation| PartRotation {axis:rotation.axis, angle_deg:rotation.angle_deg});
             st.doc()?.part_instance(&a.source, &a.name, a.translation_mm, rotation.as_ref()).map_err(err)
         }),
-        tool("part_copy", "The app's tree Copy then Paste here of a Part: a deep copy of every body with an independent recipe, so later feature edits of either Part do not reach the other; formulas are copied verbatim, so global parameters drive both. Sketch, feature and body names are copied verbatim, so later references to them by name become ambiguous: use ids (body_map) or rename. A copy of a clone is natively another clone (part.instance_of). Joints and connectors are not copied; grounding is, and a grounded copy is not placed (as part_place), so translation_mm is refused for a grounded source. Without translation_mm the copy stands exactly where the source stands, as in the app. During a history rollback the copied nodes land past the bar and build when the history is rolled forward. Returns copied_from and body_map [[source body, copy body], ...] for built bodies.", |st, a: Derived| {
+        tool("part_copy", "The app's tree Copy then Paste here of a Part: a deep copy of every body with an independent recipe, so later feature edits of either Part do not reach the other; formulas are copied verbatim, so global parameters drive both. Sketch, feature and body names are copied verbatim, so later references to them by name become ambiguous: use ids (body_map) or rename. A copy of a clone is natively another clone (part.instance_of). Joints and connectors are not copied; grounding is, and a grounded copy is not placed (as part_place), so translation_mm is refused for a grounded source. Without translation_mm the copy stands beside the source, as the app pastes it. Returns copied_from and body_map [[source body, copy body], ...] for built bodies.", |st, a: Derived| {
             let rotation = a.rotation.map(|rotation| PartRotation {axis:rotation.axis, angle_deg:rotation.angle_deg});
             st.doc()?.part_copy(&a.source, &a.name, a.translation_mm, rotation.as_ref()).map_err(err)
         }),
-        tool("part_delete", "The app's tree Delete of a Part: removes a root-child Part with its bodies, sketches and datums, and every joint that touches it; the other Parts keep their placements (a Part moved by a deleted joint becomes free). If the deleted Part was active, the root becomes active, as in the app. The surviving Part's connector of a deleted joint and the deleted joint's formulas stay in the file; they are reported as native_leftovers and do not count as parameter users. Deleting a clone Part keeps its source. Refused: the root; a nested Part; a Part that is the source of clones (delete the clones first); an active history rollback; Parts in component patterns, mirrors, constraints or relations. Returns removed part/bodies/joints/connectors, native_leftovers, active_component, placements and diagnostics.", |st, a: PartDelete| st.doc()?.part_delete(&a.part).map_err(err)),
-        tool("assembly_info", "Inspect the root tree, active component, native Parts/placements/grounding/owned bodies, clone links (instance_of on clones, instances on sources), connectors and ordered joints. Reports local/world transforms, actual travel axes, native slots/readings/drives/formulas/limits/limit formulas (live and dormant)/at_limit ({joint, slot} entries), clamped (drive formulas a limit holds and numeric drives a limit clamped in the last call), limit_faults (joints whose limits or drive the app accepts and the server will not build on) and separate faults/violations/conflict. Existing unsupported records are preserved and reported. Read-only.", |st, _: Info| Ok(st.doc()?.assembly_info())),
+        tool("part_delete", "The app's tree Delete of a Part: removes a root-child Part with its bodies, sketches and datums, and every joint that touches it; the other Parts keep their placements (a Part moved by a deleted joint becomes free). If the deleted Part was active, the root becomes active, as in the app. QymCAD 0.2 takes a deleted joint's connectors and formulas with it (native_leftovers stays empty). Deleting a clone Part keeps its source. Refused: the root; a nested Part; a Part that is the source of clones (delete the clones first). Returns removed part/bodies/joints/connectors, native_leftovers, active_component, placements and diagnostics.", |st, a: PartDelete| st.doc()?.part_delete(&a.part).map_err(err)),
+        tool("assembly_info", "Inspect the root tree, active component, native Parts/placements/grounding/owned bodies, clone links (instance_of on clones, instances on sources), connectors and ordered joints. Reports local/world transforms, actual travel axes, native slots/readings/drives/formulas/limits/limit formulas/at_limit ({joint, slot} entries), clamped (drives a limit holds), limit_faults (joints whose limits or drive do not evaluate) and separate faults/violations/conflict. Existing unsupported records are preserved and reported. Read-only.", |st, _: Info| Ok(st.doc()?.assembly_info())),
     ]
 }

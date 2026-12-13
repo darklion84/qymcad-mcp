@@ -5,7 +5,7 @@ use crate::report::Health;
 use crate::session::{Rebuild, Session, NATIVE_UNDO_CAP};
 use crate::Id;
 use qymcad_doc::{AnyId, DocKey, DocRev, UndoOutcome};
-use qymcad_ops::OpRequest;
+use qymcad_ops::{ContextPath, OpRequest};
 use qymcad_settings::UndoCap;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -19,6 +19,8 @@ pub struct Snapshot {
     health: Health,
     call: Option<ToolCall>,
     created_node: Option<Id>,
+    /// The Part worked in: QymCAD 0.2 keeps it in the session, outside the document and its history.
+    context: ContextPath,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +45,8 @@ struct Group {
     after: DocKey,
     depths: Range<usize>,
     call: Option<ToolCall>,
+    /// The Part worked in before and after the call, restored by undo and redo as the document is.
+    contexts: [ContextPath; 2],
 }
 
 /// The successful modelling call represented by a history entry.
@@ -310,7 +314,8 @@ impl Session {
             return Err(Error::Internal("a tool edit is already open".into()));
         }
         self.history.editing = true;
-        Ok(Snapshot { before: self.boundary(), health: self.health(), call: None, created_node: None })
+        let context = self.native.read().context().clone();
+        Ok(Snapshot { before: self.boundary(), health: self.health(), call: None, created_node: None, context })
     }
 
     /// Validate the resulting head, then retain the whole call or take back every step it made.
@@ -335,6 +340,7 @@ impl Session {
                     Ok(()) => Err(rollback),
                 };
             }
+            self.work_in(&snapshot.context);
             return if keep { validation } else { Ok(()) };
         }
         // A call that made no native step (the same projection again, and the like) takes no undo entry and keeps the
@@ -352,11 +358,13 @@ impl Session {
             }
         }
         self.history.redo.clear();
+        let contexts = [snapshot.context, self.native.read().context().clone()];
         self.history.undo.push_back(Group {
             before: snapshot.before.key,
             after: after.key,
             depths: snapshot.before.undo..after.undo,
             call,
+            contexts,
         });
         if self.history.undo.len() > UNDO_LIMIT {
             self.history.undo.pop_front();
@@ -379,11 +387,20 @@ impl Session {
         Ok(())
     }
 
+    /// Work in `context` again when it still stands in the document; the session keeps it otherwise
+    /// (`qymcad-session/src/session.rs:192`, `context_kept`). Navigation is never a document step.
+    pub(crate) fn work_in(&mut self, context: &ContextPath) {
+        if self.native.read().context() != context {
+            let _ = self.native.navigate(qymcad_session::ContextChange::To(context.clone()));
+        }
+    }
+
     fn has_given_name(&self, raw: Id) -> bool {
         let read = self.native.read();
         let doc = read.doc();
         doc.sketches().iter().any(|sketch| sketch.id.raw() == raw && matches!(sketch.name, qymcad_doc::Name::Given(_)))
             || doc.timeline().nodes().iter().any(|node| node.id.raw() == raw && matches!(node.name, qymcad_doc::Name::Given(_)))
+            || doc.components().store().iter().any(|c| c.id.raw() == raw && matches!(c.name, qymcad_doc::Name::Given(_)))
     }
 
     fn rollback_tool(&mut self, before: Boundary) -> Result<()> {
@@ -491,6 +508,7 @@ impl Session {
         };
         let steps = group.depths.len();
         let call = group.call.clone();
+        let context = group.contexts[usize::from(redo)].clone();
         if (start.key, start.undo) != expected || (redo && start.redo < steps) {
             return Err(Error::Invalid("this tool call is no longer reachable in native history".into()));
         }
@@ -526,6 +544,7 @@ impl Session {
         } else {
             self.history.redo.extend(self.history.undo.pop_back());
         }
+        self.work_in(&context);
         self.refresh_volumes();
         Ok(Undone { call, rebuild: self.current_rebuild() })
     }

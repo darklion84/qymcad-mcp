@@ -110,7 +110,7 @@ Open a .qcad file written by QymCAD of the same release (or by this server). Reb
 
 ## doc_save
 
-Save the document as .qcad; the directory must exist. An explicit path permits replacing an existing model; the result reports replaced=true when the target existed before saving (false for a fresh path). A pathless save requires the first solid feature of the last loaded/saved model to remain; after undo/delete replaces that model, give a path or overwrite=true. Normal edits keep the association. doc_new needs an explicit path. Refuses to overwrite a file containing bodies when this document has no bodies, unless allow_empty=true; that explicit empty replacement also resets the association. Open it in the QymCAD app with File > Open; double-click does not work on macOS. When the document holds a joint anchored on an edge or vertex (a Revolute hinge) the result adds a note: QymCAD.app reports such an anchor as lost after opening until Edit > Rebuild all.
+Save the document as .qcad; the directory must exist. An explicit path permits replacing an existing model; the result reports replaced=true when the target existed before saving (false for a fresh path). A pathless save requires the first solid feature of the last loaded/saved model to remain; after undo/delete replaces that model, give a path or overwrite=true. Normal edits keep the association. doc_new needs an explicit path. Refuses to overwrite a file containing bodies when this document has no bodies, unless allow_empty=true; that explicit empty replacement also resets the association. Open it in the QymCAD app with File > Open; double-click does not work on macOS.
 
 ```json
 {
@@ -8060,7 +8060,7 @@ Replace a free ungrounded root-child Part's parent-local rigid placement. Leaves
 
 ## ground
 
-Set grounding on a root-child native Part, then solve and verify the mechanism atomically. Refuses ungrounding a joint's anchor A Part or grounding a Slider's or Revolute's moving B Part. No implicit grounding is introduced by joint_create.
+Set grounding on a root-child native Part, then solve and verify the mechanism atomically. Refused when the solve then cannot hold a joint (conflict). joint_create grounds A's Part when nothing is grounded, as the app does.
 
 ```json
 {
@@ -8111,7 +8111,7 @@ Set grounding on a root-child native Part, then solve and verify the mechanism a
 
 ## joint_create
 
-Create a native Rigid or Slider between exactly one current planar face on each of two root-child Parts, or a Revolute hinge between exactly one straight edge on each (the app's Joint tool with an edge picked). A must be grounded. Slider requires ungrounded B and axis.base_plane; XZ travels -Y. Revolute requires ungrounded B, refuses face anchors, axis and offset, and takes angle in degrees within (-180, 180]; the signed angle follows the edge frames, so read the reached pose from the result. Revolute mode as_built needs collinear edges (place the Part on the hinge first); mode align puts B's edge frame on A's, so the Part snaps onto the hinge. A later feature (push_face, fillet, chamfer, reorder) that moves or removes an anchored hinge edge on the current body is refused. as_built preserves the existing pose before solving. Anchors accept descriptions so batch needs no topology call. Optional offset is absolute Slider drive, including zero; optional limits {min,max} are set before it, so an offset past them is clamped and reported. Returns connectors, placements, native slot/drive/formula/limits and health; failures restore everything. For an edge-anchored joint the result adds a note: QymCAD.app reports its anchor as lost after opening the saved file until Edit > Rebuild all.
+Create a native Rigid or Slider between exactly one current planar face on each of two root-child Parts, or a Revolute hinge between exactly one straight edge on each (the app's Joint tool with an edge picked). With nothing grounded, A's Part is grounded, as in the app. Slider requires axis.base_plane; XZ travels -Y. Revolute refuses face anchors, axis and offset, and takes angle in degrees within (-180, 180]; the signed angle follows the edge frames, so read the reached pose from the result. Revolute mode as_built needs collinear edges (place the Part on the hinge first); mode align puts B's edge frame on A's, so the Part snaps onto the hinge. as_built preserves the existing pose before solving. Anchors accept descriptions so batch needs no topology call. Optional offset is absolute Slider drive, including zero; optional limits {min,max} are set before it, so a number past them is refused. Returns connectors, placements, native slot/drive/formula/limits and health; failures restore everything.
 
 ```json
 {
@@ -8120,8 +8120,8 @@ Create a native Rigid or Slider between exactly one current planar face on each 
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ObjRef",
-          "description": "Current body id or unique name. Its owner Part determines the connector's local coordinate frame."
+          "$ref": "#/$defs/BodyArg",
+          "description": "Current body id, {node, slot} or unique name. Its owner Part determines the connector's local coordinate frame."
         },
         "edge": {
           "anyOf": [
@@ -8211,6 +8211,33 @@ Create a native Rigid or Slider between exactly one current planar face on each 
       ],
       "type": "string"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "CreateLimits": {
       "additionalProperties": false,
       "properties": {
@@ -8265,20 +8292,13 @@ Create a native Rigid or Slider between exactly one current planar face on each 
         "number",
         "string"
       ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
     }
   },
   "additionalProperties": false,
   "properties": {
     "a": {
       "$ref": "#/$defs/Anchor",
-      "description": "Anchor on grounded root-child Part A: a planar face (Rigid/Slider) or a straight edge (Revolute)."
+      "description": "Anchor on root-child Part A: a planar face (Rigid/Slider) or a straight edge (Revolute)."
     },
     "angle": {
       "anyOf": [
@@ -8304,7 +8324,7 @@ Create a native Rigid or Slider between exactly one current planar face on each 
     },
     "b": {
       "$ref": "#/$defs/Anchor",
-      "description": "Anchor on a different root-child Part B; Slider/Revolute B must be ungrounded."
+      "description": "Anchor on a different root-child Part B, the Part that moves."
     },
     "kind": {
       "$ref": "#/$defs/AssemblyJointKind",
@@ -8326,7 +8346,7 @@ Create a native Rigid or Slider between exactly one current planar face on each 
       "description": "align aligns connector frames (a Revolute's B edge frame lands on A's, so the Part snaps onto the hinge);\nas_built captures the existing relative pose before the first solve (a Revolute then needs collinear edges)."
     },
     "name": {
-      "description": "Optional native joint label. Duplicate labels require ids when referenced later.",
+      "description": "Refused: QymCAD 0.2 names joints itself (\"Slider 1\"); use the returned id or name.",
       "type": [
         "string",
         "null"
@@ -8356,7 +8376,7 @@ Create a native Rigid or Slider between exactly one current planar face on each 
 
 ## joint_set
 
-Set absolute Slider offset in mm or Revolute angle in degrees (within (-180, 180]), or release the slot. Numeric offset clears a prior formula and writes a native drive. A formula persists natively and reasserts after app dragging on regeneration; release:'offset' or 'angle' clears both formula and drive and retains the pose. Exactly one action. A request outside the joint's limits is clamped as in the app and reported as clamped {joint, slot, requested, applied}, also on the step entry in a compact batch; the reached travel is checked against the applied value. Refused when this joint's limits or angle domain are faulty (limit_faults); faults of other joints do not block it.
+Set absolute Slider offset in mm or Revolute angle in degrees (within (-180, 180]), or release the slot. Numeric offset clears a prior formula and writes a native drive. A formula persists natively and reasserts after app dragging on regeneration; release:'offset' or 'angle' clears both formula and drive and retains the pose. Exactly one action. A number outside the joint's limits is refused, as in the app; a formula past them is held at the limit and reported as clamped {joint, slot, requested, applied}, also on the step entry in a compact batch.
 
 ```json
 {
@@ -8431,7 +8451,7 @@ Set absolute Slider offset in mm or Revolute angle in degrees (within (-180, 180
 
 ## joint_limits
 
-The app's Limits section of the joint box for a Slider's offset (mm) or a Revolute's angle (degrees, bounds within [-180, 180]; an angle bound must lie in (-180, 180]: -180 reads as 180): each bound is a tick plus a number or formula (formulas persist natively under min<slot>/max<slot> and follow parameters); a typed number is held to ±100000 as the app's fields are, a formula's value is not. Omitted keeps a bound, null ticks it off as the app does: the value goes and the formula stays dormant, read by nothing (reported as dormant_limit_formulas; a formula given again, or a bound ticked on in the app, makes it live again). A limit clamps a value as QymCAD does: a bound past the current travel moves the Part to it, and the result reports clamped {joint, slot, requested, applied}; at_limit lists {joint, slot} wherever it is reported. Refused: min above max, now or after a parameter edit that this joint's formulas read; a Rigid joint (no free slot). A joint that arrives with such limits (a file edited in the app) does not block edits that do not touch it; it is listed in limit_faults.
+The app's Limits section of the joint box for a Slider's offset (mm) or a Revolute's angle (degrees, bounds within [-180, 180]; an angle bound must lie in (-180, 180]: -180 reads as 180): each bound is a tick plus a number or formula (formulas persist natively and follow parameters); a typed number is held to ±100000 as the app's fields are, a formula's value is not. Omitted keeps a bound, null takes it off with its formula, as QymCAD 0.2 does. A limit clamps a value as QymCAD does: a bound past the current travel moves the Part to it, and the result reports clamped {joint, slot, requested, applied}; at_limit lists {joint, slot} wherever it is reported. Refused: min above max, now or after a parameter edit that this joint's formulas read; a Rigid joint (no free slot). A joint that arrives with such limits (a file edited in the app) does not block edits that do not touch it; it is listed in limit_faults.
 
 ```json
 {
@@ -8473,7 +8493,7 @@ The app's Limits section of the joint box for a Slider's offset (mm) or a Revolu
           "type": "null"
         }
       ],
-      "description": "Upper bound: number or native formula ticks the bound on; null ticks it off (its formula stays dormant); omitted keeps it."
+      "description": "Upper bound: number or native formula ticks the bound on; null takes it off; omitted keeps it."
     },
     "min": {
       "anyOf": [
@@ -8484,7 +8504,7 @@ The app's Limits section of the joint box for a Slider's offset (mm) or a Revolu
           "type": "null"
         }
       ],
-      "description": "Lower bound: number or native formula ticks the bound on; null ticks it off (its formula stays dormant); omitted keeps it."
+      "description": "Lower bound: number or native formula ticks the bound on; null takes it off; omitted keeps it."
     },
     "slot": {
       "anyOf": [
@@ -8535,7 +8555,7 @@ Delete one native joint and its unshared non-standalone auto-connectors while re
 
 ## part_instance
 
-The app's tree action Make a clone: a new root-child Part whose one native PartInstance body repeats the source Part's single solid body, so every edit of the source reaches it, while it is placed, grounded and jointed as a Part of its own. A clone of a clone repeats the original; the result reports part.instance_of. Without translation_mm the clone stands beside the source along X, as in the app. Refused unless the source has exactly one solid body (use part_copy for multi-body Parts) and while a history rollback is active. Later edits that would make a cloned source multi-body or bodiless, and any modelling inside a clone, are refused; edit the source part. A clone is removed as a whole Part with part_delete, as in the app.
+The app's tree action Make a clone: a new root-child Part whose one native PartInstance node repeats the source Part's body, so every edit of the source reaches it, while it is placed, grounded and jointed as a Part of its own. A clone of a clone repeats the original; the result reports part.instance_of. Without translation_mm the clone stands beside the source, clear of other bodies, as in the app. Edit the source part. A clone is removed as a whole Part with part_delete, as in the app.
 
 ```json
 {
@@ -8610,7 +8630,7 @@ The app's tree action Make a clone: a new root-child Part whose one native PartI
       "description": "Source root-child Part id or unique name."
     },
     "translation_mm": {
-      "description": "Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's own placement.",
+      "description": "Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's place beside the source.",
       "items": {
         "type": "number"
       },
@@ -8632,7 +8652,7 @@ The app's tree action Make a clone: a new root-child Part whose one native PartI
 
 ## part_copy
 
-The app's tree Copy then Paste here of a Part: a deep copy of every body with an independent recipe, so later feature edits of either Part do not reach the other; formulas are copied verbatim, so global parameters drive both. Sketch, feature and body names are copied verbatim, so later references to them by name become ambiguous: use ids (body_map) or rename. A copy of a clone is natively another clone (part.instance_of). Joints and connectors are not copied; grounding is, and a grounded copy is not placed (as part_place), so translation_mm is refused for a grounded source. Without translation_mm the copy stands exactly where the source stands, as in the app. During a history rollback the copied nodes land past the bar and build when the history is rolled forward. Returns copied_from and body_map [[source body, copy body], ...] for built bodies.
+The app's tree Copy then Paste here of a Part: a deep copy of every body with an independent recipe, so later feature edits of either Part do not reach the other; formulas are copied verbatim, so global parameters drive both. Sketch, feature and body names are copied verbatim, so later references to them by name become ambiguous: use ids (body_map) or rename. A copy of a clone is natively another clone (part.instance_of). Joints and connectors are not copied; grounding is, and a grounded copy is not placed (as part_place), so translation_mm is refused for a grounded source. Without translation_mm the copy stands beside the source, as the app pastes it. Returns copied_from and body_map [[source body, copy body], ...] for built bodies.
 
 ```json
 {
@@ -8707,7 +8727,7 @@ The app's tree Copy then Paste here of a Part: a deep copy of every body with an
       "description": "Source root-child Part id or unique name."
     },
     "translation_mm": {
-      "description": "Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's own placement.",
+      "description": "Optional parent-local translation [x,y,z] in mm, as part_place. Omitted keeps the app's place beside the source.",
       "items": {
         "type": "number"
       },
@@ -8729,7 +8749,7 @@ The app's tree Copy then Paste here of a Part: a deep copy of every body with an
 
 ## part_delete
 
-The app's tree Delete of a Part: removes a root-child Part with its bodies, sketches and datums, and every joint that touches it; the other Parts keep their placements (a Part moved by a deleted joint becomes free). If the deleted Part was active, the root becomes active, as in the app. The surviving Part's connector of a deleted joint and the deleted joint's formulas stay in the file; they are reported as native_leftovers and do not count as parameter users. Deleting a clone Part keeps its source. Refused: the root; a nested Part; a Part that is the source of clones (delete the clones first); an active history rollback; Parts in component patterns, mirrors, constraints or relations. Returns removed part/bodies/joints/connectors, native_leftovers, active_component, placements and diagnostics.
+The app's tree Delete of a Part: removes a root-child Part with its bodies, sketches and datums, and every joint that touches it; the other Parts keep their placements (a Part moved by a deleted joint becomes free). If the deleted Part was active, the root becomes active, as in the app. QymCAD 0.2 takes a deleted joint's connectors and formulas with it (native_leftovers stays empty). Deleting a clone Part keeps its source. Refused: the root; a nested Part; a Part that is the source of clones (delete the clones first). Returns removed part/bodies/joints/connectors, native_leftovers, active_component, placements and diagnostics.
 
 ```json
 {
@@ -8775,7 +8795,7 @@ The app's tree Delete of a Part: removes a root-child Part with its bodies, sket
 
 ## assembly_info
 
-Inspect the root tree, active component, native Parts/placements/grounding/owned bodies, clone links (instance_of on clones, instances on sources), connectors and ordered joints. Reports local/world transforms, actual travel axes, native slots/readings/drives/formulas/limits/limit formulas (live and dormant)/at_limit ({joint, slot} entries), clamped (drive formulas a limit holds and numeric drives a limit clamped in the last call), limit_faults (joints whose limits or drive the app accepts and the server will not build on) and separate faults/violations/conflict. Existing unsupported records are preserved and reported. Read-only.
+Inspect the root tree, active component, native Parts/placements/grounding/owned bodies, clone links (instance_of on clones, instances on sources), connectors and ordered joints. Reports local/world transforms, actual travel axes, native slots/readings/drives/formulas/limits/limit formulas/at_limit ({joint, slot} entries), clamped (drives a limit holds), limit_faults (joints whose limits or drive do not evaluate) and separate faults/violations/conflict. Existing unsupported records are preserved and reported. Read-only.
 
 ```json
 {

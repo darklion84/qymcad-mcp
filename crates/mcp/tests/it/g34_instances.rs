@@ -128,16 +128,20 @@ fn part_instance_and_part_copy_over_stdio_registered_batchable_undoable() {
     assert_eq!(undone["undone"]["tool"], "batch");
     assert_eq!(c.ok("doc_info", json!({}))["components"].as_array().unwrap().len(), 2);
 
-    // A refused step rolls the whole batch back.
+    // A refused step rolls the whole batch back. 0.1.1 refused a second body in a cloned source; a QymCAD 0.2 clone
+    // repeats every body of its source (`qymcad-rebuild/src/translate/copies.rs:304-309`), so the refused step here is the delete
+    // of a clone's source, which the server still refuses (F-154).
+    let before = c.ok("doc_info", json!({}));
     let (error, text) = c.tool(
         "batch",
         json!({"steps":[
             {"tool":"part_instance", "args":{"source":"knob", "name":"knob2"}},
             {"tool":"sketch_create", "args":{"plane":"XY", "name":"extra-sk"}},
             {"tool":"sketch_add", "args":{"sketch":"extra-sk", "entities":[{"type":"rect", "cx":25, "w":10, "h":10}]}},
-            {"tool":"extrude", "args":{"sketch":"extra-sk", "height":10, "op":"new_body"}}
+            {"tool":"extrude", "args":{"sketch":"extra-sk", "height":10, "op":"new_body"}},
+            {"tool":"part_delete", "args":{"part":"knob"}}
         ]}),
     );
-    assert!(error && text.to_string().contains("multi-body while instances"), "{text}");
-    assert_eq!(c.ok("doc_info", json!({}))["components"].as_array().unwrap().len(), 2);
+    assert!(error && text.to_string().contains("step 5") && text.to_string().contains("F-154"), "{text}");
+    assert_eq!(c.ok("doc_info", json!({})), before);
 }

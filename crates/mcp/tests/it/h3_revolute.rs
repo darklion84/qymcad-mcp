@@ -65,7 +65,8 @@ impl Drop for Client {
     }
 }
 
-fn z_edge(c: &mut Client, body: &str, x: f64, y: f64) -> u64 {
+/// Topology ids are decimal strings in QymCAD 0.2 (0.1.1: numbers); the id goes back as it came.
+fn z_edge(c: &mut Client, body: &str, x: f64, y: f64) -> Value {
     let topo = c.ok("topology", json!({"body":body}));
     let edges = topo["edges"].as_array().unwrap();
     let e = edges
@@ -75,7 +76,7 @@ fn z_edge(c: &mut Client, body: &str, x: f64, y: f64) -> u64 {
             e["kind"] == "line" && (m[0].as_f64().unwrap() - x).abs() < 1e-6 && (m[1].as_f64().unwrap() - y).abs() < 1e-6
         })
         .unwrap_or_else(|| panic!("no edge at ({x}, {y}): {topo}"));
-    e["id"].as_u64().unwrap()
+    e["id"].clone()
 }
 
 fn door_box(c: &mut Client) -> Vec<f64> {
@@ -104,40 +105,51 @@ fn revolute_door_over_stdio() {
     let eb = z_edge(&mut c, "leaf", -200.0, 9.0);
     let (error, text) = c.tool(
         "joint_create",
-        json!({"kind":"revolute", "mode":"as_built", "a":{"body":"side", "edge":[ea], "face":[1]}, "b":{"body":"leaf", "edge":[eb]}}),
+        json!({"kind":"revolute", "mode":"as_built", "a":{"body":"side", "edge":[ea], "face":["1"]}, "b":{"body":"leaf", "edge":[eb]}}),
     );
     assert!(error && text.as_str().unwrap().contains("exactly one of face or edge"), "{text}");
     let made = c.ok(
         "joint_create",
-        json!({"name":"hinge", "kind":"revolute", "mode":"as_built", "angle":-90, "limits":{"min":-110, "max":0},
+        json!({"kind":"revolute", "mode":"as_built", "angle":-90, "limits":{"min":-110, "max":0},
                "a":{"body":"side", "edge":[ea]}, "b":{"body":"leaf", "edge":[eb]}}),
     );
     assert_eq!(made["joint"]["kind"], "revolute", "{made}");
+    // QymCAD 0.2 names the joint itself (0.1.1 took name "hinge").
+    assert_eq!(made["joint"]["name"], "Revolute 1", "{made}");
     let b = door_box(&mut c);
     for (got, want) in b.iter().zip([-8.0, -600.0, 0.0, 10.0, -200.0, 700.0]) {
         assert!((got - want).abs() < 1e-4, "{b:?}");
     }
-    let r = c.ok("joint_set", json!({"joint":"hinge", "angle":-150}));
-    assert_eq!(r["clamped"]["applied"], -110.0, "{r}");
-    let (error, text) = c.tool("joint_set", json!({"joint":"hinge", "offset":10}));
+    // 0.1.1 clamped -150 to -110; QymCAD 0.2 refuses a number past a limit (`qymcad-ops/src/value_ops.rs:184`).
+    let (error, text) = c.tool("joint_set", json!({"joint":"Revolute 1", "angle":-150}));
+    assert!(error && text.as_str().unwrap().contains("outside the limits of this motion, from -110 to 0"), "{text}");
+    let (error, text) = c.tool("joint_set", json!({"joint":"Revolute 1", "offset":10}));
     assert!(error && text.as_str().unwrap().contains("no editable offset slot"), "{text}");
+    // 0.1.1 refused grounding the moving Part by its own rule F-159; QymCAD 0.2 grounds it, and the solve then
+    // cannot hold the hinge: refused as a conflict, the door unchanged.
     let (error, text) = c.tool("ground", json!({"part":"door", "grounded":true}));
-    assert!(error && text.as_str().unwrap().contains("F-159"), "{text}");
-    let (error, text) = c.tool("joint_limits", json!({"joint":"hinge", "min":-270}));
+    assert!(error && text.as_str().unwrap().contains("(conflict)"), "{text}");
+    assert_eq!(door_box(&mut c), b);
+    let (error, text) = c.tool("joint_limits", json!({"joint":"Revolute 1", "min":-270}));
     assert!(error && text.as_str().unwrap().contains("F-158"), "{text}");
 
     let batch = c.ok(
         "batch",
         json!({"steps":[
             {"tool":"param_set", "args":{"name":"swing", "value":45}},
-            {"tool":"joint_set", "args":{"joint":"hinge", "angle":"-swing"}},
-            {"tool":"joint_limits", "args":{"joint":"hinge", "slot":"angle", "min":-60}}
+            {"tool":"joint_set", "args":{"joint":"Revolute 1", "angle":"-swing"}},
+            {"tool":"joint_limits", "args":{"joint":"Revolute 1", "slot":"angle", "min":-60}}
         ]}),
     );
     assert_eq!(batch["ok"], true, "{batch}");
     assert_eq!(c.ok("assembly_info", json!({}))["joints"][0]["drive"][0], -45.0);
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "batch");
-    assert_eq!(c.ok("assembly_info", json!({}))["joints"][0]["drive"][0], -110.0);
-    let r = c.ok("joint_set", json!({"joint":"hinge", "release":"angle"}));
+    assert_eq!(c.ok("assembly_info", json!({}))["joints"][0]["drive"][0], -90.0);
+    let r = c.ok("joint_set", json!({"joint":"Revolute 1", "release":"angle"}));
     assert_eq!(r["drive"], json!([null, null, null]), "{r}");
+    // Released, the door stays where the drive put it (the reached pose is written as its placement).
+    for (got, want) in door_box(&mut c).iter().zip(&b) {
+        assert!((got - want).abs() < 1e-4, "{b:?}");
+    }
+    assert!((r["read"].as_f64().unwrap() + 90.0).abs() < 1e-6, "{r}");
 }

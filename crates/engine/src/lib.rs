@@ -23,7 +23,9 @@ mod import_files;
 mod import_tool;
 mod info;
 mod instances;
+mod joints;
 mod measure;
+mod mechanism;
 mod mesh_import;
 mod mesh_recognise;
 mod modifiers;
@@ -62,7 +64,6 @@ mod value;
 pub use appearance::{AppearanceBody, AppearanceResult, AppearanceScope};
 pub use assembly::{
     AnchorPick, AssemblyJointKind, JointAnchor, JointCreate, JointLimits, JointMode, JointRef, JointSlot, LimitEdit, PartRef, PartRotation,
-    EDGE_ANCHOR_NOTE,
 };
 pub use body_boolean::{BodyBooleanOptions, BodyBooleanResult, BooleanOp};
 pub use datum_axis::{AxisSpec, DatumAxisInfo};
