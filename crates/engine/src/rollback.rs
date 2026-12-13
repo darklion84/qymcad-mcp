@@ -65,16 +65,16 @@ impl Session {
             BarAt::StartOf(_) => RollbackBar::AtStart,
             _ => RollbackBar::AtEnd,
         };
-        let unchanged = self.native.read().doc().timeline().bar(part) == bar;
+        let before = self.native.read().doc().timeline().bar(part);
         let marks = self.body_marks_before();
-        if !unchanged {
+        if before != bar {
             let arguments = serde_json::json!({"after":after,"position":position});
             self.edit(&OpRequest::Timeline(TimelineOp::SetBar(target)), "history_rollback", arguments)?;
             self.refresh_volumes();
         }
         Ok(RollbackResult {
             marker: self.rollback_info().ok_or_else(|| Error::Internal("the active part went away".into()))?,
-            changed: !unchanged,
+            changed: self.native.read().doc().timeline().bar(part) != before,
             lost_body_metadata: self.lost_body_metadata(marks),
             rebuild: self.current_rebuild(),
         })
@@ -115,7 +115,9 @@ impl Session {
                 }
             }
             let above = before.map_or_else(|| "position:\"start\"".to_owned(), |op| format!("after {}", label(op)));
-            let below = next.map_or_else(|| "position:\"end\"".to_owned(), |op| format!("after {}", label(op)));
+            let below = next
+                .filter(|op| Some(op) != operations.last())
+                .map_or_else(|| "position:\"end\"".to_owned(), |op| format!("after {}", label(op)));
             let kind = if matches!(node.kind, qymcad_doc::FeatureKind::Sketch(_)) { "sketch" } else { "datum" };
             return Err(Error::Invalid(format!(
                 "the rollback marker cannot stand after {kind} {}: in QymCAD 0.2 sketches and datums are outside the history \

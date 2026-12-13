@@ -80,7 +80,9 @@ fn hole_sketch_schema_and_branch_refusals_preserve_archive() {
         assert!(schema["properties"][field].is_object(), "missing {field}");
     }
     let description = hole["description"].as_str().unwrap();
-    assert!(description.contains("unnamed") && description.contains("stale"));
+    // QymCAD 0.2 drills sketch points natively: the 0.1.1 staleness and datum-support caveats are gone (A6).
+    assert!(!description.contains("unnamed") && !description.contains("parameterized/named datum"), "{description}");
+    assert!(description.contains("every isolated point"), "{description}");
     let path = crate::scratch::path("a4-mcp-branches.qcad");
     let before = archive(&mut r, &path);
     for args in [

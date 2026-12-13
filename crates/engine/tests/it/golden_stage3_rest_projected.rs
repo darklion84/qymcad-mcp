@@ -205,12 +205,8 @@ fn a_changed_projected_spline_source_moves_its_copies() {
     moved(&mut s, "v", 8.0);
     assert_eq!(attached(&s, sk), projection.entities.len());
     close(body(&s, base).volume.unwrap(), 200.0, 1e-6, "stock at v 8");
-    // The projection is approximate: QymCAD lays a curved edge as a spline through points of its mesh, refined until
-    // every mesh point stands within SAG_MAX = 0.05 mm of it (qymcad-rebuild/src/project.rs:294-307,
-    // qymcad-math/src/tol.rs:96); the mesh stands within the same sag of the edge. The area between edge and
-    // projection is then at most 2 * 0.05 mm along the spline (shorter than 30 mm: two chords of hypot(10, 8) = 12.8
-    // and the bulge), so a projected prism (height 2) lies within 2 * 0.1 * 30 = 6 mm³ of the stock's 200: the
-    // projection that followed the change and one laid fresh at v 8 alike.
+    // QymCAD fits a spline to mesh samples (project.rs:294-307). The 6 mm³ tolerance is empirical:
+    // SAG_MAX is checked at the samples and the sampler has a cap. Keep the independent 200 mm³ stock reference.
     let one = body(&s, alone).volume.unwrap();
     close(one, 200.0, 6.0, "one projection of the v 8 profile against its source");
     let edges = top_edges(&mut s, base, -100.0, 100.0);
@@ -218,7 +214,18 @@ fn a_changed_projected_spline_source_moves_its_copies() {
     s.sketch_project(fresh, base, &edges).unwrap();
     let fresh = extrude(&mut s, fresh, None);
     close(body(&s, fresh).volume.unwrap(), 200.0, 6.0, "a fresh projection of the v 8 profile against its source");
-    // After the change the copies are not exact images of the re-laid projection (observed 3 * 199.16 against
-    // 200.32 alone): each copy is held to the same sag bound against the source, not to the projection's number.
     close(body(&s, follower).volume.unwrap(), 3.0 * 200.0, 3.0 * 6.0, "three copies of the v 8 profile against the source");
+    let contours = s.sketch_detail(sk).unwrap().summary.contours;
+    assert_eq!(contours.len(), 3);
+    for contour in contours {
+        let (piece, _) = s
+            .extrude(
+                &serde_json::from_value(serde_json::json!({
+                    "sketch":sk,"height":2,"profiles":[contour.id],"op":"new_body"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        close(body(&s, piece).volume.unwrap(), 200.0, 6.0, "each projected piece against the source");
+    }
 }

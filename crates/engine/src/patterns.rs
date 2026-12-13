@@ -11,8 +11,7 @@ use crate::topology::Axis;
 use crate::value::Num;
 use crate::{BodyId, Id};
 
-/// Most copies one array may make at creation, all directions multiplied (the old server's cap). QymCAD 0.2's own
-/// limit (`MAX_PATTERN_INSTANCES`, 10000) governs later parameter edits.
+/// Most copies one array may make across all directions (the old server's cap).
 pub(crate) const MAX_ARRAY_COPIES: u64 = 1000;
 
 /// One direction of a linear array: the step between copies and how many copies (the original included).
@@ -81,10 +80,7 @@ impl Session {
             return Err(Error::Invalid("an array needs at least 2 copies".into()));
         }
         check_total(u64::from(n))?;
-        let degrees = self.eval_num(angle)?;
-        if degrees.is_nan() || degrees <= 0.0 || degrees > 360.0 {
-            return Err(Error::Invalid(format!("angle must be in (0, 360], got {degrees}")));
-        }
+        circular_angle(self.eval_num(angle)?)?;
         if let Some(AxisRef::SketchX | AxisRef::SketchY | AxisRef::Line(_)) = axis {
             return Err(Error::Invalid("a sketch axis or line only works for revolve; give a world axis, a face or a datum axis".into()));
         }
@@ -188,13 +184,43 @@ impl Session {
     }
 }
 
+pub(crate) fn circular_angle(value: f64) -> Result<f64> {
+    if !(1.0..=360.0).contains(&value) {
+        return Err(Error::Invalid(format!("angle must be in [1, 360], got {value}")));
+    }
+    Ok(value)
+}
+
 fn zero_vector() -> XyzValues {
     XyzValues { x: Value::literal(0.0), y: Value::literal(0.0), z: Value::literal(0.0) }
 }
 
-fn check_total(total: u64) -> Result<()> {
+pub(crate) fn check_total(total: u64) -> Result<()> {
     if total > MAX_ARRAY_COPIES {
         return Err(Error::Invalid(format!("{total} copies; an array makes at most {MAX_ARRAY_COPIES}")));
     }
     Ok(())
+}
+
+impl Session {
+    /// Computed instance counts on the new authored head, before the queued array rebuild.
+    pub(crate) fn array_copy_faults(&self) -> std::collections::BTreeMap<Id, u64> {
+        let read = self.native.read();
+        let evaluation = read.head().evaluation.as_ref();
+        let count = |value: &Value| value.input().number(evaluation).ok().map(|n| n.round().max(1.0) as u64);
+        read.doc()
+            .timeline()
+            .in_order()
+            .filter_map(|node| {
+                let total = match &node.kind {
+                    FeatureKind::LinearArray(spec) => {
+                        count(&spec.first.count)?.saturating_mul(count(&spec.second.count)?).saturating_mul(count(&spec.third.count)?)
+                    }
+                    FeatureKind::CircularArray(spec) => count(&spec.count)?,
+                    _ => return None,
+                };
+                (total > MAX_ARRAY_COPIES).then_some((node.id.raw(), total))
+            })
+            .collect()
+    }
 }

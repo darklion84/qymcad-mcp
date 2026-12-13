@@ -49,7 +49,7 @@ pub struct ExtrudeArgs {
     /// Distance, mm (number or expression). Not needed with `through`.
     #[serde(default)]
     pub height: Option<Num>,
-    /// Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Checked only here: QymCAD 0.2 keeps it signed on later parameter/dimension edits, as the app does (a negative value lifts the body off the sketch plane). Omit for one side.
+    /// Second-side length in mm (number or expression), finite and greater than 1e-9. Gives native Two sides: normal spans [-down, height], reverse [-height, down]. Excludes symmetric and through. Later edits may be negative, with |down| > 1e-9. Omit for one side.
     #[serde(default)]
     pub down: Option<Num>,
     /// add (default; creates the first body), cut, intersect, new_body.
@@ -85,7 +85,7 @@ pub struct RevolveArgs {
     pub profiles_at: Option<Vec<[Num; 2]>>,
     /// The axis to revolve about; must lie in the sketch plane and must not cross the profile: "sketch_x" /
     /// "sketch_y", {"line": <line id of this sketch>}, "X"/"Y"/"Z", {"origin", "dir"}, {"face", "body"?}
-    /// (axis of a round face) or {"datum": <id>}.
+    /// (round face) or {"datum": <id>}. XYZ and manual axes use the Part frame.
     pub axis: AxisArg,
     /// Degrees, (0, 360] (number or expression). Default 360.
     #[serde(default)]
@@ -263,7 +263,6 @@ pub struct HoleArgs {
     #[serde(default)]
     pub face: Option<SelArg>,
     /// Sketch id or name: drills every isolated point along the negative sketch normal. Excludes face, at and offset.
-    /// Saved dependency metadata rebuilds global/named coordinate edits; unnamed in-app dimension edits leave holes stale.
     #[serde(default)]
     pub sketch: Option<ObjRef>,
     /// Isolated point ids of the sketch. Default every eligible point. Native drilling uses all points: an explicit
@@ -614,11 +613,11 @@ pub struct CircularArrayArgs {
     /// Number of copies including the original (number or expression). At most 1000 copies per array in total
     /// (all directions multiplied), also when a parameter edit changes it.
     pub count: Num,
-    /// Degrees, (0, 360] (default 360). 360 is a full turn: copies 360/count apart. A smaller angle is the span:
+    /// Degrees, [1, 360] (default 360). At least 359.9° is a full turn, with copies 360/count apart. Otherwise:
     /// copies angle/(count−1) apart, the last one at the angle (QymCAD's rule).
     #[serde(default = "full_turn")]
     pub angle: Num,
-    /// Default: world Z through the origin.
+    /// XYZ and manual axes use Part coordinates. Default: Part Z.
     #[serde(default)]
     pub axis: Option<AxisArg>,
     /// Name for the new feature, usable as its id; numeric names are refused.
@@ -912,7 +911,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "hole",
-            concat!("Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or countersink; blind (`depth`) or `through`. `at`/`offset` are face-only; `points`/`flip` are sketch-only. The face may be described ({\"facing\": \"+z\"}, {\"of_feature\": \"plate\", \"role\": \"cap_end\"}): it is stored as the app's pick, frozen to the persistent face id it matched. `at` is a world point. A sketch hole uses every isolated point along the negative sketch normal (`flip` reverses); optional `points` must list ALL eligible ids exactly once, and every point must retain a nonzero bore face or the call refuses atomically, naming it. Sketch placement supports world/fixed datum frames and stock-lineage face hosts; parameterized/named datum, projected marker or independent face support is refused. The whole named-expression source graph must be free of reference (non-driving) measurements; the refusal names the measurement. Global parameters, driving dimensions and named driving Point coordinates stay allowed. Persisted sketch dependency metadata covers global and named edits; unnamed in-app sketch dimension edits leave holes stale: reopen and save through the engine to refresh. `through` stores a fixed 10000 mm depth; a span over 10000 mm is refused, and an explicit depth edit switches to blind. Later stock growth in the app can make a through hole blind. Sketch holes refuse off_u/off_v dimension edits. Refused on a sheet.", stale!()),
+            concat!("Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or countersink; blind (`depth`) or `through`. `at`/`offset` are face-only; `points`/`flip` are sketch-only. The face may be described ({\"facing\": \"+z\"}, {\"of_feature\": \"plate\", \"role\": \"cap_end\"}): it is stored as the app's pick, frozen to the persistent face id it matched. `at` is a world point. A sketch hole uses every isolated point along the negative sketch normal (`flip` reverses); optional `points` must list ALL eligible ids exactly once, and every point must retain a nonzero bore face or the call refuses atomically, naming it. `through` stores a fixed 10000 mm depth; a span over 10000 mm is refused, and an explicit depth edit switches to blind. Later stock growth in the app can make a through hole blind. Sketch holes refuse off_u/off_v dimension edits. Refused on a sheet.", stale!()),
             |st, a: HoleArgs| {
                 let s = st.doc()?;
                 let depth = match (a.depth, a.through) {
@@ -1203,7 +1202,7 @@ pub fn tools() -> Vec<Tool> {
         tool(
             "circular_array",
             concat!(
-                "Copy the WHOLE body `count` times about an axis (default world Z), including all existing holes and cuts. \
+                "Copy the WHOLE body `count` times about an axis (default Part Z), including all existing holes and cuts. \
                  The result is one body. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at \
                  expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut \
                  without copying the stock.",

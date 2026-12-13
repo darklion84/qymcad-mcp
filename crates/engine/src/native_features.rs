@@ -10,6 +10,17 @@ use qymcad_ops::{ChangeFeature, DatumShape, FeatureOp, NewDatum, NewFeature, OpR
 use qymcad_rebuild::BodyKey;
 use serde_json::json;
 
+pub(crate) fn extrude_down(value: f64, creation: bool) -> Result<f64> {
+    let length = if creation { value } else { value.abs() };
+    if !length.is_finite() || length <= 1e-9 {
+        let quantity = if creation { "down" } else { "|down|" };
+        return Err(Error::Invalid(format!(
+            "{quantity} must be finite and greater than 1e-9, got {value}; recreate the feature to return to one side"
+        )));
+    }
+    Ok(value)
+}
+
 impl Session {
     pub(crate) fn require_current_body(&self, id: BodyId) -> Result<BodyKey> {
         let key = self.body_key(id)?;
@@ -84,6 +95,11 @@ impl Session {
             PlaneRef::Face { body, face } => {
                 let key = self.modifier_source(Some(body))?;
                 let picked = self.explicit_datum_pick(key, Element::Faces, face)?;
+                let read = self.native.read();
+                let kind = read.derived().body(key).and_then(|b| b.surfaces.get(&qymcad_doc::NameId::from_bits(face.0)));
+                if kind != Some(&qymcad_kernel_port::SurfaceKind::Plane) {
+                    return Err(Error::Invalid(format!("face {face} of body {body} is not planar")));
+                }
                 (OffsetBase::Face(picked), self.datum_body(part, key)?)
             }
         };
@@ -129,12 +145,7 @@ impl Session {
                 return Err(Error::Invalid("`down` cannot be combined with `through` or symmetric direction".into()));
             }
             (Some(down), Some(first)) => {
-                let d = self.eval_num(down)?;
-                if !d.is_finite() || d <= 1e-9 {
-                    return Err(Error::Invalid(format!(
-                        "down must be finite and greater than 1e-9, got {d}; recreate the feature to return to one side"
-                    )));
-                }
+                extrude_down(self.eval_num(down)?, true)?;
                 let second = Value::typed(down.input()?);
                 Extent::TwoSides { first, second }
             }

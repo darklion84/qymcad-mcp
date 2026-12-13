@@ -70,11 +70,11 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Optio
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RollbackArgs {
-    /// Timeline node id/name to keep active immediately before the marker. Includes sketches and datums; the last node means end.
+    /// Timeline node id/name to keep active immediately before the marker. Operations only; the last means end.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "ObjRef")]
     after: Option<ObjRef>,
-    /// Move to "start" (no active nodes) or "end" (entire timeline). Supply exactly one of after or position; no numeric indexes.
+    /// Move to "start" (sketches/datums stay active) or "end". Supply exactly one of after or position; no numeric indexes.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String")]
     position: Option<String>,

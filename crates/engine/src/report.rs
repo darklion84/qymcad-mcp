@@ -183,10 +183,12 @@ pub(crate) struct Health {
     cascade: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
     /// Every timeline node.
     known: std::collections::BTreeSet<qymcad_doc::Id<Node>>,
-    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::face_edit_ranges`]), and Split faces
+    /// Draft angles and plate thicknesses outside the old server's rules ([`Session::feature_ranges`]), and Split faces
     /// nodes that split nothing ([`Session::split_face_faults`]).
     ranges: std::collections::BTreeSet<(qymcad_doc::Id<Node>, String)>,
     /// The new pieces of every built Split faces node ([`Session::split_face_cuts`]).
+    splits: crate::split::SplitBounds,
+    array_sizes: BTreeMap<Id, u64>,
     cuts: BTreeMap<qymcad_doc::Id<Node>, std::collections::BTreeSet<u64>>,
     /// Joints the last solve could not hold (`RuleState::Conflict`, `qymcad-rebuild/src/holding.rs:84`). QymCAD 0.2
     /// shows such a joint and leaves it; the server refuses an edit that makes one, as the 0.1.1 server refused a
@@ -217,7 +219,9 @@ impl Session {
             axes: self.axis_sources(),
             cascade: self.suppressed_cascade(),
             known: read.doc().timeline().order().iter().copied().collect(),
-            ranges: self.face_edit_ranges().into_iter().chain(self.split_face_faults()).collect(),
+            ranges: self.feature_ranges().into_iter().chain(self.split_face_faults()).collect(),
+            splits: self.split_bounds(),
+            array_sizes: self.array_copy_faults(),
             cuts: self.split_face_cuts(),
             conflicts: self.joint_conflicts(),
         }
@@ -255,6 +259,10 @@ impl Session {
     }
 
     pub(crate) fn check_health(&self, before: &Health) -> Result<()> {
+        self.check_health_at_boundary(before, false)
+    }
+
+    pub(crate) fn check_health_at_boundary(&self, before: &Health, batch: bool) -> Result<()> {
         let now = self.health();
         let mut problems: Vec<_> = now
             .faults
@@ -266,7 +274,7 @@ impl Session {
             now.nodes
                 .iter()
                 .filter(|(id, outcome)| before.nodes.get(id) != Some(outcome))
-                .filter(|(id, _)| !(now.cascade.contains(*id) && before.known.contains(*id)))
+                .filter(|(id, _)| !(now.cascade.contains(*id) && (batch || before.known.contains(*id))))
                 .filter(|(id, _)| {
                     !now.faults.iter().any(|row| {
                         aborts_edit(row.notice.tone) && row.source == FaultSource::Node { node: **id } && !before.faults.contains(row)
@@ -308,6 +316,12 @@ impl Session {
             let message = format!("hole point {point} produced no non-zero-area bore face");
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
         }));
+        problems.extend(self.split_identity_changes(&before.splits, &now.splits));
+        for (id, total) in now.array_sizes.iter().filter(|(id, count)| before.array_sizes.get(id) != Some(*count)) {
+            if let Err(error) = crate::patterns::check_total(*total) {
+                problems.push(format!("{} ({id}): {error}", self.node_name(*id)));
+            }
+        }
         if problems.is_empty() {
             Ok(())
         } else {

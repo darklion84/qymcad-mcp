@@ -131,3 +131,203 @@ fn f7_a_failing_reply_read_takes_the_edit_back() {
     assert_eq!(s.native.read().doc().sketches().len(), 1, "no drawing landed");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn review2_history_budget_rolls_back_calls_and_batches_without_losing_undo() {
+    for batch in [false, true] {
+        let mut s = Session::new_part().unwrap();
+        s.param_set("kept", &1.0.into()).unwrap();
+        let key = s.native.read().head().key;
+        let depth = s.native.read().names().undo.len();
+        s.history.step_limit = Some(2);
+        let steps = |s: &mut Session| {
+            s.param_set("first", &2.0.into())?;
+            s.param_set("second", &3.0.into())?;
+            Ok(())
+        };
+        let rejected = if batch {
+            let mut snapshot = s.begin_tool_edit().unwrap();
+            snapshot.record_call("batch", json!({"steps":[{},{}]}));
+            let result = steps(&mut s);
+            s.finish_tool_edit(snapshot, result.is_ok()).unwrap();
+            result
+        } else {
+            s.edit_group("test_multi_step", json!(null), steps)
+        };
+        assert!(rejected.unwrap_err().to_string().contains("native history step budget exhausted"));
+        assert_eq!(s.native.read().head().key, key);
+        assert_eq!(s.native.read().names().undo.len(), depth);
+        assert_eq!(s.params().len(), 1);
+        assert_eq!(s.undo().unwrap().call.unwrap().tool, "param_set");
+        assert!(s.params().is_empty());
+    }
+}
+
+fn tube(s: &mut Session, base: f64) -> Id {
+    let mut sections = Vec::new();
+    for dist in [base, base + 10.] {
+        let plane = s.plane_offset_tilt(&xy(), &dist.into(), &0.0.into(), &0.0.into(), &0.0.into(), None).unwrap().0;
+        let sketch = s.sketch_create(&PlaneRef::Plane(plane), None).unwrap();
+        s.sketch_rectangle(sketch, &serde_json::from_value(json!({"w":20,"h":16})).unwrap()).unwrap();
+        sections.push(LoftSection { sketch, profile: None });
+    }
+    s.loft(&Loft { sections, ruled: true, op: Op::NewBody, target: None, surface: true, name: Some("tube".into()) }).unwrap().0
+}
+
+fn positive_x() -> Sel {
+    Sel::Facing { dir: [1., 0., 0.], tol_deg: 1. }
+}
+
+#[test]
+fn review2_inward_thickening_welds_one_solid_and_keeps_the_sheet() {
+    let mut s = Session::new_part().unwrap();
+    let sketch = s.sketch_create(&xy(), None).unwrap();
+    s.sketch_rectangle(sketch, &serde_json::from_value(json!({"w":40,"h":40})).unwrap()).unwrap();
+    s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":10})).unwrap()).unwrap();
+    let sheet = tube(&mut s, 10.);
+    let before = s.result_bodies().into_iter().find(|b| b.id == sheet).unwrap();
+    let (plate, report) = s.thicken(Some(sheet.into()), &positive_x(), &(-1.0).into(), None).unwrap();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.bodies.len(), 2);
+    let unchanged = report.bodies.iter().find(|b| b.id == sheet).unwrap();
+    assert_eq!(unchanged, &before);
+    let solid = report.bodies.iter().find(|b| b.id == plate).unwrap();
+    assert!((solid.volume.unwrap() - 16680.).abs() < 1e-6, "{solid:?}");
+    for (got, expected) in solid.bbox.iter().zip([-20., -20., 0., 20., 20., 20.]) {
+        assert!((got - expected).abs() < 1e-6, "{solid:?}");
+    }
+    let key = s.body_key(plate.into()).unwrap();
+    assert_eq!(s.shells[&key], (1, 1), "native shell and connected solid counts");
+}
+
+#[test]
+fn review2_inward_sheet_thickness_allows_rollback_and_suppress() {
+    let mut s = Session::new_part().unwrap();
+    let sheet = tube(&mut s, 0.);
+    s.thicken(Some(sheet.into()), &positive_x(), &(-1.0).into(), None).unwrap();
+    let before = s.result_bodies();
+    let out = s.history_rollback(None, Some("start")).unwrap();
+    assert!(out.rebuild.bodies.is_empty());
+    assert!(out.rebuild.errors.is_empty());
+    s.history_rollback(None, Some("end")).unwrap();
+    assert_eq!(s.result_bodies(), before);
+    let suppressed = s.feature_suppress(sheet, true).unwrap();
+    assert!(suppressed.rebuild.bodies.is_empty());
+    assert!(suppressed.rebuild.errors.is_empty());
+    s.undo().unwrap();
+    assert_eq!(s.result_bodies(), before);
+}
+
+#[test]
+fn review2_thickening_a_sheet_in_a_mesh_part_creates_an_independent_plate() {
+    use qymcad_ops::{ImportScale, Imported, LandImport, LandOp, MeshPieceRead, MeshTree, SourceFile};
+    use qymcad_session::{ContextChange, Navigated};
+    let mut s = Session::new_part().unwrap();
+    let root = s.native.read().doc().root();
+    // A native embedded OBJ piece, as in an opened document with a mesh as the Part's body.
+    let bytes = b"v 30 0 0\nv 32 0 0\nv 30 2 0\nf 1 2 3\n";
+    let import = OpRequest::Land(LandOp::Import(LandImport {
+        source: SourceFile { file_name: "triangle.obj".into(), extension: "obj".into(), bytes: bytes.as_slice().into(), side: vec![] },
+        imported: Imported::Mesh(MeshTree {
+            pieces: vec![MeshPieceRead {
+                name: Some("triangle".into()),
+                place: qymcad_math::Placement::IDENTITY,
+                item: qymcad_doc::SourceItem { index: 0 },
+                colour: None,
+                triangles: None,
+            }],
+        }),
+        scale: ImportScale::AsFile,
+        into: root,
+        shown: Default::default(),
+    }));
+    let made = s.edit(&import, "test_import", json!(null)).unwrap();
+    let part = made.iter().find_map(|id| if let qymcad_doc::AnyId::Component(part) = id { Some(*part) } else { None }).unwrap();
+    s.native.navigate(ContextChange::Leave);
+    assert_eq!(s.native.navigate(ContextChange::Enter(part)), Navigated::Moved);
+    let sheet = tube(&mut s, 0.);
+    let mesh = s.native.read().derived().part_body(part).unwrap();
+    assert_eq!(s.native.read().derived().body(mesh).unwrap().sheet, qymcad_rebuild::Sheetness::Mesh);
+    let (_, report) = s.thicken(Some(sheet.into()), &positive_x(), &(-1.0).into(), None).unwrap();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.bodies.len(), 3);
+    assert!(report.bodies.iter().any(|b| b.body_id() == mesh.into()));
+    assert!(report.bodies.iter().any(|b| b.id == sheet && b.sheet));
+    assert!(report.bodies.iter().any(|b| b.volume.is_some_and(|v| (v - 680.).abs() < 1e-6)));
+}
+
+#[test]
+fn review2_split_trial_timeout_precedes_apply_and_leaves_the_next_trial_free() {
+    let mut s = Session::new_part().unwrap();
+    let solid = block(&mut s);
+    let options = SplitOptions { body: Some(solid.into()), plane: xy(), offset: 5.0.into(), name: None, piece_names: None };
+    let before = s.native.read().head().key;
+    crate::split::TRIAL_TIMEOUT.with(|limit| limit.set(Some(std::time::Duration::ZERO)));
+    let result = s.split(&options);
+    crate::split::TRIAL_TIMEOUT.with(|limit| limit.set(None));
+    assert!(result.unwrap_err().to_string().contains("preview timed out"));
+    assert_eq!(s.native.read().head().key, before);
+    let accepted = s.split(&options).unwrap();
+    assert_eq!(accepted.pieces.len(), 2);
+    assert_eq!(s.undo().unwrap().call.unwrap().tool, "split");
+}
+
+#[test]
+fn review2_thread_has_an_open_groove_in_the_middle_of_the_stock() {
+    use qymcad_math::{AxisLine, Point3, Unit3};
+    use qymcad_scene::{DocCurves, Editing, RayStart, SceneCache, SceneInput, SceneRay, ShowRules};
+    let mut s = Session::new_part().unwrap();
+    let sk = s.sketch_create(&xy(), None).unwrap();
+    s.sketch_circle(sk, &0.0.into(), &0.0.into(), &8.0.into(), false).unwrap();
+    let rod = s.extrude(&serde_json::from_value(json!({"sketch":sk,"height":20})).unwrap()).unwrap().0;
+    let rim = Sel::Extreme { axis: Axis::Z, max: false };
+    let thread =
+        s.thread(Some(rod), &rim, &ThreadOptions { size: Some("M8".into()), length: 20.0.into(), ..ThreadOptions::default() }).unwrap();
+    assert!(thread.rebuild.errors.is_empty());
+    let body = &thread.rebuild.bodies[0];
+    let land = 4. - thread.radial_relief;
+    assert!((body.bbox[0] + land).abs() < 0.02 && (body.bbox[3] - land).abs() < 0.02, "{body:?}");
+    assert!((body.bbox[2]).abs() < 1e-6 && (body.bbox[5] - 20.).abs() < 1e-6, "{body:?}");
+
+    // Trapezoidal approximation of the ISO groove section, neglecting the rounded root and end chamfers.
+    let p = 1.25;
+    let depth = 0.613_434 * p + 0.2;
+    let half = 0.49 * p;
+    let root = half - depth * 30f64.to_radians().tan();
+    let removed = std::f64::consts::TAU * (land - depth / 2.) * (half + root) * depth * 20. / p;
+    let expected = std::f64::consts::PI * land * land * 20. - removed;
+    assert!((body.volume.unwrap() - expected).abs() < 75., "volume {:?}, approximate {expected}", body.volume);
+
+    let read = s.native.read();
+    let palette = qymcad_scheme::light();
+    let input = SceneInput {
+        doc: read.state(),
+        derived: read.derived(),
+        context: read.context(),
+        editing: Editing::Nothing,
+        section: None,
+        tool_looks: &[],
+        show: ShowRules::default(),
+        hand: &[],
+        palette: &palette,
+        curves: &DocCurves::new(read.derived()),
+        carried: &[],
+    };
+    let scene = qymcad_scene::scene_of(&input, &mut SceneCache::default());
+    let section: Vec<_> = (0..32)
+        .map(|i| {
+            let z = 9. + p * f64::from(i) / 32.;
+            let ray = SceneRay {
+                line: AxisLine { origin: Point3 { x: 6., y: 0., z }, direction: Unit3::X.reversed() },
+                start: RayStart::From { t: 0. },
+            };
+            scene.cast(ray, &|_| true).hit.unwrap()
+        })
+        .collect();
+    let named: std::collections::BTreeSet<_> = section.iter().filter_map(|hit| hit.face).collect();
+    assert!(named.len() >= 2, "{named:?}");
+    let radii = section.iter().map(|hit| hit.at.x);
+    let high = radii.clone().fold(f64::NEG_INFINITY, f64::max);
+    let low = radii.fold(f64::INFINITY, f64::min);
+    assert!((high - land).abs() < 0.08 && (low - (land - depth)).abs() < 0.14, "groove section radius {low}..{high}");
+}

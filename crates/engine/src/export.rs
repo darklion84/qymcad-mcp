@@ -151,9 +151,10 @@ pub struct ExportedBody {
 }
 
 use crate::files::{file_error, ordinary_file, publish_staged, Scratch};
+use crate::history::Boundary;
 use crate::session::words;
 use crate::session::NATIVE_UNDO_CAP;
-use qymcad_doc::{BodyRef, UndoOutcome, Visibility};
+use qymcad_doc::{BodyRef, Visibility};
 use qymcad_io::FormatId;
 use qymcad_kernel_port::{Answer, Question};
 use qymcad_math::Length;
@@ -201,14 +202,11 @@ impl Session {
                 self.result_bodies().iter().map(|b| b.body_id()).filter(|id| !eligible.iter().any(|k| BodyId::from(*k) == *id)).collect();
             (eligible, skipped)
         };
-        let Some(bodies) = bodies else {
-            if !visible_only && !skipped_hidden.is_empty() {
-                return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
-            }
-            return self.export_shown(format, path, quality, skipped_hidden);
-        };
+        if bodies.is_none() && !visible_only && !skipped_hidden.is_empty() {
+            return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
+        }
         let mut listed = Vec::new();
-        for id in bodies {
+        for id in bodies.into_iter().flatten() {
             let key = self.require_current_body(*id)?;
             if !eligible.contains(&key) {
                 if !visible_only {
@@ -220,12 +218,24 @@ impl Session {
         }
         // QymCAD 0.2 writes the shown set (`export_set`): the shown bodies left out of the list are hidden for the write
         // by the tree's own visibility request and the step is taken back after it, whatever the write did.
-        let others: Vec<BodyKey> = eligible.into_iter().filter(|key| !listed.contains(key)).collect();
-        self.with_bodies_hidden(&others, |s| s.export_shown(format, path, quality, skipped_hidden))
+        let others: Vec<BodyKey> = eligible.into_iter().filter(|key| bodies.is_some() && !listed.contains(key)).collect();
+        let stage = Scratch::in_dir(self.scratch.path())?;
+        let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
+        let report = self.with_bodies_hidden(&others, |s| s.export_shown(format, path, &staged, quality, skipped_hidden))?;
+        ordinary_file(path)?;
+        publish_staged(&staged, path, None)?;
+        Ok(report)
     }
 
-    /// Write the shown bodies: QymCAD's export of the whole document, staged and published.
-    fn export_shown(&mut self, format: ExportFormat, path: &Path, quality: Quality, skipped_hidden: Vec<BodyId>) -> Result<ExportReport> {
+    /// Write the shown bodies into private staging.
+    fn export_shown(
+        &mut self,
+        format: ExportFormat,
+        path: &Path,
+        staged: &Path,
+        quality: Quality,
+        skipped_hidden: Vec<BodyId>,
+    ) -> Result<ExportReport> {
         let final_path = path.to_str().ok_or_else(|| Error::Invalid(format!("path is not UTF-8: {}", path.display())))?;
         let read = self.native.read();
         let target = ExportTarget::Everything;
@@ -233,8 +243,6 @@ impl Session {
         let all = self.result_bodies();
         let names = ShownNames::of(&read.doc(), &|name| words().name(name));
         let told = read.board().told();
-        let stage = Scratch::in_dir(self.scratch.path())?;
-        let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
         let mesh = format.is_mesh();
         let deflection = Length::mm(quality.deflection());
         let detail =
@@ -246,7 +254,7 @@ impl Session {
             ExportFormat::Glb => FormatId::Glb,
             ExportFormat::Obj => FormatId::Obj,
         };
-        match self.native.file(FileRequest::Export(ExportAsk { target, format: native_format, to: staged.clone(), names, detail })) {
+        match self.native.file(FileRequest::Export(ExportAsk { target, format: native_format, to: staged.to_owned(), names, detail })) {
             FileOutcome::Started(_) | FileOutcome::Queued => {}
             FileOutcome::Refused(error) => return Err(file_error(path, words().say(&error.phrase()))),
             outcome => return Err(Error::Internal(format!("unexpected QymCAD export outcome: {outcome:?}"))),
@@ -331,8 +339,6 @@ impl Session {
             });
         }
         written_as_reported(said, &report).map_err(|why| file_error(path, why))?;
-        ordinary_file(path)?;
-        publish_staged(&staged, path, None)?;
         Ok(report)
     }
 }
@@ -343,8 +349,11 @@ impl Session {
     /// native redo steps are dropped by the step (a server `redo` then answers that the call is no longer reachable;
     /// MCP has no redo).
     fn with_bodies_hidden<T>(&mut self, bodies: &[BodyKey], action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if bodies.is_empty() {
+            return action(self);
+        }
         self.settle()?;
-        let (key, undo, request) = {
+        let request = {
             let read = self.native.read();
             if read.sketch_scope().is_some() || read.names().gesture.is_some() {
                 return Err(Error::Internal("cannot hide bodies while a native sketch scope or gesture is open".into()));
@@ -356,32 +365,52 @@ impl Session {
                 ));
             }
             let targets: Vec<_> = bodies.iter().map(|key| VisibilityTarget::Body(BodyRef::from(*key))).collect();
-            (read.head().key, undo, qymcad_ops::visibility_request(read.doc(), &targets, Visibility::Hidden))
+            qymcad_ops::visibility_request(read.doc(), &targets, Visibility::Hidden)
         };
         let Some(request) = request else { return action(self) };
-        let result = self.run(&request).and_then(|_| action(self));
-        let restored = (|| {
-            while self.native.read().names().undo.len() > undo {
-                if !matches!(self.native.take_back(), UndoOutcome::Undone { .. }) {
-                    break;
-                }
-                self.settle()?;
-            }
-            let read = self.native.read();
-            if read.head().key != key || read.names().undo.len() != undo {
-                return Err(Error::Internal(
-                    "the bodies hidden for the export could not be shown again; save under a new name and reopen the document".into(),
-                ));
-            }
-            self.refresh_volumes();
-            Ok(())
-        })();
+        let before = self.boundary();
+        let mut guard = RestoreVisibility { session: self, before: Some(before) };
+        let result = guard.session.run(&request).and_then(|_| action(guard.session));
+        #[cfg(test)]
+        let restored = if FAIL_RESTORE.with(|flag| flag.replace(false)) {
+            Err(Error::Internal("injected visibility restoration failure".into()))
+        } else {
+            guard.restore()
+        };
+        #[cfg(not(test))]
+        let restored = guard.restore();
         match (result, restored) {
             (result, Ok(())) => result,
             (Ok(_), Err(rollback)) => Err(rollback),
             (Err(error), Err(rollback)) => Err(Error::rollback_failed(error, &rollback)),
         }
     }
+}
+
+struct RestoreVisibility<'a> {
+    session: &'a mut Session,
+    before: Option<Boundary>,
+}
+
+impl RestoreVisibility<'_> {
+    fn restore(&mut self) -> Result<()> {
+        if let Some(before) = self.before {
+            self.session.rollback_tool(before)?;
+            self.before = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RestoreVisibility<'_> {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The file holds what the report lists: the app's own count of the bodies it wrote and of those it left out (a body
@@ -431,5 +460,57 @@ mod fate_tests {
         assert!(matches!(fate(true, ExportShape::Stale), Fate::Mesh(Some(why)) if why.contains("display mesh")));
         assert!(matches!(fate(false, ExportShape::Mesh), Fate::LeftOut(why) if why.contains("exact shapes only")));
         assert!(matches!(fate(false, ExportShape::Stale), Fate::LeftOut(why) if why.contains("not rebuilt")));
+    }
+}
+
+#[cfg(test)]
+mod selected_tests {
+    use super::*;
+    use crate::{BaseName, PlaneRef};
+    use serde_json::json;
+
+    fn two_blocks() -> (Session, Id, Id) {
+        let mut s = Session::new_part().unwrap();
+        let mut make = |name, x| {
+            let sketch = s.sketch_create(&PlaneRef::Base(BaseName::XY), None).unwrap();
+            s.sketch_rectangle(sketch, &serde_json::from_value(json!({"cx":x,"w":2,"h":3})).unwrap()).unwrap();
+            s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":4,"op":"new_body","name":name})).unwrap()).unwrap().0
+        };
+        let a = make("A", 0);
+        let b = make("B", 10);
+        (s, a, b)
+    }
+
+    #[test]
+    fn selected_export_checks_restoration_before_replacing_a_file() {
+        let (mut s, a, _) = two_blocks();
+        let prior = s.result_bodies();
+        let key = s.native.read().head().key;
+        let path = crate::test_scratch::path("export-existing.stl");
+        std::fs::write(&path, "original").unwrap();
+        FAIL_RESTORE.with(|flag| flag.set(true));
+        let error = s.export_visible(ExportFormat::Stl, &path, Quality::Draft, Some(&[a]), false).unwrap_err();
+        assert!(error.to_string().contains("injected visibility restoration failure"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(s.native.read().head().key, key);
+        assert_eq!(s.result_bodies(), prior);
+        s.export_visible(ExportFormat::Stl, &path, Quality::Draft, Some(&[a]), false).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn selected_export_restores_visibility_on_unwind() {
+        let (mut s, _, b) = two_blocks();
+        let before = s.result_bodies();
+        let other = s.body_key(b.into()).unwrap();
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.with_bodies_hidden(&[other], |s| -> Result<()> {
+                assert!(s.result_bodies().iter().any(|b| !b.visible));
+                panic!("injected export panic");
+            })
+        }));
+        assert!(error.is_err());
+        assert_eq!(s.result_bodies(), before);
+        assert_eq!(s.undo().unwrap().call.unwrap().tool, "extrude");
     }
 }

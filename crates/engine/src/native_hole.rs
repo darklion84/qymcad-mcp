@@ -17,13 +17,16 @@ impl Session {
 
     pub fn hole_with_selection(&mut self, a: &Hole) -> Result<(Id, Rebuild, &'static str)> {
         let source = self.hole_source(a.body)?;
-        let (face, selected, storage) = self.single_face(source, &a.face)?;
+        let (_, selected, _) = self.single_face(source, &a.face)?;
+        let face = self.explicit_datum_pick(source, crate::Element::Faces, selected)?;
         let (plane, world) = {
             let read = self.native.read();
             let derived = read.derived();
-            let body = derived.body(source).expect("resolved body");
-            let plane = body
-                .face_plane(qymcad_doc::NameId::from_bits(selected.0))
+            let body = derived.body(source).ok_or_else(|| crate::selection::unbuilt_body(source))?;
+            let name = qymcad_doc::NameId::from_bits(selected.0);
+            let plane = (body.surfaces.get(&name) == Some(&qymcad_kernel_port::SurfaceKind::Plane))
+                .then(|| body.face_plane(name))
+                .flatten()
                 .ok_or_else(|| Error::Invalid(format!("face {selected} of body {} is not planar", BodyId::from(source))))?;
             let world = qymcad_doc::component_world(&read.doc(), body.owner, derived.assembly()).unwrap_or(Placement::IDENTITY);
             (plane, world)
@@ -44,6 +47,9 @@ impl Session {
             }
         };
         let diameter = self.positive(&a.diameter, "hole diameter")?;
+        if a.kind == HoleKind::Plain && (a.dia2.is_some() || a.depth2.is_some()) {
+            return Err(Error::Invalid("plain hole excludes dia2 and depth2".into()));
+        }
         let shape = self.hole_shape(a.kind, a.dia2.as_ref().zip(a.depth2.as_ref()), diameter, depth, false)?;
         let [u, v] = match (a.at, &a.offset) {
             (Some(_), Some(_)) => return Err(Error::Invalid("give `at` or `offset`, not both".into())),
@@ -62,7 +68,7 @@ impl Session {
             shape,
         };
         let (id, report) = self.make_hole(source, feature, a.name.as_deref())?;
-        Ok((id, report, storage))
+        Ok((id, report, "picks"))
     }
 
     pub fn hole_by_sketch(&mut self, a: &HoleSketch) -> Result<(Id, Rebuild)> {
@@ -227,12 +233,7 @@ impl Session {
         if sketch && (d2 <= diameter || h2 >= depth) {
             return Err(Error::Invalid("hole needs dia2 > diameter and 0 < depth2 < depth".into()));
         }
-        if d2 <= diameter {
-            return Err(Error::Invalid(format!("dia2 ({d2}) must be larger than the diameter ({diameter})")));
-        }
-        if h2 >= depth {
-            return Err(Error::Invalid(format!("depth2 ({h2}) must be less than the hole depth ({depth})")));
-        }
+        check_recess(diameter, depth, d2, h2)?;
         let (diameter, depth) = (Value::typed(d.input()?), Value::typed(h.input()?));
         Ok(if kind == HoleKind::Counterbore {
             HoleShape::Counterbore { diameter, depth }
@@ -240,6 +241,16 @@ impl Session {
             HoleShape::Countersink { diameter, depth }
         })
     }
+}
+
+pub(crate) fn check_recess(diameter: f64, depth: f64, d2: f64, h2: f64) -> Result<()> {
+    if d2 <= diameter {
+        return Err(Error::Invalid(format!("dia2 ({d2}) must be larger than the diameter ({diameter})")));
+    }
+    if h2 >= depth {
+        return Err(Error::Invalid(format!("depth2 ({h2}) must be less than the hole depth ({depth})")));
+    }
+    Ok(())
 }
 
 fn hole_depth(depth: Option<&Num>) -> Result<Value> {

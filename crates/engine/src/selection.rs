@@ -52,6 +52,10 @@ fn face_matches(wanted: SelectionKind, actual: FaceKind) -> bool {
     )
 }
 
+pub(crate) fn unbuilt_body(key: BodyKey) -> Error {
+    Error::NotFound(format!("body {} is not built", BodyId::from(key)))
+}
+
 impl Session {
     pub fn select_body(&mut self, body: Option<BodyId>, el: Element, sel: &Sel) -> Result<(BodyId, Vec<TopoId>, &'static str)> {
         let key = self.body_or_current(body)?;
@@ -61,6 +65,9 @@ impl Session {
     }
 
     pub(crate) fn selection(&mut self, key: BodyKey, el: Element, sel: &Sel) -> Result<(TopoRef, Vec<TopoId>, &'static str)> {
+        if self.native.read().derived().body(key).is_none() {
+            return Err(unbuilt_body(key));
+        }
         let parts = selection_parts(sel);
         if parts > 512 {
             return Err(Error::Invalid(format!("selection has {parts} parts, at most 512: use ids or a broader description")));
@@ -76,6 +83,19 @@ impl Session {
         }
         let mode = if frozen || sel.is_ids() { "picks" } else { "query" };
         Ok((reference, ids, mode))
+    }
+
+    /// Resolve now and store the same persistent picks as the app.
+    pub(crate) fn frozen_selection(
+        &mut self,
+        body: BodyKey,
+        element: Element,
+        selection: &Sel,
+    ) -> Result<(TopoRef, Vec<TopoId>, &'static str)> {
+        let (_, ids, _) = self.selection(body, element, selection)?;
+        let reference = TopoRef { query: picks(ids.iter().copied()), expect: Cardinality::Any };
+        self.picks_hold(body, element, &reference.query)?;
+        Ok((reference, ids, "picks"))
     }
 
     /// Every pick in `query`, at any depth, must come back as itself: the native resolver carries a name it cannot
@@ -126,7 +146,7 @@ impl Session {
         match sel {
             Sel::Ids(ids) => {
                 let read = self.native.read();
-                let body = read.derived().body(key).expect("resolved body");
+                let body = read.derived().body(key).ok_or_else(|| unbuilt_body(key))?;
                 let live: BTreeSet<TopoId> = match el {
                     Element::Faces => body.built.faces().iter().map(|face| face.name.into()).collect(),
                     Element::Edges => body.built.edges().iter().map(|edge| edge.name.into()).collect(),
@@ -161,7 +181,7 @@ impl Session {
     fn evaluate_selection(&self, key: BodyKey, el: Element, reference: &TopoRef) -> Result<Vec<TopoId>> {
         let read = self.native.read();
         let derived = read.derived();
-        let body = derived.body(key).expect("resolved body");
+        let body = derived.body(key).ok_or_else(|| unbuilt_body(key))?;
         let matches = derived.resolve(reference, key).map_err(|error| Error::Invalid(words().say(&error.phrase())))?;
         let mut seen = BTreeSet::new();
         let mut ids = Vec::new();
@@ -331,7 +351,7 @@ impl Session {
     pub fn corner_note(&self, body: BodyId, sel: &Sel) -> Result<Option<String>> {
         let key = self.body_key(body)?;
         let read = self.native.read();
-        let native = read.derived().body(key).expect("resolved body");
+        let native = read.derived().body(key).ok_or_else(|| unbuilt_body(key))?;
         let count = native.lines.iter().filter(|line| matches!(line.junction, qymcad_kernel_port::Junction::Sharp { lean: None })).count();
         Ok((count > 0 && sel.corner_filters() != (false, false) && !requires_both_signs(sel))
             .then(|| format!("{count} edges have an uncertain corner direction")))
@@ -444,7 +464,7 @@ impl Session {
         self.explicit_datum_pick(body, Element::Edges, edge)?;
         let read = self.native.read();
         let derived = read.derived();
-        let native = derived.body(body).expect("resolved body");
+        let native = derived.body(body).ok_or_else(|| unbuilt_body(body))?;
         let wanted = match end {
             crate::VertexEnd::Start => qymcad_kernel_port::EdgeEnds::Start,
             crate::VertexEnd::End => qymcad_kernel_port::EdgeEnds::Finish,

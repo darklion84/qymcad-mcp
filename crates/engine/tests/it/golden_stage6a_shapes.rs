@@ -224,7 +224,7 @@ fn an_m8_thread_reports_iso_dimensions_and_cuts_the_rod() {
     let core = PI * (r.basic_minor_diameter / 2. - r.radial_relief).powi(2) * 20.;
     assert!(volume > core && volume < PI * 16. * 20. * 0.95, "{volume}");
     assert!(bodies[0].bbox[3] <= 4. + 1e-6);
-    // Every number reaches dimension_set; starts stays an integer, on direct values and on evaluated edits.
+    // Stored fields reach dimension_set; starts stays an integer on direct and evaluated edits.
     let starts = DimensionTarget::Feature { feature: r.body, key: "starts".into() };
     let error = s.dimension_set(&starts, Some(&v(1.5)), None).unwrap_err().to_string();
     assert!(error.contains("integer"), "{error}");
@@ -232,9 +232,14 @@ fn an_m8_thread_reports_iso_dimensions_and_cuts_the_rod() {
     let edit = s.dimension_set(&lead, Some(&v(1.)), Some("entry")).unwrap();
     close(edit.dimension.value.unwrap(), 1., 1e-9);
     assert!(s.named_dimensions().iter().any(|d| d.name == "entry"));
-    for key in ["nominal", "fit", "length", "lead_out", "angle", "starts"] {
+    for key in ["nominal", "fit", "length", "lead_out", "starts"] {
         let target = DimensionTarget::Feature { feature: r.body, key: key.into() };
         assert!(s.dimension_set(&target, None, Some(&format!("t_{key}"))).is_ok(), "{key}");
+    }
+    for key in ["pitch", "crest_r", "root_r", "angle"] {
+        let target = DimensionTarget::Feature { feature: r.body, key: key.into() };
+        let error = s.dimension_set(&target, Some(&e("20+40")), None).unwrap_err().to_string();
+        assert!(error.contains(&format!("no numeric dimension `{key}`")), "{key}: {error}");
     }
     // A parameter that drives starts off the integers is refused after the edit (the `report.rs` range check).
     s.param_set("n", &v(1.)).unwrap();
@@ -292,4 +297,37 @@ fn an_internal_thread_detects_the_side_and_cuts_the_bore() {
     assert_eq!(r.kind, "internal");
     let volume = s.result_bodies()[0].volume.unwrap();
     assert!(volume < initial - 50. && volume > PI * (64. - 4.4f64.powi(2)) * 20., "{volume} of {initial}");
+}
+
+/// Review of A20: the app's metric profile closes its root to a point on small pitches at the default fit 0.2; the
+/// root-collapse refusal is for custom profiles only, so M3-M5 (external, and M3 internal) are cut, not refused.
+#[test]
+fn small_metric_threads_take_the_default_fit() {
+    for (d, p, internal) in [(3., 0.5, false), (4., 0.7, false), (5., 0.8, false), (3., 0.5, true)] {
+        let mut s = Session::new_part().unwrap();
+        let sk = s.sketch_create(&xy(), None).unwrap();
+        let bore = d - 1.082532 * p;
+        let rim_d = if internal { bore } else { d };
+        if internal {
+            s.sketch_circle(sk, &v(0.), &v(0.), &v(2. * d), false).unwrap();
+        }
+        s.sketch_circle(sk, &v(0.), &v(0.), &v(rim_d), false).unwrap();
+        s.extrude(&serde_json::from_value(json!({"sketch":sk,"height":20,"op":"new_body"})).unwrap()).unwrap();
+        let rim = s
+            .topology(None, false)
+            .unwrap()
+            .edges
+            .into_iter()
+            .find(|e| {
+                e.kind == EdgeKind::Circle && (2. * e.radius.unwrap() - rim_d).abs() < 1e-3 && (e.center.unwrap()[2] > 19.) == internal
+            })
+            .unwrap()
+            .id;
+        let before = s.result_bodies()[0].volume.unwrap();
+        let options = ThreadOptions { size: Some(format!("M{d}")), length: v(20.), ..Default::default() };
+        let r = s.thread(None, &Sel::Ids(vec![rim]), &options).unwrap_or_else(|e| panic!("M{d} internal {internal}: {e}"));
+        close(r.fit, 0.2, 1e-12);
+        assert_eq!(r.kind, if internal { "internal" } else { "external" });
+        assert!(s.result_bodies()[0].volume.unwrap() < before - 1., "M{d} internal {internal}: the thread removed nothing");
+    }
 }
