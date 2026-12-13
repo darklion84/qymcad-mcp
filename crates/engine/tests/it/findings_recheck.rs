@@ -449,9 +449,10 @@ fn f093_obj_export_of_a_block_has_each_corner_once() {
     s.export_visible(ExportFormat::ThreeMf, &tmf, Quality::Standard, None, false).unwrap();
     let model = std::process::Command::new("/usr/bin/unzip").arg("-p").arg(&tmf).arg("3D/3dmodel.model").output().unwrap();
     let model = String::from_utf8_lossy(&model.stdout);
-    // 0.2: still every corner once per face: 24 vertices for 8 corners in OBJ and 3MF; this server no longer joins them.
-    assert_eq!((v, f), (24, 12));
-    assert_eq!((model.matches("<vertex ").count(), model.matches("<triangle ").count()), (24, 12));
+    // 0.2: the app still writes every corner once per face (24 vertices for 8 corners); was: this server wrote that as
+    // is; now: it joins them again, as 0.1.1 did (export_weld.rs).
+    assert_eq!((v, f), (8, 12));
+    assert_eq!((model.matches("<vertex ").count(), model.matches("<triangle ").count()), (8, 12));
 }
 
 /// A stock rod of diameter `d` and length 20 on XY; its bottom rim.

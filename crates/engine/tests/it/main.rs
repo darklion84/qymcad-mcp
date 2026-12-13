@@ -2,6 +2,7 @@
 mod scratch;
 
 mod box_fixture;
+mod export_weld;
 mod findings_recheck;
 mod findings_sketch;
 mod golden_stage1b;

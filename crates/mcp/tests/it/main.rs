@@ -22,6 +22,7 @@ mod e56_suppress;
 mod e7_rollback;
 mod e8_fixes;
 mod edge_corners;
+mod export_weld;
 mod f3_delete_metadata;
 mod f5_pattern_source;
 mod font_path;

@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
+  every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
+  manifold, one part). Names, colours, the Part tree, placements and units stay as QymCAD writes them; STL is
+  unchanged. An export the server cannot lay exactly as QymCAD did is refused and nothing is published.
 - `dimension_set` resizes text through its `height` key (value, formula or name): QymCAD 0.2 names letter contours
   by text and loop, so the edit matches a fresh build (F-097, F-098 fixed in 0.2).
 - Port native sketch drawing and constraints, extrusion, topology, selection, fillets and staged exchange export
