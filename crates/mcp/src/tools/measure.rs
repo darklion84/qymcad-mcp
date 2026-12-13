@@ -1,6 +1,6 @@
 //! Read-only native support-geometry measurements with strict operand decoding.
 use super::{
-    common::{err, ObjRef},
+    common::{err, BodyArg},
     tool,
     topology::SelArg,
     Tool,
@@ -19,13 +19,13 @@ enum Operand {
     },
     Face {
         /// Body id or name containing the current face.
-        body: ObjRef,
+        body: BodyArg,
         /// Existing selection syntax (ids or descriptions); must resolve to exactly one current face.
         face: SelArg,
     },
     Edge {
         /// Body id or name containing the current edge.
-        body: ObjRef,
+        body: BodyArg,
         /// Existing selection syntax (ids or descriptions); must resolve to exactly one current edge.
         edge: SelArg,
         /// Convert the edge to its current start, end, midpoint or circle/arc centre. Center requires a circle/arc.
@@ -38,10 +38,8 @@ impl Operand {
     fn resolve(self, session: &Session) -> Result<MeasureOperand, String> {
         Ok(match self {
             Self::Point { point } => MeasureOperand::Point(point),
-            Self::Face { body, face } => MeasureOperand::Face { body: body.resolve_body(session)?, selection: face.resolve(session)? },
-            Self::Edge { body, edge, at } => {
-                MeasureOperand::Edge { body: body.resolve_body(session)?, selection: edge.resolve(session)?, at }
-            }
+            Self::Face { body, face } => MeasureOperand::Face { body: body.resolve(session)?, selection: face.resolve(session)? },
+            Self::Edge { body, edge, at } => MeasureOperand::Edge { body: body.resolve(session)?, selection: edge.resolve(session)?, at },
         })
     }
 }

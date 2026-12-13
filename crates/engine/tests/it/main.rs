@@ -23,5 +23,6 @@ mod golden_stage6a_faces;
 mod golden_stage6a_shapes;
 mod golden_stage7_hinge;
 mod golden_stage7_parts;
+mod review2_fixes_b;
 mod review_fixes;
 mod stage4a_save_open;

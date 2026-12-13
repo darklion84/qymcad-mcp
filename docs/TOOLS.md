@@ -7490,12 +7490,32 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
 ```json
 {
   "$defs": {
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     },
     "View": {
       "description": "A view direction. Orthographic; +Z is up in every side view.",
@@ -7543,7 +7563,7 @@ Look at the model: a shaded orthographic PNG of the result bodies with dark edge
     "bodies": {
       "description": "Bodies to draw (ids or names). Default: every current result body.",
       "items": {
-        "$ref": "#/$defs/ObjRef"
+        "$ref": "#/$defs/BodyArg"
       },
       "type": [
         "array",
@@ -7729,6 +7749,33 @@ Rename exactly one native feature, sketch, body or Part label without rebuilding
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "JointRef": {
       "type": [
         "integer",
@@ -7798,7 +7845,7 @@ Rename exactly one native feature, sketch, body or Part label without rebuilding
           "additionalProperties": false,
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id/name. Changes only native Body.name, leaving its producing feature label unchanged."
             }
           },
@@ -7862,18 +7909,38 @@ Set a current body's saved visibility and/or its Part's colour without dirtying 
 ```json
 {
   "$defs": {
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
     }
   },
   "additionalProperties": false,
   "properties": {
     "body": {
-      "$ref": "#/$defs/ObjRef",
+      "$ref": "#/$defs/BodyArg",
       "description": "Current, unconsumed body id/name. Sketches and datums are refused."
     },
     "color": {
@@ -9114,6 +9181,33 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "MeasureAt": {
       "enum": [
         "start",
@@ -9122,13 +9216,6 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
         "center"
       ],
       "type": "string"
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
-        "string"
-      ]
     },
     "Operand": {
       "anyOf": [
@@ -9154,7 +9241,7 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
           "additionalProperties": false,
           "properties": {
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name containing the current face."
             },
             "face": {
@@ -9204,7 +9291,7 @@ Read-only native QymCAD measurement of one or two operands. Uses infinite suppor
               "description": "Convert the edge to its current start, end, midpoint or circle/arc centre. Center requires a circle/arc."
             },
             "body": {
-              "$ref": "#/$defs/ObjRef",
+              "$ref": "#/$defs/BodyArg",
               "description": "Body id or name containing the current edge."
             },
             "edge": {
