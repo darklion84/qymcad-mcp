@@ -129,6 +129,7 @@ where
 /// The validator and standalone handler use precisely the same decoding and typed deserialization.
 fn decode_arguments<A: DeserializeOwned>(name: &str, schema: &Value, mut args: Value) -> Result<A, String> {
     decode_structured_strings(&mut args, &[schema], schema, "arguments", 0).map_err(|e| format!("bad arguments for `{name}`: {e}"))?;
+    common::name_argument(&args).map_err(|e| format!("bad arguments for `{name}`: {e}"))?;
     serde_json::from_value(args).map_err(|e| format!("bad arguments for `{name}`: {e}"))
 }
 
@@ -308,6 +309,15 @@ fn decode_structured_strings(value: &mut Value, schemas: &[&Value], root: &Value
 /// null` (optionality is `required`), and an `anyOf` of plain scalars, which becomes one `type` list (`ObjRef`, `Num`; the
 /// `minimum: 0` of an unsigned alternative goes with it, serde refuses a negative id as before).
 /// Objects and arrays keep their shape: `decode_structured_strings` reads them at run time.
+/// Every tool's top-level `name` says the rule [`common::name_argument`] holds it to.
+fn name_rule(schema: &mut Value) {
+    if let Some(name) = schema.pointer_mut("/properties/name").and_then(Value::as_object_mut) {
+        let doc = name.get("description").and_then(Value::as_str).unwrap_or_default().trim_end().to_owned();
+        let doc = if doc.is_empty() { common::NAME_RULE.to_owned() } else { format!("{doc} {}", common::NAME_RULE) };
+        name.insert("description".into(), Value::String(doc));
+    }
+}
+
 fn compact_schema(schema: &mut Value) {
     match schema {
         Value::Object(object) => {
@@ -403,6 +413,7 @@ impl Registry {
         tools.push(batch::tool(&modelling));
         for tool in &mut tools {
             compact_schema(&mut tool.schema);
+            name_rule(&mut tool.schema);
         }
         Registry { tools, state: State::default() }
     }

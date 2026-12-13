@@ -196,7 +196,15 @@ impl Session {
             .numbered_pieces()
             .iter()
             .fold((0usize, 0usize), |(v, t), p| (v + p.piece.mesh.vertices().len(), t + p.piece.mesh.triangles().len()));
-        if vertices > 3 * MAX_TRIANGLES.max(triangles) {
+        // U5 F1: the triangle cap of the reader is spent once per object of an AMF, however often a constellation places
+        // it; the pieces read are held to the cap together, in every format.
+        if triangles > MAX_TRIANGLES {
+            return Err(Error::Invalid(format!(
+                "mesh triangle limit is {MAX_TRIANGLES}, measured {triangles} over all placed pieces; nothing was imported, \
+                 the document is unchanged"
+            )));
+        }
+        if vertices > 3 * MAX_TRIANGLES {
             return Err(Error::Invalid(format!(
                 "mesh input reads as {triangles} triangles over {vertices} vertices, more than three a triangle: its placements \
                  copy vertices no triangle uses (QymCAD 0.2 counts the triangles of a 3MF placed by nested components, not \

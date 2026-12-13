@@ -29,7 +29,11 @@ the binary, so every refusal text the agent reads is QymCAD's own English wordin
 process is swept at the next start.
 
 ## The life of a tool call
-1. `transport.rs` parses a line and calls `Registry::call` (`crates/mcp/src/tools/mod.rs`).
+1. `transport.rs` reads a line of at most 8 MiB (`MAX_MESSAGE_BYTES`: a longer one is dropped as it is read and
+   answered with an error, a line not in UTF-8 with a parse error), parses it and calls `Registry::call`
+   (`crates/mcp/src/tools/mod.rs`). Decoding the arguments holds every tool's `name` to one rule
+   (`common::name_argument`: at most 256 characters, no control characters); list arguments are held to 1000 items
+   (`common::listed`), sketch text to 4096 characters, a selection to 10 000 ids and parts.
 2. A modelling tool (the `MODELLING_TOOLS` list: 61 of the 74 tools) first opens a call boundary:
    `Session::begin_tool_edit`. Reads, document tools, `export`, `render`, `undo` and `batch` open none (`batch` opens
    its own).
@@ -114,9 +118,13 @@ that still leaves an operation without profile contours, or a driven projection 
 by the boundary checks.
 
 ## Files (`files.rs`)
-- **Open** (`Session::open`): the path is resolved and must be a regular file; its bytes are read once, at most 1 GiB
-  (`MAX_DOCUMENT_BYTES`), without following a link at the end and without waiting on a FIFO; a document whose embedded
-  STEP holds external references is refused. QymCAD then opens a **private copy of exactly those bytes** in a fresh
+- **Open** (`Session::open`): the path is resolved (`canonicalize`: a link at the end of the given path is followed
+  here; `doc_open`'s path check refuses one before) and must be a regular file; its bytes are read once, at most 1 GiB
+  (`MAX_DOCUMENT_BYTES`), without following a link at the end of the resolved path and without waiting on a FIFO.
+  Every zip entry is then unpacked once and counted, not kept: an entry past 256 MiB, 2 GiB in all or more than 65 536
+  entries is refused (`refuse_unpacking_past_limits`), because QymCAD keeps what it unpacks and drops a cache entry it
+  cannot read rather than refusing the file. A document whose embedded STEP holds external references is refused (the
+  bundle is read for that with the 256 MiB entry limit). QymCAD then opens a **private copy of exactly those bytes** in a fresh
   session, so a file changed after the check is not what the app reads; the document keeps the path it was given. A
   native question about unsaved work is answered "discard". The upgrade notes of a file brought from an earlier format
   (`upgrade-brought`, `upgrade-brought-left-out`) become `notes` of the result, and the source path is remembered as an
@@ -125,7 +133,8 @@ by the boundary checks.
   (the app's own save removes an autosave beside its destination; this one leaves it alone). Then `publish` moves the
   file: everything that can run out of space or cross volumes (the new file, a copy of the previous one, and for an
   upgraded file a copy of the original) is prepared in a directory beside the target first, and only renames and one
-  hard link are left. The previous file becomes `<name>.qcad.bak` on every overwrite; the first save over an upgraded
+  hard link are left. The previous file becomes `<name>.qcad.bak` on every overwrite, replacing the `.bak` of the save
+  before (one generation); the first save over an upgraded
   file also leaves the original as `<name>.qcad.pre-0.2.bak`, kept if it already exists. If a later step fails, the
   steps already taken are undone, and the error names any backup left changed when the undoing fails too. The
   target's permissions are kept.
@@ -136,15 +145,21 @@ by the boundary checks.
 ## Import, export, render
 - **Import** (`import_files.rs`, `import_tool.rs`, `mesh_import.rs`, `mesh_recognise.rs`, `sketch_import.rs`): the
   server reads the file once under a byte limit (STEP/IGES 64 MiB; mesh 16 MiB with its side files; a 3MF's expansion
-  64 MiB and at most 200 000 triangles; DXF/SVG 16 MiB), stages exactly those bytes privately, and lets the app's
+  64 MiB and at most 200 000 triangles over all pieces read, placements counted; DXF/SVG 16 MiB, a compressed SVG
+  within 16 MiB once decompressed), stages exactly those bytes privately, and lets the app's
   import job read the staged copy. The app asks questions (the unit factor of a model, the plane of a drawing); the
   server answers from the tool's arguments, and a question it cannot answer is dropped and the call refused, so
   nothing is left waiting. A STEP file with external references is refused, because the app's reader would open the
   files they name past the checked path. A mesh is first read by the app's reader with the server's caps and a guard
-  on the side files it names (`.mtl` beside an OBJ, `.bin` beside a glTF). `recognise` turns a mesh body into a solid
+  on the side files it names (`.mtl` beside an OBJ, `.bin` beside a glTF), each counted toward the 16 MiB every time
+  it is named. An SVG is checked before the app's reader (usvg) sees it (`svg_guard.rs`): decompressed within the
+  limit, parsed as usvg parses it with a node limit and bounded entities, and refused when an `image` or `feImage`
+  names anything but a `data:` URL, since usvg would read that path itself. `recognise` turns a mesh body into a solid
   with the app's own recognition (`MeshRecognised`, `MeshSolid`) and refuses a result that is not one closed solid.
 - **Export** (`export.rs`): shown bodies, placed in the world, are written by the app's writers into private
-  staging and then published over the target. A `bodies` list is honoured by hiding the other bodies with one native
+  staging in the session's temporary folder and then renamed over the target (copied first into a directory beside
+  the target when it is on another volume). An existing file is replaced without a `.bak`, and its permissions are
+  not kept. A `bodies` list is honoured by hiding the other bodies with one native
   visibility step and taking that step back afterwards, on success and on failure. QymCAD writes every point once per
   face in the mesh formats, which slicers read as open edges: for OBJ, 3MF and GLB the server joins each body's
   coincident points (`weld`), after checking against the app's own file that it laid the nodes the way the app did.
@@ -214,11 +229,13 @@ is kept by the session outside the document and its history; the server restores
 - **Call log**: see the README and ADR 0018.
 
 ### Input paths
-A font (`sketch_add` text) and a `sketch_import` source are read by the server with their own checks: the path must be a
-regular file before it is opened (a FIFO, device or directory is refused without blocking on the open), the opened
-descriptor is checked again, and the bytes are read from it under the size limit (64 MiB for a font, 16 MiB for a
-drawing). Documents, STEP/IGES and mesh files go through `read_checked` (`import_files.rs`), which also refuses a
-symbolic link at the end and compares the device and inode of the opened file with the path it checked. Known
+A font (`sketch_add` text) is read by the server with its own checks: the path must be a regular file before it is
+opened (a FIFO, device or directory is refused without blocking on the open), the opened descriptor is checked again,
+and the bytes are read from it under the size limit (64 MiB). A `sketch_import` source (16 MiB) is read as
+`read_checked` reads, keeping its own refusal texts. Documents, STEP/IGES and mesh files go through `read_checked`
+(`import_files.rs`), which also refuses a symbolic link at the end, opens with `O_NOFOLLOW | O_NONBLOCK` (the values
+of each platform; a platform without them listed does not build) and compares the device and inode of the opened
+file with the path it checked. Known
 limitation: another process that swaps the path or a parent directory between the check and the open is not guarded
 against; the check on the open descriptor still refuses anything that is not a regular file, but a FIFO swapped in at
 that moment can block the open.

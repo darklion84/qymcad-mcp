@@ -309,6 +309,33 @@ here and are brought to format 3 (see the first section). The server and the Qym
   several Parts or a placed Part.
 - The sealed internal void warning is back (`doc_info`, `export`, `undo`), read from QymCAD's shell and solid counts.
 
+### Security limits
+- **Incompatible.** A message on stdin is at most 8 MiB: a longer line is dropped and answered with an invalid-request
+  error naming the limit, and the server goes on. A line not in UTF-8 is answered with a parse error; it used to stop
+  the server.
+- **Incompatible.** `sketch_import` of an SVG: a compressed drawing is decompressed by the server within 16 MiB; a
+  drawing whose entities refer to other entities, are referred to more than 1024 times or could expand past 1 MiB is
+  refused, and so is one with more than 64 CDATA sections or 2 000 000 XML nodes; an `image` or `feImage` that names a
+  file (anything but a `data:` URL) is refused, since the app's reader would read that file itself. A drawing behind a
+  symbolic link is refused.
+- **Incompatible.** `import_mesh`: the 200 000 triangles count every piece read together, an AMF object placed several
+  times once per placement; a side file named several times counts toward the 16 MiB each time.
+- **Incompatible.** `doc_open` refuses a document that unpacks one entry past 256 MiB, past 2 GiB in all, or that has
+  more than 65 536 entries.
+- **Incompatible.** List arguments of the sketch and feature tools (entities, curve and contour ids, polyline and
+  spline points, `profiles_at`, loft `sections`, stitch `parts`) hold at most 1000 items, sketch text at most 4096
+  characters, a selection at most 10 000 ids and parts in all; every tool's `name` has at most 256 characters and no
+  control characters. The limits are in the argument descriptions.
+- The call-log directory is created with mode 0700 (the default directory is made so on every start) and each log
+  file with mode 0600, never through a symbolic link.
+- The version note reads the installed app's `Info.plist` and executable only as regular files under a size limit,
+  and only an executable named by one plain path component.
+- The `O_NOFOLLOW` and `O_NONBLOCK` values of the import reads are those of each platform (Linux on x86_64 and
+  aarch64 differ); a platform not listed does not build.
+- `docs/SECURITY.md` now says what export replaces, where it stages, that `.bak` keeps one generation, what a killed
+  process leaves beside a target, and the limits that remain (QymCAD issue #422, no time limit on STEP and IGES, no
+  cancellation).
+
 ### Build
 - QymCAD 0.2 is built on its own fork of OpenCASCADE 8.0.1 (0.1.1: Homebrew 7.9.3); build it once with
   `scripts/build-occt.sh` (about 25 minutes), then the server with Rust 1.89 or newer. The QymCAD crates are pinned by

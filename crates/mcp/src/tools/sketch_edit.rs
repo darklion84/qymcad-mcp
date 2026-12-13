@@ -1,5 +1,5 @@
 //! `sketch_edit`: trim, extend, break, offset, corner and point mirror on sketch curves.
-use super::common::{err, ObjRef};
+use super::common::{err, listed, ObjRef};
 use super::sketch::sketch_result;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -55,7 +55,7 @@ enum EditArgs {
     Move {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// Non-empty curve entity ids in this sketch.
+        /// Non-empty curve entity ids in this sketch, at most 1000.
         entities: Vec<u64>,
         /// One-shot x translation.
         dx: Num,
@@ -67,7 +67,7 @@ enum EditArgs {
     Copy {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// Non-empty curve entity ids in this sketch.
+        /// Non-empty curve entity ids in this sketch, at most 1000.
         entities: Vec<u64>,
         /// One-shot x translation.
         dx: Num,
@@ -78,7 +78,7 @@ enum EditArgs {
     Rotate {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// Non-empty curve entity ids in this sketch.
+        /// Non-empty curve entity ids in this sketch, at most 1000.
         entities: Vec<u64>,
         /// One-shot rotation centre.
         centre: [Num; 2],
@@ -91,7 +91,7 @@ enum EditArgs {
     Offset {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// The curves to offset.
+        /// The curves to offset (at most 1000 ids).
         curves: SketchCurveSel,
         /// Distance, mm, number or formula; a negative value goes to the other side of `toward`.
         distance: Num,
@@ -120,7 +120,7 @@ enum EditArgs {
     Construction {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// Non-empty curve entity ids in this sketch (from sketch_info).
+        /// Non-empty curve entity ids in this sketch (from sketch_info), at most 1000.
         entities: Vec<u64>,
         /// The state wanted: true = construction, false = ordinary.
         to: bool,
@@ -130,7 +130,7 @@ enum EditArgs {
     MirrorPoint {
         /// Sketch id or name.
         sketch: ObjRef,
-        /// The curves to copy.
+        /// The curves to copy (at most 1000 ids).
         curves: SketchCurveSel,
         /// The mirror centre.
         about: PointSel,
@@ -138,6 +138,20 @@ enum EditArgs {
 }
 
 impl EditArgs {
+    /// Refuses a list of curves past the limit before any work.
+    fn listed(&self) -> Result<(), String> {
+        match self {
+            Self::Move { entities, .. }
+            | Self::Copy { entities, .. }
+            | Self::Rotate { entities, .. }
+            | Self::Construction { entities, .. } => listed("entities", entities.len()),
+            Self::Offset { curves: SketchCurveSel::Ids(ids), .. } | Self::MirrorPoint { curves: SketchCurveSel::Ids(ids), .. } => {
+                listed("curves", ids.len())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn sketch(&self) -> &ObjRef {
         match self {
             Self::Trim { sketch, .. }
@@ -159,6 +173,7 @@ pub(super) fn tools() -> Vec<Tool> {
         "sketch_edit",
         "Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends trim and extend make at a crossing are tied to the curve that cut them, and the pieces a trim leaves of a line stay on one straight; a break's split point is not tied (the halves keep only level/upright ties and can bend). Corner example: {\"op\":\"corner\",\"sketch\":\"s\",\"curves\":[12,13],\"point\":9,\"size\":{\"mode\":\"radius\",\"value\":\"r\"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.",
         |st, a: EditArgs| {
+            a.listed()?;
             let s = st.doc()?;
             let sketch = a.sketch().resolve(s)?;
             let result_kind = a.clone();

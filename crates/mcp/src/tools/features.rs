@@ -2,7 +2,7 @@
 //! thicken); arrays and
 //! mirror. Every feature is atomic: if it does not build, nothing changes and QymCAD's reason is returned.
 
-use super::common::{err, rebuild_json, BodyArg, ObjRef, PlaneArg};
+use super::common::{err, listed, rebuild_json, BodyArg, ObjRef, PlaneArg};
 use super::topology::{AxisArg, SelArg};
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -39,11 +39,11 @@ pub struct PlaneOffsetArgs {
 pub struct ExtrudeArgs {
     /// Sketch id or name.
     pub sketch: ObjRef,
-    /// Contour ids from sketch_info. Default: every top-level contour, including all text glyph outlines with counters kept as holes.
+    /// Contour ids from sketch_info, at most 1000. Default: every top-level contour, including all text glyph outlines with counters kept as holes.
     #[serde(default)]
     pub profiles: Option<Vec<Id>>,
-    /// Pick contours by points [[x, y], ...] in sketch coordinates instead of ids: each point takes the innermost
-    /// closed contour around it, as a click in the app does. Evaluated once. Excludes `profiles`. Picking both an outer contour and its nested contour extrudes both filled regions; it does not make a hole.
+    /// Pick contours by points [[x, y], ...] in sketch coordinates instead of ids, at most 1000: each point takes the
+    /// innermost closed contour around it, as a click in the app does. Evaluated once. Excludes `profiles`. Picking both an outer contour and its nested contour extrudes both filled regions; it does not make a hole.
     #[serde(default)]
     pub profiles_at: Option<Vec<[Num; 2]>>,
     /// Distance, mm (number or expression). Not needed with `through`.
@@ -76,11 +76,11 @@ pub struct ExtrudeArgs {
 pub struct RevolveArgs {
     /// Sketch id or name.
     pub sketch: ObjRef,
-    /// Contour ids from sketch_info. Default: every top-level contour, each minus the contours inside it.
+    /// Contour ids from sketch_info, at most 1000. Default: every top-level contour, each minus the contours inside it.
     #[serde(default)]
     pub profiles: Option<Vec<Id>>,
-    /// Pick contours by points [[x, y], ...] in sketch coordinates instead of ids: each point takes the innermost
-    /// closed contour around it, as a click in the app does. Evaluated once. Excludes `profiles`. Picking both an outer contour and its nested contour extrudes both filled regions; it does not make a hole.
+    /// Pick contours by points [[x, y], ...] in sketch coordinates instead of ids, at most 1000: each point takes the
+    /// innermost closed contour around it, as a click in the app does. Evaluated once. Excludes `profiles`. Picking both an outer contour and its nested contour extrudes both filled regions; it does not make a hole.
     #[serde(default)]
     pub profiles_at: Option<Vec<[Num; 2]>>,
     /// The axis to revolve about; must lie in the sketch plane and must not cross the profile: "sketch_x" /
@@ -141,10 +141,10 @@ pub struct EdgePathArg {
 pub struct SweepArgs {
     /// Profile sketch id or name.
     pub sketch: ObjRef,
-    /// Closed profile contour ids. Default: every top-level closed contour.
+    /// Closed profile contour ids, at most 1000. Default: every top-level closed contour.
     #[serde(default)]
     pub profiles: Option<Vec<Id>>,
-    /// Pick profile contours by points [[x, y], ...] in sketch coordinates instead of ids. Excludes `profiles`.
+    /// Pick profile contours by points [[x, y], ...] in sketch coordinates instead of ids, at most 1000. Excludes `profiles`.
     #[serde(default)]
     pub profiles_at: Option<Vec<[Num; 2]>>,
     /// {"sketch": <path sketch>, "profile"?: <contour id>} or {"body"?: <body>, "edges": <selection>}.
@@ -176,7 +176,7 @@ pub struct SectionArg {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoftArgs {
-    /// At least two sections, in order; usually sketches on parallel datum planes.
+    /// At least two sections and at most 1000, in order; usually sketches on parallel datum planes.
     pub sections: Vec<SectionArg>,
     /// Straight faces between sections (default false: smooth, the app's default).
     #[serde(default)]
@@ -484,7 +484,7 @@ pub struct SurfaceReplaceArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StitchArgs {
-    /// Sheet body ids or names, at least two, in order (the first gives the result its lineage). A solid is refused. Required; with `feature`, replaces the sheets.
+    /// Sheet body ids or names, at least two and at most 1000, in order (the first gives the result its lineage). A solid is refused. Required; with `feature`, replaces the sheets.
     #[serde(default)]
     pub parts: Option<Vec<ObjRef>>,
     /// Edge coincidence tolerance, mm (number or expression), 1e-6..10, default 0.01; later edits via `dimension_set` key `tol`. Not accepted with `feature`.
@@ -703,6 +703,8 @@ fn body_arg(s: &Session, b: &Option<BodyArg>) -> Result<Option<qymcad_engine::Bo
 
 /// Contour ids given directly, or picked by points (`profiles_at`); not both.
 fn picked_profiles(s: &Session, sketch: Id, ids: Option<Vec<Id>>, at: Option<Vec<[Num; 2]>>) -> Result<Option<Vec<Id>>, String> {
+    listed("profiles", ids.as_ref().map_or(0, Vec::len))?;
+    listed("profiles_at", at.as_ref().map_or(0, Vec::len))?;
     match (ids, at) {
         (Some(_), Some(_)) => Err("give `profiles` or `profiles_at`, not both".into()),
         (None, Some(points)) => s.contours_at(sketch, &points).map(Some).map_err(err),
@@ -848,6 +850,7 @@ pub fn tools() -> Vec<Tool> {
             ),
             |st, a: LoftArgs| {
                 let s = st.doc()?;
+                listed("sections", a.sections.len())?;
                 let mut sections = Vec::new();
                 for section in a.sections {
                     let sketch = section.sketch.resolve(s)?;
@@ -1120,7 +1123,9 @@ pub fn tools() -> Vec<Tool> {
             "Join two or more sheet bodies into ONE body, as the app's Stitch. Every part is consumed. Sheets that close a shell give a SOLID (six face copies of a plate), otherwise a sheet (`sheet` in the result). Sheets sharing no edge within `tolerance` fail natively; a tolerance wider than the gap between edges would glue sheets that do not meet and is refused. Give `feature` to replace the parts; its tolerance stays. Returns `feature` (also the new body's id), `sheet`, `rebuild`.",
             |st, a: StitchArgs| {
                 let s = st.doc()?;
-                let parts = a.parts.ok_or("`parts` is required")?.iter().map(|p| p.resolve_body(s)).collect::<Result<Vec<_>, _>>()?;
+                let parts = a.parts.ok_or("`parts` is required")?;
+                listed("parts", parts.len())?;
+                let parts = parts.iter().map(|p| p.resolve_body(s)).collect::<Result<Vec<_>, _>>()?;
                 let (feature, rebuild) = if let Some(feature) = a.feature {
                     if a.tolerance.is_some() || a.name.is_some() {
                         return Err("with `feature`, `tolerance` and `name` are not accepted; change the tolerance with `dimension_set`".into());

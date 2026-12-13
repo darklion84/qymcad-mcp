@@ -1366,6 +1366,9 @@ dependencies = [
 name = "qymcad-engine"
 version = "0.2.0-dev.20261211"
 dependencies = [
+ "data-url",
+ "flate2",
+ "libc",
  "qymcad-curve2",
  "qymcad-doc",
  "qymcad-home",
@@ -1387,9 +1390,11 @@ dependencies = [
  "qymcad-value",
  "qymcad-view",
  "qymcad-words",
+ "roxmltree 0.20.0",
  "schemars",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

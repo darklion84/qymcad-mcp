@@ -17,7 +17,8 @@ fn yes() -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SplineSpec {
-    /// Interpolation nodes `[[x,y],…]`: at least two, or three for a closed spline. Do not repeat the first node.
+    /// Interpolation nodes `[[x,y],…]`: at least two, or three for a closed spline, and at most 1000. Do not repeat the
+    /// first node.
     pub points: Vec<Xy>,
     /// Join the last node to the first with a smooth periodic curve (default false).
     #[serde(default)]

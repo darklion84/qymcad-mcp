@@ -57,6 +57,7 @@ mod split;
 mod split_face;
 mod suppress;
 mod surfaces;
+mod svg_guard;
 mod sweep;
 #[cfg(test)]
 mod test_scratch;

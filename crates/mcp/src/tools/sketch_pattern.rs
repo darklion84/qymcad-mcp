@@ -1,4 +1,4 @@
-use super::common::{err, rebuild_json, ObjRef};
+use super::common::{err, listed, rebuild_json, ObjRef};
 use super::{tool, Tool};
 use qymcad_engine::{Num, SketchPatternKind};
 use schemars::JsonSchema;
@@ -10,7 +10,7 @@ use serde_json::json;
 pub struct PatternArgs {
     /// Sketch id or name.
     pub sketch: ObjRef,
-    /// Non-empty source curve ids on create. On update, omit or repeat the stored source exactly.
+    /// Non-empty source curve ids on create, at most 1000. On update, omit or repeat the stored source exactly.
     #[serde(default)]
     pub entities: Option<Vec<u64>>,
     /// Existing pattern id or name for update; omit for creation.
@@ -69,6 +69,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 angle: a.angle.ok_or_else(|| "circular pattern requires angle".to_string())?,
             },
         };
+        listed("entities", a.entities.as_ref().map_or(0, Vec::len))?;
         let creates = a.pattern.is_none();
         let r = match a.pattern {
             Some(pattern) => s.sketch_pattern_update(sketch, pattern.resolve(s)?, a.entities.as_deref(), &kind).map_err(err)?,

@@ -13,6 +13,10 @@ use std::time::Instant;
 /// support it; otherwise we answer with our newest and the client decides.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The longest message read from stdin, line ending excluded. A longer line is skipped without being held in memory
+/// and answered with an invalid-request error; the server goes on with the next line.
+pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -37,15 +41,24 @@ impl Server {
         Server { registry, instructions, log, seq: 0 }
     }
 
-    /// Serve until stdin closes, recording EOF or any transport read/write/flush failure.
-    pub fn run(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    /// Serve until stdin closes, recording EOF or any transport read/write/flush failure. A message longer than
+    /// [`MAX_MESSAGE_BYTES`] or not in UTF-8 is answered with an error and the server goes on with the next line.
+    pub fn run(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         let result = (|| {
-            for line in input.lines() {
-                let line = line?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Some(reply) = self.handle_line(&line) {
+            let mut line = Vec::new();
+            while let Some(fits) = read_message(&mut input, &mut line)? {
+                let reply = if !fits {
+                    let message =
+                        format!("message exceeds the {} MiB limit ({MAX_MESSAGE_BYTES} bytes); it was skipped", MAX_MESSAGE_BYTES >> 20);
+                    Some(self.rpc_error(Value::Null, INVALID_REQUEST, &message, None).to_string())
+                } else {
+                    match std::str::from_utf8(&line) {
+                        Ok(text) if text.trim().is_empty() => continue,
+                        Ok(text) => self.handle_line(text),
+                        Err(e) => Some(self.rpc_error(Value::Null, PARSE_ERROR, &format!("parse error: not UTF-8: {e}"), None).to_string()),
+                    }
+                };
+                if let Some(reply) = reply {
                     writeln!(output, "{reply}")?;
                     output.flush()?;
                 }
@@ -152,10 +165,102 @@ impl Server {
     }
 }
 
+/// Read the next newline-terminated message into `line` (without its line ending), keeping at most
+/// [`MAX_MESSAGE_BYTES`]: the rest of a longer line is read and dropped, never held. `None` at the end of input,
+/// `Some(false)` when the message was longer than the limit.
+fn read_message(input: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let (mut fits, mut any) = (true, false);
+    loop {
+        let chunk = match input.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            break; // end of input: a last line without a newline still counts, as with `lines()`
+        }
+        any = true;
+        let (end, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(at) => (at, true),
+            None => (chunk.len(), false),
+        };
+        if fits && line.len() + end <= MAX_MESSAGE_BYTES {
+            line.extend_from_slice(&chunk[..end]);
+        } else if fits {
+            fits = false;
+            *line = Vec::new();
+        }
+        input.consume(if done { end + 1 } else { end });
+        if done {
+            break;
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(Some(fits))
+}
+
 fn ok(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn replies(input: impl BufRead) -> Vec<Value> {
+        let mut out = Vec::new();
+        Server::new(Registry::new(), String::new()).run(input, &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// U1 F1: a line past the limit is answered with an error naming the limit, and the next message is served.
+    #[test]
+    fn an_oversized_message_is_refused_and_the_server_goes_on() {
+        let huge = std::io::repeat(b'x').take(MAX_MESSAGE_BYTES as u64 + 1);
+        let input = std::io::BufReader::new(huge.chain(&b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n"[..]));
+        let replies = replies(input);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0]["id"], Value::Null);
+        assert_eq!(replies[0]["error"]["code"], INVALID_REQUEST);
+        assert!(replies[0]["error"]["message"].as_str().unwrap().contains("8 MiB limit"), "{}", replies[0]);
+        assert_eq!(replies[1]["id"], 7);
+        assert_eq!(replies[1]["result"], json!({}));
+        // A message of exactly the limit is still read (and here answered as the JSON it is not).
+        let exact = std::io::repeat(b' ').take(MAX_MESSAGE_BYTES as u64 - 2).chain(&b"[]\n"[..]);
+        let replies = super::tests::replies(std::io::BufReader::new(exact));
+        assert_eq!(replies[0]["error"]["message"], "batches are not supported");
+    }
+
+    /// The rest of an oversized line is dropped as it is read: what is kept never grows past the limit.
+    #[test]
+    fn an_oversized_line_is_not_held_in_memory() {
+        let mut input = std::io::BufReader::new(std::io::repeat(b'x').take(8 * MAX_MESSAGE_BYTES as u64).chain(&b"\nnext\n"[..]));
+        let mut line = Vec::new();
+        assert_eq!(read_message(&mut input, &mut line).unwrap(), Some(false));
+        assert!(line.capacity() <= MAX_MESSAGE_BYTES, "kept {} bytes", line.capacity());
+        assert_eq!(read_message(&mut input, &mut line).unwrap(), Some(true));
+        assert_eq!(line, b"next");
+        assert_eq!(read_message(&mut input, &mut line).unwrap(), None);
+    }
+
+    /// U1 F2: a line not in UTF-8 is a parse error, not the end of the server.
+    #[test]
+    fn a_line_not_in_utf8_is_a_parse_error_and_the_server_goes_on() {
+        let replies = replies(&b"\xff\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"[..]);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0]["id"], Value::Null);
+        assert_eq!(replies[0]["error"]["code"], PARSE_ERROR);
+        assert_eq!(replies[1]["id"], 1, "a last line without a newline is still served");
+    }
 }

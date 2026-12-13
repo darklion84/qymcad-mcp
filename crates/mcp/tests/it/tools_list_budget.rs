@@ -8,7 +8,9 @@ use serde_json::json;
 /// Raised from 212400 for QymCAD 0.2: face, edge and vertex ids became decimal strings with a pattern and a
 /// body may be addressed as `{node, slot}`, which grew the schemas to 218410 bytes. Shorten them again when the
 /// port is complete.
-const BUDGET_BYTES: usize = 219_000;
+/// Raised from 219000 in round S of the security audit: every tool's `name` and every list argument now states its
+/// limit in its own description (about 1 KiB in all, the texts already shortened).
+const BUDGET_BYTES: usize = 220_000;
 
 #[test]
 fn tools_list_stays_within_budget() {

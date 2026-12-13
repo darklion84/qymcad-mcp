@@ -181,18 +181,22 @@ fn verbose_200_step_batch_is_one_bounded_call_log_pair() {
     const RECORD_LIMIT: usize = 256 * 1024;
     let temp = TempDir::new();
     let log_dir = temp.0.join("logs");
-    let steps: Vec<Value> = (0..200)
-        .map(|i| json!({"tool":"sketch_create", "args":{"plane":"XY", "name":format!("profile_{i}_{}", "x".repeat(2000))}}))
-        .collect();
+    // A name holds at most 256 characters: the call is filled by padded parameter values, the result by the sketch
+    // detail each `sketch_add` returns, which grows with every rectangle.
+    let sketch = format!("profile_{}", "\u{1d465}".repeat(240));
+    let mut steps = vec![json!({"tool":"sketch_create", "args":{"plane":"XY", "name":sketch}})];
+    steps.extend((1..200).map(|i| match i % 2 {
+        0 => json!({"tool":"sketch_add", "args":{"sketch":sketch, "entities":[{"type":"rect", "cx":i * 30, "cy":0, "w":10, "h":10}]}}),
+        _ => json!({"tool":"param_set", "args":{"name":format!("p{i}"), "value":format!("{}1", " ".repeat(2000))}}),
+    }));
     let args = json!({"steps":steps, "verbose":true});
     assert!(args.to_string().len() > RECORD_LIMIT, "exercise truncation of the actual batch call");
     let responses = run(&[initialized(), tool(2, "doc_new", json!({})), tool(3, "batch", args)], Some(&log_dir));
     let batch = payload(&responses[2]);
     assert_eq!(batch["ok"], true);
     assert_eq!(batch["steps"].as_array().unwrap().len(), 200);
-    for step in batch["steps"].as_array().unwrap() {
-        assert_eq!(step["result"]["sketch"], step["created"]["id"], "verbose includes the normal handler result");
-    }
+    let first = &batch["steps"][0];
+    assert_eq!(first["result"]["sketch"], first["created"]["id"], "verbose includes the normal handler result");
     assert!(responses[2].to_string().len() > RECORD_LIMIT, "exercise truncation of the actual verbose result");
     let files: Vec<_> = fs::read_dir(&log_dir).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert_eq!(files.len(), 1, "one process log");

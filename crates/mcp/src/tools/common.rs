@@ -151,6 +151,38 @@ pub fn err(e: qymcad_engine::Error) -> String {
     e.to_string()
 }
 
+/// The most items one list argument holds (entity, curve and contour ids, polyline and spline points, profile points,
+/// loft sections, stitched sheets), checked before any work (U7 F1). QymCAD's own pattern counter stops at 10 000.
+pub const MAX_LIST_ITEMS: usize = 1000;
+
+/// Refuses the list argument `what` when it holds more than [`MAX_LIST_ITEMS`].
+pub fn listed(what: &str, len: usize) -> Result<(), String> {
+    if len > MAX_LIST_ITEMS {
+        return Err(format!("`{what}` has {len} items, at most {MAX_LIST_ITEMS}"));
+    }
+    Ok(())
+}
+
+/// The longest `name` a tool takes, in characters (U7 F6).
+pub const MAX_NAME_CHARS: usize = 256;
+
+/// What every tool says of its `name` argument; [`name_argument`] holds every tool to it.
+pub const NAME_RULE: &str = "At most 256 chars, no control chars.";
+
+/// The rule of `rename` and `part_new` for every tool's top-level `name` (U7 F6), in one place: checked when the
+/// arguments are decoded, before any work, in a single call and in a batch step alike.
+pub fn name_argument(args: &Value) -> Result<(), String> {
+    let Some(name) = args.get("name").and_then(Value::as_str) else { return Ok(()) };
+    if name.chars().any(char::is_control) {
+        return Err("`name` must not contain Unicode control characters".into());
+    }
+    let count = name.chars().count();
+    if count > MAX_NAME_CHARS {
+        return Err(format!("`name` is {count} characters long, at most {MAX_NAME_CHARS}"));
+    }
+    Ok(())
+}
+
 /// Validate a file path an agent asked us to read or write (docs/SECURITY.md):
 /// - the extension must be one of `exts` (so a confused or prompt-injected agent cannot overwrite arbitrary files
 ///   such as shell profiles through this server);

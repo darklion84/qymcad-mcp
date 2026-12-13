@@ -27,6 +27,10 @@ impl TextFont {
 /// The largest font file read (brief decision 5: a regular file of at most 64 MiB).
 const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The longest text outlined in one call, in characters (U6 F1, U7 F4): QymCAD keeps every glyph's contours in the
+/// document; the app itself sets no limit.
+pub const MAX_TEXT_CHARS: usize = 4096;
+
 /// Fixed text geometry. Recreate the text to change height; upstream contour identities are unstable.
 #[derive(Clone, Debug)]
 pub struct TextSpec {
@@ -83,6 +87,10 @@ impl Session {
         use qymcad_phrase::Said;
 
         let id = self.sketch_id(sketch)?;
+        let length = spec.text.chars().count();
+        if length > MAX_TEXT_CHARS {
+            return Err(Error::Invalid(format!("text has {length} characters, at most {MAX_TEXT_CHARS}")));
+        }
         let default = TextFont { path: TextFont::DEFAULT_PATH.into(), index: 0 };
         let font = spec.font.as_ref().unwrap_or(&default);
         let path = std::path::Path::new(&font.path);
@@ -125,11 +133,14 @@ impl Session {
             origin: Point2::ORIGIN,
         })
         .map_err(|error| Error::Invalid(crate::session::words().say(&error.phrase())))?;
+        // The characters that have contours, gathered once: one pass over the rows, not one per character (U6 F1).
+        let outlined: std::collections::BTreeSet<usize> =
+            traced.iter().filter(|row| !row.curves.is_empty()).map(|row| row.character).collect();
         let missing: String = spec
             .text
             .chars()
             .enumerate()
-            .filter(|(index, ch)| !ch.is_whitespace() && !traced.iter().any(|row| row.character == *index && !row.curves.is_empty()))
+            .filter(|(index, ch)| !ch.is_whitespace() && !outlined.contains(index))
             .map(|(_, ch)| ch)
             .collect();
         if !missing.is_empty() {

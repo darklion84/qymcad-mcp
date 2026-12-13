@@ -53,8 +53,8 @@ pub struct LineSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolylineSpec {
-    /// Vertices `[[x, y], ...]`, at least 2 (3 when closed). Do not repeat the first point to close it; set
-    /// `closed`.
+    /// Vertices `[[x, y], ...]`, at least 2 (3 when closed) and at most 1000. Do not repeat the first point to close
+    /// it; set `closed`.
     pub points: Vec<Xy>,
     /// Join the last point back to the first, forming a closed contour that can be extruded.
     #[serde(default)]

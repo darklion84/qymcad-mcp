@@ -54,18 +54,27 @@ pub(crate) fn read_checked(path: &Path, label: &str, limit: u64) -> Result<Vec<u
     Ok(bytes)
 }
 
-/// `O_NOFOLLOW | O_NONBLOCK` of the platform (std names no such constants and the server takes no `libc`): the open
-/// refuses a symbolic link in the last component and does not wait on a FIFO (D2-6, R4-6).
+/// `O_NOFOLLOW | O_NONBLOCK` of the platform (std names no such constants and the engine takes no `libc`): the open
+/// refuses a symbolic link in the last component and does not wait on a FIFO (D2-6, R4-6). On Linux `O_NOFOLLOW`
+/// depends on the architecture (`asm-generic/fcntl.h` against `arch/arm64/include/uapi/asm/fcntl.h`); a platform not
+/// listed here does not build, rather than open without the flags.
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
 const NO_FOLLOW_NO_WAIT: i32 = 0x0100 | 0x0004;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const NO_FOLLOW_NO_WAIT: i32 = 0o400000 | 0o4000;
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "linux")))]
-const NO_FOLLOW_NO_WAIT: i32 = 0;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const NO_FOLLOW_NO_WAIT: i32 = 0o100000 | 0o4000;
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+compile_error!("O_NOFOLLOW | O_NONBLOCK is not known for this platform: add its values to NO_FOLLOW_NO_WAIT");
 
 /// Opens `path` for reading without following a symbolic link at its end and without waiting on a FIFO; the caller
 /// checks the type and the size on the open file. The swap of a folder above it is not closed here (as in 0.1.1).
-fn open_final(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_final(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new().read(true).custom_flags(NO_FOLLOW_NO_WAIT).open(path)
 }
@@ -112,7 +121,7 @@ pub(crate) fn refuse_step_external_references(bytes: &[u8], what: &str, exit: &s
 }
 
 /// The side files a mesh names, for the app's reader: one name directly in the mesh's folder, a regular file and no
-/// symbolic link, read once, all of them together within `room` bytes. A name this refuses is told to the reader as
+/// symbolic link, read once, all of them together within `room` bytes, counted each time a name is given. A name this refuses is told to the reader as
 /// missing and the refusal is kept, so the import is refused even where the reader would skip the file (an OBJ's
 /// materials).
 pub(crate) struct GuardedSide<'a> {
@@ -156,7 +165,13 @@ impl SideFiles for GuardedSide<'_> {
             )));
             Err(missing.clone())
         };
+        // A name read again is given the same bytes, and charged again: the reader keeps each copy (a glTF naming one
+        // buffer file many times holds it that many times, U5 F6).
         if let Some(bytes) = self.given.borrow().get(&written) {
+            let Some(room) = self.room.get().checked_sub(bytes.len() as u64) else {
+                return refuse("the mesh input byte limit counts its secondary files, each time they are named, and is exceeded".into());
+            };
+            self.room.set(room);
             return Ok(bytes.clone());
         }
         let kind = Path::new(&written).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -381,6 +396,13 @@ mod tests {
         let link = dir.join("link.step");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(super::open_final(&link).is_err(), "a link put in the file's place is not followed");
+    }
+
+    /// U5 F10: the flags are the platform's own (`libc` names them for each target; on Linux aarch64 `O_NOFOLLOW` is
+    /// 0o100000, where 0o400000 is `O_LARGEFILE` and a link would be followed).
+    #[test]
+    fn the_open_flags_are_the_platforms_own() {
+        assert_eq!(super::NO_FOLLOW_NO_WAIT, libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
 
     /// D2-1: the names through which the reader opens another file are found in any spelling it takes and wherever

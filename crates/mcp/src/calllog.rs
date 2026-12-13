@@ -37,17 +37,21 @@ impl CallLog {
     /// Choose the environment-configured directory, prune old logs, and write the startup record.
     /// Returns `None` when explicitly off or when initialization fails, reporting on stderr only.
     pub fn start(app_note: &str) -> Option<Self> {
+        let chosen = std::env::var_os("QYMCAD_MCP_LOG");
         let directory = log_directory(
-            std::env::var_os("QYMCAD_MCP_LOG").as_deref(),
+            chosen.as_deref(),
             std::env::var_os("HOME").as_deref(),
             std::env::var_os("XDG_STATE_HOME").as_deref(),
             cfg!(target_os = "macos"),
         );
-        Self::start_with(directory, app_note, Self::open)
+        // The default directory is the server's own and is kept private; one the user names is only created private.
+        let own = chosen.is_none_or(|value| value.is_empty());
+        Self::start_with(directory, own, app_note, Self::open)
     }
 
     fn start_with(
         directory: io::Result<Option<PathBuf>>,
+        own: bool,
         app_note: &str,
         open: impl FnOnce(PathBuf, u64) -> io::Result<Self>,
     ) -> Option<Self> {
@@ -56,7 +60,7 @@ impl CallLog {
                 note("qymcad-mcp: call log: off");
                 return Ok(None);
             };
-            fs::create_dir_all(&directory)?;
+            private_directory(&directory, own)?;
             prune(&directory, SystemTime::now());
             let path = directory.join(file_name(SystemTime::now(), std::process::id()));
             let log = open(path, FILE_LIMIT)?;
@@ -75,9 +79,17 @@ impl CallLog {
         }
     }
 
+    /// Open the log for appending: created readable by the user only, never through a symbolic link at its path, and
+    /// only a regular file (a FIFO there is not waited on).
     fn open(path: PathBuf, limit: u64) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let bytes = file.metadata()?.len();
+        use std::os::unix::fs::OpenOptionsExt;
+        let file =
+            OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+        }
+        let bytes = metadata.len();
         Ok(Self { path, writer: Arc::new(Mutex::new(LogWriter { file: Some(file), bytes, limit })) })
     }
 
@@ -159,6 +171,17 @@ fn start_record(app_note: &str, log_path: &Path, cwd: io::Result<PathBuf>) -> Va
         "cwd": cwd.ok().map(|path| path.to_string_lossy().into_owned()), "app_note": app_note,
         "log_path": log_path.to_string_lossy(),
     })
+}
+
+/// Create the log directory (and any missing parent) readable by the user only; the server's `own` default
+/// directory, if it already exists, is made so too.
+fn private_directory(directory: &Path, own: bool) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
+    if own && fs::symlink_metadata(directory)?.is_dir() {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn note(message: &str) {
@@ -420,7 +443,7 @@ mod tests {
     fn startup_write_failure_returns_none_and_reports_once() {
         const CHILD_DIR: &str = "QYMCAD_TEST_START_DIR";
         if let Some(directory) = std::env::var_os(CHILD_DIR) {
-            let log = CallLog::start_with(Ok(Some(PathBuf::from(directory))), "app note", |path, limit| {
+            let log = CallLog::start_with(Ok(Some(PathBuf::from(directory))), true, "app note", |path, limit| {
                 fs::write(&path, "")?;
                 let writer = LogWriter { file: Some(File::open(&path)?), bytes: 0, limit };
                 Ok(CallLog { path, writer: Arc::new(Mutex::new(writer)) })
@@ -751,7 +774,24 @@ mod tests {
         let temp = TempDir::new();
         let log = temp.log(FILE_LIMIT);
         let mut server = Server::with_log(Registry::new(), String::new(), Some(log.clone()));
-        let error = server.run(&b"\xff\n"[..], Vec::new()).unwrap_err();
+        // A line not in UTF-8 is a parse error the server answers and goes on from (U1 F2), not a read failure.
+        server.run(&b"\xff\n"[..], Vec::new()).unwrap();
+        let records: Vec<Value> = fs::read_to_string(log.path()).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["kind"], "rpc_error");
+        assert_eq!(records[0]["code"], -32700);
+        assert_eq!(records[1]["kind"], "stop");
+        assert_eq!(records[1]["reason"], "eof");
+        struct FailingInput;
+        impl io::Read for FailingInput {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+        let temp = TempDir::new();
+        let log = temp.log(FILE_LIMIT);
+        let mut server = Server::with_log(Registry::new(), String::new(), Some(log.clone()));
+        let error = server.run(io::BufReader::new(FailingInput), Vec::new()).unwrap_err();
         let record: Value = serde_json::from_str(&fs::read_to_string(log.path()).unwrap()).unwrap();
         assert_eq!(record["kind"], "stop");
         assert_eq!(record["reason"], "io_error");
@@ -831,6 +871,31 @@ mod tests {
         assert!(record["args"].is_object());
         assert!(record["args"]["a"].as_str().unwrap().contains("…[truncated "));
         assert!(record["args"]["b"].as_str().unwrap().contains("…[truncated "));
+    }
+
+    /// U1 F3: the log directory and file are the user's alone, and the file is never written through a link.
+    #[test]
+    fn the_log_directory_and_file_are_private_and_no_link_is_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        let temp = TempDir::new();
+        let directory = temp.0.join("state/qymcad-mcp");
+        let log = CallLog::start_with(Ok(Some(directory.clone())), false, "app note", CallLog::open).unwrap();
+        assert_eq!(mode(&directory), 0o700, "a new directory is created private");
+        assert_eq!(mode(log.path()), 0o600, "the log file is created private");
+        // The server's own directory, left open by an older version, is made private; one the user named is not touched.
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        CallLog::start_with(Ok(Some(directory.clone())), false, "app note", CallLog::open).unwrap();
+        assert_eq!(mode(&directory), 0o755);
+        CallLog::start_with(Ok(Some(directory.clone())), true, "app note", CallLog::open).unwrap();
+        assert_eq!(mode(&directory), 0o700);
+        // A link put at the log's path is not followed: its target stays as it was.
+        let target = temp.0.join("victim.txt");
+        fs::write(&target, "keep").unwrap();
+        let link = temp.0.join("qymcad-mcp-link.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(CallLog::open(link, FILE_LIMIT).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
     }
 
     #[test]

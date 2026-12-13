@@ -64,11 +64,23 @@ fn opening_len(text: &str) -> usize {
 /// executable (FINDINGS F-018), so we look for it there.
 pub fn app_version_note() -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let candidates = [PathBuf::from("/Applications/QymCAD.app"), home.join("Applications/QymCAD.app")];
+    app_version_note_in(&[PathBuf::from("/Applications/QymCAD.app"), home.join("Applications/QymCAD.app")])
+}
+
+/// The largest app `Info.plist` and executable read for the version note (the 0.2 executable is about 50 MB).
+const MAX_PLIST_BYTES: u64 = 1024 * 1024;
+const MAX_APP_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// [`app_version_note`] over the given app bundles, first found first. The executable the plist names must be a single
+/// file name inside `Contents/MacOS`; the plist and the executable are read only as regular files within a size limit.
+fn app_version_note_in(candidates: &[PathBuf]) -> String {
     for app in candidates {
-        let Ok(plist) = std::fs::read_to_string(app.join("Contents/Info.plist")) else { continue };
+        let Some(plist) = read_regular(&app.join("Contents/Info.plist"), MAX_PLIST_BYTES) else { continue };
+        let Ok(plist) = String::from_utf8(plist) else { continue };
         let exe = plist_string(&plist, "CFBundleExecutable").unwrap_or_else(|| "qymcad".into());
-        let Ok(bin) = std::fs::read(app.join("Contents/MacOS").join(exe)) else { continue };
+        let mut parts = std::path::Path::new(&exe).components();
+        let (Some(std::path::Component::Normal(exe)), None) = (parts.next(), parts.next()) else { continue };
+        let Some(bin) = read_regular(&app.join("Contents/MacOS").join(exe), MAX_APP_EXECUTABLE_BYTES) else { continue };
         let found = embedded_release(&bin);
         let want = qymcad_engine::QYMCAD_VERSION;
         return match found {
@@ -81,6 +93,20 @@ pub fn app_version_note() -> String {
         };
     }
     "QymCAD.app was not found in /Applications or ~/Applications.".to_string()
+}
+
+/// The bytes of `path` if it is a regular file of at most `limit` bytes; the open does not wait on a FIFO.
+fn read_regular(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 /// The first `v<major>.<minor>.<patch>-dev.<8 digits>` tag embedded in an executable, without the `v`.
@@ -122,6 +148,40 @@ mod tests {
         let p = "<dict><key>CFBundleName</key><string>QymCAD</string><key>CFBundleShortVersionString</key>\n<string>0.1.0-dev.20261001</string></dict>";
         assert_eq!(super::plist_string(p, "CFBundleShortVersionString").as_deref(), Some("0.1.0-dev.20261001"));
         assert_eq!(super::plist_string(p, "Missing"), None);
+    }
+
+    /// U1 F6: the executable the plist names is one file name in `Contents/MacOS`, read only as a regular file; a path
+    /// leaving that folder, an absolute path and a FIFO give no version note, and nothing waits.
+    #[test]
+    fn the_app_executable_is_one_regular_file_in_its_folder() {
+        let root = crate::test_scratch::path("app-version-note");
+        let tag = format!("v{}", qymcad_engine::QYMCAD_VERSION);
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("bin"), &tag).unwrap();
+        let app = |name: &str, exe: &str| {
+            let app = root.join(name);
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            let plist = format!("<dict><key>CFBundleExecutable</key><string>{exe}</string></dict>");
+            std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+            app
+        };
+        let good = app("Good.app", "qymcad");
+        std::fs::write(good.join("Contents/MacOS/qymcad"), &tag).unwrap();
+        assert!(super::app_version_note_in(std::slice::from_ref(&good)).contains("matches"));
+        let absolute = outside.join("bin").display().to_string();
+        let fifo = app("Fifo.app", "qymcad");
+        assert!(std::process::Command::new("mkfifo").arg(fifo.join("Contents/MacOS/qymcad")).status().unwrap().success());
+        for bad in [app("Up.app", "../../../outside/bin"), app("Absolute.app", &absolute), fifo.clone()] {
+            let (sent, got) = std::sync::mpsc::channel();
+            let at = bad.clone();
+            std::thread::spawn(move || sent.send(super::app_version_note_in(&[at])));
+            let note = got.recv_timeout(std::time::Duration::from_secs(3)).expect("the note answers at once");
+            assert!(!note.contains("matches") && !note.contains(" is "), "{}: {note}", bad.display());
+        }
+        // Unblock an open left waiting on the FIFO (without the fix) so that its thread ends.
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(fifo.join("Contents/MacOS/qymcad"));
     }
 
     #[test]

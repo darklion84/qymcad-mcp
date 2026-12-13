@@ -82,6 +82,8 @@ impl Session {
             })
             .ok_or_else(|| Error::Invalid("sketch import format must be dxf or svg, or path must end in .dxf or .svg".into()))?;
         let bytes = read_source(path)?;
+        // A compressed drawing is decompressed here within the limit, and the app gets the checked bytes.
+        let bytes = if format == SketchImportFormat::Svg { crate::svg_guard::checked_svg(bytes)? } else { bytes };
         // The app's own reader, for what it leaves out (the session says that only in words) and for an empty file.
         let (native_format, label) = match format {
             SketchImportFormat::Dxf => (FormatId::Dxf, "DXF"),
@@ -237,18 +239,23 @@ impl Session {
     }
 }
 
-/// The bytes of the file asked for, refused past 16 MiB (0.1.1 texts). The path is a regular file before it is opened
-/// (a FIFO or a device would block the open), and the file opened is checked again and read with the limit (the race
-/// with another process swapping the path in between is a known limit, `docs/ARCHITECTURE.md`).
+/// The bytes of the file asked for, refused past 16 MiB (0.1.1 texts). Read as `import_files::read_checked` reads: the
+/// path is a regular file and no symbolic link before it is opened, the open neither follows a link nor waits on a
+/// FIFO, and the file opened must be the one checked (device and inode); it is read with the limit.
 fn read_source(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
     let cannot = |e: std::io::Error| Error::Io(format!("cannot read sketch import source {}: {e}", path.display()));
     let not_a_file = || Error::Invalid(format!("sketch import source {} is not a regular file", path.display()));
-    if !std::fs::metadata(path).map_err(cannot)?.is_file() {
+    let before = std::fs::symlink_metadata(path).map_err(cannot)?;
+    if before.file_type().is_symlink() {
+        return Err(Error::Invalid(format!("sketch import source {} is a symbolic link", path.display())));
+    }
+    if !before.is_file() {
         return Err(not_a_file());
     }
-    let file = std::fs::File::open(path).map_err(cannot)?;
+    let file = crate::import_files::open_final(path).map_err(cannot)?;
     let meta = file.metadata().map_err(cannot)?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.dev() != before.dev() || meta.ino() != before.ino() {
         return Err(not_a_file());
     }
     let size = meta.len();

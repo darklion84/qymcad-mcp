@@ -72,6 +72,12 @@ impl Session {
         if parts > 512 {
             return Err(Error::Invalid(format!("selection has {parts} parts, at most 512: use ids or a broader description")));
         }
+        let items = selection_items(sel);
+        if items > MAX_SELECTION_ITEMS {
+            return Err(Error::Invalid(format!(
+                "selection has {items} ids and parts in all, at most {MAX_SELECTION_ITEMS}: use a broader description"
+            )));
+        }
         self.check_ids(key, el, sel)?;
         let (query, frozen) = self.lower_selection(key, el, sel)?;
         let mut reference = TopoRef { query, expect: Cardinality::Any };
@@ -433,6 +439,21 @@ fn balanced_union(mut queries: Vec<Q>) -> Q {
             let second = queries.split_off(n / 2);
             Q::Union { first: Box::new(balanced_union(queries)), second: Box::new(balanced_union(second)) }
         }
+    }
+}
+
+/// The most ids and parts one selection holds in all (U7 F2): a union of id lists counts as one part above, and each
+/// of its lists is checked against the body on its own.
+pub const MAX_SELECTION_ITEMS: usize = 10_000;
+
+/// Every id and every part of a selection, an id list and each of its ids included.
+fn selection_items(sel: &Sel) -> usize {
+    match sel {
+        Sel::Ids(ids) => 1 + ids.len(),
+        Sel::Union(v) => 1 + v.iter().map(selection_items).sum::<usize>(),
+        Sel::EdgesOf(a) | Sel::TangentChain { seed: a, .. } => 1 + selection_items(a),
+        Sel::Between(a, b) | Sel::Minus(a, b) | Sel::And(a, b) => 1 + selection_items(a) + selection_items(b),
+        _ => 1,
     }
 }
 

@@ -1,6 +1,6 @@
 //! Sketch tools.
 
-use super::common::{checked_path, err, rebuild_json, BodyArg, ObjRef, PlaneArg};
+use super::common::{checked_path, err, listed, rebuild_json, BodyArg, ObjRef, PlaneArg};
 use super::topology::SelArg;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -62,7 +62,7 @@ pub struct PolygonArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextArgs {
-    /// Text to outline; every non-whitespace character must have outline contours in the selected font; bitmap-only or missing glyphs are refused and listed. Spaces are allowed.
+    /// Text to outline, at most 4096 characters; every non-whitespace character must have outline contours in the selected font; bitmap-only or missing glyphs are refused and listed. Spaces are allowed.
     pub text: String,
     /// Anchor [x, y] in sketch mm, fixed numbers. Native text has no placement formula path.
     #[serde(deserialize_with = "fixed_text_at")]
@@ -158,7 +158,7 @@ pub enum Entity {
 pub struct AddArgs {
     /// Sketch id or name.
     pub sketch: ObjRef,
-    /// Entities to add, all or nothing.
+    /// Entities to add, all or nothing; at most 1000.
     pub entities: Vec<Entity>,
 }
 
@@ -291,6 +291,14 @@ pub fn tools() -> Vec<Tool> {
                 let sketch = a.sketch.resolve(s)?;
                 if a.entities.is_empty() {
                     return Err("`entities` is empty: give at least one entity to add".into());
+                }
+                listed("entities", a.entities.len())?;
+                for e in &a.entities {
+                    match e {
+                        Entity::Polyline(spec) => listed("points", spec.points.len())?,
+                        Entity::Spline(spec) => listed("points", spec.points.len())?,
+                        _ => {}
+                    }
                 }
                 let fonts = a.entities.iter().map(|e| match e {
                     Entity::Text(t) => text_font(t.font.as_ref()),

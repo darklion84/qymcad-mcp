@@ -29,7 +29,8 @@ macro_rules! sel_help {
     cap_end = far cap of an extrude, wall, revolved, hole, blend, shell_wall); {\"edges_of\": <face selection>} \
     the edges bounding faces; {\"tangent_chain\": <edge selection>} edges continuing them smoothly; \
     {\"between\": [<faces>, <faces>]} edges where the two face sets meet; {\"union\": [...]}, \
-    {\"minus\": [a, b]}, {\"and\": [a, b, ...]} intersection of at least two selections. \
+    {\"minus\": [a, b]}, {\"and\": [a, b, ...]} intersection of at least two selections; at most 512 parts and \
+    10000 ids and parts in all. \
     {\"kind\": \"line\"|\"circle\"|\"arc\"|\"curve\"|\"other\"} edges; curve combines arc/other and excludes \
     full circles. {\"kind\": \"plane\"|\"cylinder\"|\"cone\"|\"sphere\"|\"other\"} faces. Kinds use topology's \
     classification. Any selection containing a facing, kind, along, or an edge extreme/largest freezes its whole resolved set \

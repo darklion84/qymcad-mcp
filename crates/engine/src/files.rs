@@ -131,6 +131,13 @@ pub(crate) fn sweep_scratch(temp: &Path) {
 /// with it.
 pub const MAX_DOCUMENT_BYTES: u64 = 1 << 30;
 
+/// What a project may unpack to before the server or the app unpacks it (U3 F1): QymCAD 0.2 reads a document with a
+/// limit of 4 GiB on each entry and none on their number or sum (`ReadLimits::STANDARD`), and keeps what it read in
+/// memory. One entry holds at most 256 MiB (an embedded STEP is imported within 64 MiB), all of them together 2 GiB.
+pub const MAX_DOCUMENT_ENTRY_BYTES: u64 = 256 << 20;
+pub const MAX_DOCUMENT_UNPACKED_BYTES: u64 = 2 << 30;
+pub const MAX_DOCUMENT_ENTRIES: usize = 65_536;
+
 impl Session {
     /// Open directly for reading. A failed open leaves the caller's previous session intact. R7-1: the file is read
     /// once, within [`MAX_DOCUMENT_BYTES`], with no wait on a FIFO and no link followed at its end once resolved; those
@@ -140,6 +147,7 @@ impl Session {
         let native_path = fs::canonicalize(path).map_err(|error| file_error(path, error))?;
         ordinary_file(&native_path)?;
         let bytes = crate::import_files::read_checked(&native_path, "document", MAX_DOCUMENT_BYTES)?;
+        refuse_unpacking_past_limits(&native_path, &bytes)?;
         refuse_embedded_external_references(&native_path, &bytes)?;
         let mut session = Self::new_part()?;
         let snapshot = Scratch::in_dir(session.scratch.path())?;
@@ -358,11 +366,56 @@ impl Session {
     }
 }
 
+/// U3 F1: a document whose entries unpack past [`MAX_DOCUMENT_ENTRY_BYTES`] each or [`MAX_DOCUMENT_UNPACKED_BYTES`]
+/// together, or that has more than [`MAX_DOCUMENT_ENTRIES`] entries, is refused before anything keeps what it unpacks.
+/// Every entry is unpacked once and counted, not kept: the app's reader drops a cache entry it cannot read rather than
+/// refusing the file, so its own limits do not hold for those. A file that is no zip is left to the app to refuse, and
+/// so is an entry the zip library cannot open (the app's reader, the same library, cannot either).
+fn refuse_unpacking_past_limits(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Read;
+    let refuse = |why: String| Err(Error::Invalid(format!("{} {why}; the file was not opened", path.display())));
+    let Ok(mut zip) = zip::ZipArchive::new(io::Cursor::new(bytes)) else { return Ok(()) };
+    if zip.len() > MAX_DOCUMENT_ENTRIES {
+        return refuse(format!("has {} entries, more than the {MAX_DOCUMENT_ENTRIES} a document may have", zip.len()));
+    }
+    let (mut total, mut buffer) = (0u64, vec![0u8; 64 * 1024]);
+    for index in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(index) else { continue };
+        let mut size = 0u64;
+        while let Ok(read @ 1..) = entry.read(&mut buffer) {
+            size += read as u64;
+            total += read as u64;
+            if size > MAX_DOCUMENT_ENTRY_BYTES {
+                return refuse(format!(
+                    "has an entry `{}` that unpacks past {MAX_DOCUMENT_ENTRY_BYTES} bytes (256 MiB), the most a document entry may hold",
+                    entry.name()
+                ));
+            }
+            if total > MAX_DOCUMENT_UNPACKED_BYTES {
+                return refuse(format!("unpacks past {MAX_DOCUMENT_UNPACKED_BYTES} bytes (2 GiB) in all, the most a document may hold"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// D2-1: a document whose embedded STEP holds external references is refused before the app opens it. A rebuild
 /// reads an embedded original again (a document opened without a cache it takes: one written by another build), and
-/// its reader then opens the files the references name. A file that is no bundle is left to the app to refuse.
+/// its reader then opens the files the references name. The bundle is read with the server's entry limit; a file that
+/// is no bundle, or one the reader refuses for another reason, is left to the app to refuse in its words.
 fn refuse_embedded_external_references(path: &Path, bytes: &[u8]) -> Result<()> {
-    let Ok(bundle) = qymcad_io::read_bundle(bytes, &qymcad_io::ReadLimits::STANDARD) else { return Ok(()) };
+    let limits =
+        qymcad_io::ReadLimits { entry: qymcad_io::ByteLimit { most: MAX_DOCUMENT_ENTRY_BYTES }, ..qymcad_io::ReadLimits::STANDARD };
+    let bundle = match qymcad_io::read_bundle(bytes, &limits) {
+        Ok(bundle) => bundle,
+        Err(qymcad_io::FileRefusal::TooMany { limit, .. }) => {
+            return Err(Error::Invalid(format!(
+                "{} has an entry that unpacks past {limit} bytes, the most a document entry may hold; the file was not opened",
+                path.display()
+            )))
+        }
+        Err(_) => return Ok(()),
+    };
     for source in bundle.document.sources.values() {
         if qymcad_io::format_of_extension(&source.extension).is_some_and(|format| format.id == qymcad_io::FormatId::Step) {
             crate::import_files::refuse_step_external_references(
