@@ -3,6 +3,10 @@
 Facts about the QymCAD codebase that this server depends on, each with its evidence. This file is the single
 source of truth: when QymCAD changes, re-verify the entries here (see [UPGRADING.md](UPGRADING.md)).
 
+The register was written for QymCAD 0.1.0 and 0.1.1. During the port to **QymCAD v0.2.0-dev.20261211** (source
+7db3d8d2) every entry was looked at again, and each now has a line "On v0.2.0-dev.20261211" with its status on 0.2.
+Entries F-207 and up were found on 0.2. A table of all statuses is at the end of this file.
+
 Conventions:
 - **Version** is the QymCAD tag the entry was verified against.
 - **Evidence** says how it was established: `test:` (a test in this repo), `observed:` (ran it and saw it),
@@ -10,12 +14,44 @@ Conventions:
 - An entry without evidence is a guess and must not be relied on.
 - **Upgrade to v0.1.1-dev.20261026 (2026-10-24):** entries with an "On v0.1.1" line were re-checked one by one
   (ADR 0021). The others were not re-read individually; every test they name passes on v0.1.1-dev.20261026.
+- **Numbers are permanent.** Code, tests and the CHANGELOG refer to F-numbers, so an entry is never renumbered or
+  removed, also when its mechanism is gone; the status line says so.
+
+Reading the status on 0.2 (the first words of the "On v0.2.0-dev.20261211" line):
+- **fixed in 0.2:** the app now does the right thing, or refuses by itself. The text of the entry is 0.1.1 history.
+- **live in 0.2, server guards:** the defect is still in the app; the server stops it or makes up for it. The
+  words in brackets say how: a refusal, a warning, a rebinding (the server redoes what the app does not), a welding
+  (the server rewrites what the app writes), or its own reader.
+- **live in 0.2, not guarded:** the defect is still in the app and the server does nothing about it (it may
+  describe it in a tool description). The entry says why.
+- **property, unchanged:** a behaviour of the app that the server relies on or reports, and it is as before.
+- **not applicable in 0.2:** the mechanism the entry describes is not there any more, or its rule was replaced.
+  The line gives the 0.2 rule where there is one; the text of the entry is then 0.1.1.
+- **not rechecked:** not looked at on 0.2. The line says what is needed (the GUI, a fixture, a probe) or what is
+  known from reading the code only.
+
+How far a status can be trusted: a probe is a test that runs the server's tools and pins what 0.2 does today; its
+comment says what 0.1.1 did. Where an entry says "established by reading the 0.2 sources" or "by code only", nothing
+was run, and the reading can be wrong. A probe goes through the server, so "server guards" means the probe saw the
+guard answer. For some entries (they say so) a one-off experiment with the guard switched off was run, and the guard
+put back.
+
+Where the probes are (test names are in the status lines; `round_d1`, `round_d3` and `export_weld` exist in both
+crates):
+- `crates/engine/tests/it/`: `findings_recheck.rs` (entries without a sketch layer, `f<NNN>_...`), `findings_sketch.rs`
+  (the sketch layer), `round_d1_joints.rs`, `round_d2.rs`, `round_d3.rs`, `export_weld.rs`.
+- `crates/mcp/tests/it/`: `round_c.rs`, `round_d1.rs`, `round_d3.rs`, `export_weld.rs`, and the stage tests named in
+  the entries.
 
 ---
 
 ## F-123 Native pattern count edits leave profile consumers stale
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server rebinds).** Live in the app, and wider than the
+  count: see F-207. The server takes each profile up again by instance, in the same call and undo step. Test:
+  `findings_sketch::f123_a_count_edit_leaves_the_extrusion_with_the_source_and_says_so`,
+  `round_c::c1_a_count_edit_follows_the_pattern_up_and_down`.
 - **What:** the native app recreates sketch pattern instances on count edits but does not update explicit downstream profile contour ids; the consumer can fall back to the source contour.
 - **Evidence:** test: `golden_sketch_pattern::app_path_formula_edit_moves_instances_by_hand_values` records the app-path source-only volume; engine regressions cover repaired dimension/parameter paths.
 - **How we handle it:** persist selected pattern instance indices and rebind Extrude, Combine, Revolve and Sweep atomically; removed subset indices refuse with exact rollback.
@@ -23,6 +59,9 @@ Conventions:
 ## F-001 Uppercase parameter names never trigger a rebuild in the GUI
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (names are exact).** Names and expressions match exactly (fixed
+  upstream in 0.1.1, ADR 0021); 0.2 keeps that: names are case-sensitive and the constants `pi`, `tau`, `e` are
+  refused as names (F-039). Established by reading the 0.2 sources.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (5dcaa65): names and expressions match exactly; an uppercase parameter edited in the app rebuilds (`golden_plate::gui_param_edit_rebuilds_from_an_uppercase_name`). The server no longer lowercases: names are case-sensitive and a new case twin is refused (ADR 0021). The text below is history.
 - **What:** `Project::param_map()` keys parameters by `name.to_lowercase()`, but `expr::mentions` /
   `expr::occurrences` match with a case-sensitive `str::find`. The GUI computes changed parameters from
@@ -44,6 +83,9 @@ Conventions:
 ## F-002 Parameter edits need `eval_parameters()` before regenerate
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no separate evaluation step).** 0.2 settles a parameter edit in
+  its session (no `param_map` cache and no dirty flags: a node needs work exactly when its recipe key differs), and
+  the server drives that session instead of emulating the app's edit path. Established by reading the 0.2 sources.
 - **What:** regenerate reads cached `Param.value`s via `param_map()`; `settle_sketches` deliberately skips
   `eval_parameters`. After changing `Param.expr`: `eval_parameters()`, re-solve sketches that carry dimension
   expressions (`solve_sketch(si)` + `mark_sketch_dirty`), mark feature dependents dirty, then regenerate.
@@ -76,6 +118,10 @@ Conventions:
 ## F-003 A cut's direction is `Extent.reach`, not `down`
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (extent type replaced).** There is no `reach` flag. The side is
+  the sign of the length and `TwoSides` takes a second length; `extrude` shows the signed first length (CHANGELOG,
+  `qymcad-rebuild/src/translate/profile.rs:100-107`). Test:
+  `stage_a1::two_sides_refusals_preserve_exact_archive_and_undo`.
 - **What:** for `add_combine_multi_op`, the tool spans `[0, h]` along the sketch normal N for `Reach::Forward`,
   `[-h, 0]` for `Backward`, `[-h/2, h/2]` for `BothWays`; `down` only extends the far side. A pocket sketched on a
   plane at the top face must use `Backward`. `through: true` ignores the height and spans the whole source body.
@@ -89,12 +135,17 @@ Conventions:
 ## F-004 Base-plane normals: XZ points to −Y
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged.** XZ is still -Y and YZ +X. Test:
+  `findings_recheck::f004_base_plane_normals_xz_is_minus_y_yz_is_plus_x`.
 - **What:** `BasePlane::frame()`: XY x=+X y=+Y n=+Z; **XZ x=+X y=+Z n=−Y**; YZ x=+Y y=+Z n=+X.
 - **Evidence:** source: `feature.rs` `BasePlane::frame` (~271-275).
 
 ## F-005 A datum plane created through the API is unresolved until the first regenerate
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no dirty pass).** There is no dirty-node regenerate pass;
+  sketches and datums are not timeline steps, and a datum plane made after its sketch is moved up before it.
+  Established by reading the 0.2 sources.
 - **What:** a plane's origin/normal is resolved during regenerate (`resolve_plane_into`). A sketch on a fresh
   datum plane, consumed in the same regenerate, can fail (`CutRemovedNothing`); a second pass with the nodes
   dirty fixes it. More generally `CoreError::retryable()` errors need another pass.
@@ -105,6 +156,9 @@ Conventions:
 ## F-006 `contour_ids` order is not geometric; pick profiles by nesting
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (inferred gone, not probed).** Probably gone: 0.2 matches contours by
+  curve ids (`qymcad-ops/src/sketch/contours.rs`, `match_ids`), but the order of contour ids on 0.2 was not probed.
+  The server extrudes all root contours when `profiles` is omitted (round D3).
 - **What:** circles without intersections are pushed before traced faces, so for a rectangle with four circles
   `contour_ids` starts with the circles. An empty profile list means "the first contour" (a hole disc here).
   Selecting a contour selects "itself minus its direct children": `[outer]` = plate with holes,
@@ -115,6 +169,9 @@ Conventions:
 ## F-007 Headless regenerate does not fill `Body.faces`; save needs them
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no `Body.faces`).** There are no `Body.faces` or `regen_faces`:
+  names, meshes and B-reps are in the optional cache section of the bundle, which is dropped and rebuilt when stale.
+  Established by reading the 0.2 sources.
 - **What:** regenerate writes meshes into bodies but faces only into `regen_faces` and `report.built`. The GUI
   copies them with `set_body_faces`. A file saved without faces opens with geometry, but bodies that have a
   B-rep blob get no faces (`detect_missing_faces` skips bodies with a live shape), so face picking in the GUI
@@ -125,6 +182,8 @@ Conventions:
 ## F-008 Failed modifiers pass their source through
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (a refused node has no body).** A node the app refuses has no
+  body, so the "a shape exists, so check errors" case does not arise. Established by reading the 0.2 sources.
 - **What:** a modifier that fails still has a shape (its unchanged input) and the error is in
   `RegenReport.errors`. A shape existing for a node is not proof of success. Partial fillets are warnings in
   `project.regen_warnings` (`EdgesDropped`), not errors.
@@ -133,6 +192,9 @@ Conventions:
 ## F-009 Feature ids: node id == body id; features consume their source
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (bodies are `{node, slot}`).** A body is a `BodyKey{node,
+  slot}`; a feature does not hand out a new body id. Secondary outputs are addressed `{"node": n, "slot": k}`
+  (CHANGELOG).
 - **What:** every `add_*` modelling call allocates a new body whose id equals the timeline node id, consumes
   `src`, and returns the new id; pass it as the next `src`. Branching from a consumed body creates a ghost chain
   the GUI refuses. `feat_dims` are keyed by node id.
@@ -141,6 +203,11 @@ Conventions:
 ## F-010 Edge and face ids are persistent names, not positions
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (names are recipe hashes).** Face, edge and vertex names are
+  64-bit recipe hashes, shown as decimal strings, resolved afresh on every rebuild (name, absorbed, canonical edge,
+  same recipe, only face, same place, line through the place, other piece). The server checks explicit ids against the
+  body before the call and requires a pick to resolve to itself, because the app can move a missing name to another
+  element. Test: `stage2_fixes::explicit_ids_must_name_current_elements_of_the_right_kind_on_the_body`.
 - **What:** `MeshFace.id` / `MeshEdge.id` are recipe-based names (`project.names`) that survive regeneration and
   upstream edits; `add_fillet(src, r, ids)` matches them by name, and stale ids are repaired only on an
   unambiguous match (logged in `RegenReport.rebinds`). Descriptive selections (`refs::Ref` + `Query::{Adjacent,
@@ -154,6 +221,9 @@ Conventions:
 ## F-011 `MeshFace.normal` is an area-weighted average
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged.** 0.2 `MeshFace::normal()` is still the area-weighted mean of the
+  triangle normals (`crates/qymcad-mesh/src/faces.rs`); the same caution holds for curved faces. See F-213 for what it
+  does to `facing`.
 - **What:** on curved faces (a full cylinder) it is near zero. Classify faces with `Shape::face_cylinder`,
   `Shape::face_axis` (cylinder or cone) and mesh-normal flatness instead.
 - **Evidence:** source: `crates/qymcad-core/src/geom.rs` `MeshFace` (~701), `crates/qymcad-kernel/src/lib.rs`
@@ -162,6 +232,9 @@ Conventions:
 ## F-012 No format-version check on load
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** 0.2 reads the schema version and refuses a newer one. The reverse
+  still holds: a 0.2 file is not readable by 0.1.1, which has no version check and fails by a parse error or a missing
+  entry. Established by reading the 0.2 sources; files this server saves are 0.2 files.
 - **What:** `meta.ron` (`schema_version: 2`) is written but never read. A `.qcad` from another build loads unless
   serde fails (for example an unknown enum variant). Hence the server pins the same QymCAD release as the
   installed app.
@@ -170,6 +243,8 @@ Conventions:
 ## F-013 macOS packaging: `.qcad` is not a registered document type
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the app bundle).** Packaging of the 0.2 app (`open -a`, document
+  types) was not looked at.
 - **On v0.1.1-dev.20261026 (2026-10-24):** Still open upstream (#170, taken by a contributor 2026-10-12).
 - **What:** `open -a QymCAD file.qcad` and double-click fail with "cannot open files of this type"; files must be
   opened with File > Open.
@@ -178,6 +253,8 @@ Conventions:
 ## F-014 Build: git dependency works; OCCT dylibs use absolute install names
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (build setup changed).** The server now takes the 0.2 crates as git
+  dependencies at the release tag (workspace `Cargo.toml`). The OCCT install-name remark was not rechecked.
 - **What:** the QymCAD crates resolve as git dependencies (workspace inheritance works; no out-of-crate
   includes). `qymcad-kernel/build.rs` reads `OCCT_INCLUDE_DIR` / `OCCT_LIB_DIR` and links OCCT as dylibs; brew's
   install names are absolute, so no `DYLD_LIBRARY_PATH` is needed at runtime. A brew OCCT upgrade (7.9 -> 7.10)
@@ -187,6 +264,7 @@ Conventions:
 ## F-015 GUI automation (for manual checks only)
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** GUI automation of the 0.2 app was not tried.
 - **What:** the egui window exposes an accessibility tree only while frontmost; element-index clicks work, but
   synthetic keyboard/coordinate input via Orca computer-use is refused (window never reports AX focus), and
   `set-value` on egui fields does nothing. Real CGEvents after `NSRunningApplication.activate()` work.
@@ -196,6 +274,9 @@ Conventions:
 ## F-016 Native `Shape::bbox()` is inflated by tolerances and geometric enclosures
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (exact box).** The kernel box is exact: a drilled 60 x 40 x 6 plate reads
+  exactly 60 x 40 x 6 (0.1.1: 60.0126 x 40.0126 x 6.0126). `doc_info` reports the kernel's exact box; `bbox_world` is
+  taken from the display mesh. Test: `findings_recheck::f016_reported_bounds_of_a_drilled_plate_are_exact`.
 - **What:** `bbox()` comes from `BRepBndLib::Add`, which includes tolerances. A 60 × 40 × 6 plate after hole/pocket
   cuts reports 60.0126 × 40.0126 × 6.0126 (+0.0063 mm per side). A ~0.05 mm size tolerance fits this plate;
   curved countersinks can carry about 0.26 mm padding (live k5-test-report, 2026-10-08), so the former reporting descriptions
@@ -213,6 +294,8 @@ Conventions:
 ## F-017 Parallel preparation can capture a datum sketch's old placement
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no parallel preparation).** There is no parallel preparation
+  pass, and datums and sketches are not timeline steps. Established by reading the 0.2 sources.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Still holds** for the server path: with the datum dependency and barriers disabled, 11 datum tests fail (`datum_only_param_moves_a_literal_extrusion`, `chained_datum_param_edit_moves_the_pocket`, ...); #165 (fc1dedc) fixed only the sealed-pocket case. In the 0.1.1 app a constant sketch on a face-derived datum keeps its old placement on a parameter edit, now also when an unrelated sketch reads the name (`native_gui_face_datum_parameter_edit_characterization`; the app no longer dirties every expression sketch, `qymcad/src/gui/panels_windows/params.rs:375-398`). Workaround kept.
 - **What:** the former “0.001 mm deeper” diagnosis was wrong. For a literal 30 × 16 pocket sketched on an XY
   datum at `t`, changing stock thickness 6 → 10 leaves the pocket floor at z=3 instead of z=7, creating a
@@ -268,6 +351,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-018 The app bundle does not carry the release tag in Info.plist
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the app bundle).** The 0.2 bundle was not inspected; the server
+  still reads the release tag from the executable (`crates/mcp/src/lib.rs`).
 - **What:** `CFBundleShortVersionString` and `CFBundleVersion` are both `0.1.0`. The release tag, commit and
   date are embedded in the executable as `v0.1.0-dev.20261001d2949f0a72026-10-01macosaarch64`. The server's
   startup check searches the executable for `v<x.y.z>-dev.<8 digits>`.
@@ -277,6 +362,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-019 OpenCASCADE prints to stdout on every STEP write
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The stdout of a child process that writes STEP stays clean. The server
+  still keeps its protocol channel off fd 1; that is no longer required and was left in. Test:
+  `findings_recheck::f019_step_write_prints_to_stdout`.
 - **What:** `qymcad_kernel::write_step` (`qym_step_write`, `STEPControl_Writer`) prints a coloured block to fd 1:
   `Statistics on Transfer (Write)`, `Transfer Mode = 0 I.E. As Is`, `Step File Name : <path>(350 ents) Write Done`
   (ANSI escapes included), on every call, not only the first. On an MCP stdio server this corrupts the JSON-RPC
@@ -291,6 +379,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-020 Export placement, mesh units and native colour writers
 
 - **Version:** originally v0.1.0-dev.20261001; tree behavior rechecked against v0.1.1-dev.20261026, pinned source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (follows the app).** Placement and colour in exports follow the app:
+  colour belongs to the Part and STEP carries it (`COLOUR_RGB`). The shared-vertex part of this entry is F-093. Test:
+  `golden_stage7_parts::two_placed_parts_export_render_colour_and_roll_back_apart`,
+  `golden_stage4b_pieces::appearance_colours_the_part_hides_bodies_and_exports_colour`.
 - **Native behavior (source):** File > Export writes STEP via `write_step_tree`, and GLB/3MF via `export_glb_tree` / `export_3mf_tree` with `Project::export_tree`. The current pin emits each accepted unconsumed body of a part, including multiple bodies, with component names, native manual-or-palette colour, imported overrides and placement. The older `active_body` limitation recorded here is historical. STL/OBJ and IGES use flat writers. Flat `export_3mf` / `export_glb` and `write_step` have no body-colour argument; tree writers carry it (F-133).
 - **Server policy (ADR 0045):** keep flat output membership, one object per selected current result body. Every flat root node has identity placement. 3MF/GLB use the existing world-transformed, welded meshes. For a nonidentity STEP placement, transform an independent named Shape copy exactly once in an isolated `OcctKernel`; reuse the original Shape for identity placement. Native 3MF and STEP tree writers ignore a root node's `place`, so local Shapes with root placement would lose their document location. No artificial assembly root is added, and live shapes remain untouched. Preserve flat file labels: `body_1`, `body_2`, … for 3MF/GLB, and empty node names for STEP so existing import filename fallbacks remain unchanged (ADR 0028/0042). STL/OBJ keep their flat colourless writers. Default export/render include hidden bodies; `visible_only:true` opts into filtering. Imported face/triangle colours survive the colour-aware formats. Export staging and atomic rename are unchanged.
 - **Geometry and units:** mesh deflection presets are the app's draft 0.2, standard 0.05, high 0.02, max 0.005 mm. Live B-reps are re-tessellated with native `ask::export_mesh`, then welded. STEP units remain MM; GLB positions remain metres with +Y up: (x, y, z) mm → (x, z, −y)/1000.
@@ -300,6 +392,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-021 Mesh quality presets do not change small holes: the kernel's angular deflection (0.3 rad) decides
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server sets the deflection).** The presets still do
+  not change small holes: 184, 184, 184 and 284 triangles over the four presets on the plate with D4.5 holes. The
+  server passes the deflection itself. Test: `findings_recheck::f021_mesh_quality_presets_on_small_holes`.
 - **What:** `qym_shape_tessellate` meshes with `BRepMesh_IncrementalMesh(shape, defl, false, 0.3, true)`. On the
   golden plate (Ø4.5 holes) draft, standard and high give the identical mesh (716 triangles, volume error
   1.42 mm³ = 0.011 %); only max (0.005 mm) refines it (1116 triangles, 0.56 mm³). The linear deflection matters only
@@ -311,6 +406,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-022 The app's isometric view is `Cam3::default()`: yaw −0.7, pitch 0.6
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (view not traced).** `render` now uses the app's own CPU renderer
+  (`qymcad-raster`); the default camera of the 0.2 app was not traced.
 - **What:** the default 3D camera (and the component thumbnails) look from yaw −0.7 rad, pitch 0.6 rad; `Cam3::basis`
   builds the forward vector `(−cos p·cos y, −cos p·sin y, −sin p)` with Z up. `render` copies this so that its iso view
   matches what the user sees on opening the file. If the app changes its default view, update `View::Iso` in
@@ -320,6 +417,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-023 A reopened document has no edges (and, without the app's restore, no faces) until bodies rebuild
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (derived data is cached).** Derived edges and faces live in the
+  optional cache section and are rebuilt from the recipe on open. Established by reading the 0.2 sources.
 - **What:** `regen_faces` / `regen_edges` are derived and not saved. QymCAD.app's `finish_project_load` puts the
   faces stored in `Body.faces` back into `regen_faces`, but nothing restores `regen_edges`: they are copied only
   in the post pass of a regenerate, for the bodies rebuilt in that pass. A headless `load_project_with_brep` has
@@ -363,6 +462,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-024 A stored edge *query* rounds every edge after the document is reopened
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (queries evaluated afresh).** A stored edge query is evaluated afresh on
+  every rebuild and the cache restores derived names; a descriptive fillet survives an upstream edit and a reopen.
+  Test: `golden_stage2::descriptive_fillet_survives_an_upstream_edit_and_reopen`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (d2f2184): a stored edge query reopened in the app rounds only the queried rim, analytic volume to 1e-6 (`stored_edge_query_rounds_one_rim_after_reopen_in_the_app`). The server keeps storing pick lists and keeps the empty-pool refusal for legacy documents; storing descriptions is in docs/BACKLOG.md.
 - **What:** a fillet/chamfer whose edges are a descriptive `refs::Ref` (`add_fillet_ref`) resolves it against
   `regen_edges` of its source. When the source was not rebuilt earlier (a reopened document, F-023, then an edit
@@ -407,6 +509,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-025 An empty edge list means "every edge"
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (app not probed).** Two server checks (an empty selection, "only seam
+  edges") answer before the app does; the app's own reading of an empty list was not probed. Test:
+  `findings_recheck::f025_an_empty_description_is_not_every_edge`.
 - **What:** fillet/chamfer with an empty edge list round/bevel every SHARP edge of the body (smooth, tangent edges
   are skipped). A pick list that lost all its edges is refused (`EdgesNotFound`), but a descriptive query that
   resolves to nothing is passed on as empty.
@@ -423,6 +528,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-026 Revolve: axis and direction
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Revolve direction about the sketch axes is as before. Test:
+  `findings_recheck::f026_revolve_direction_about_sketch_y`.
 - **What:** `RevolveAxis { axis: 0 = sketch x, 1 = sketch y; datum; line }`; a sketch line wins over a datum axis,
   which wins over x/y. `Reach::Forward` sweeps `[0, angle]` by the right-hand rule about the axis direction (a
   profile at +X on XY revolved 180° about sketch y lands at z <= 0); `Backward` starts at `-angle`; `BothWays` at
@@ -435,6 +542,11 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-027 Arrays copy the whole body; circular step is 360/count or angle/count
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** 0.2 spaces a circular array that is less than
+  a full turn by angle/(count-1), the last copy at the angle (3 copies over 90 degrees stand at 0, 45, 90; 0.1.1: 0,
+  30, 60). A full turn is |angle - 360| <= 0.001 and the step 360/count. The server follows and refuses nothing here.
+  Test: `golden_stage4b_copies::circular_arrays_full_turn_span_and_face_axis`,
+  `round_d3::d3_11_a_circular_array_is_a_whole_turn_within_a_thousandth_of_a_degree`.
 - **What:** linear/circular arrays and mirror take a source *body* and produce one body holding all copies (a
   mirror with `keep` fuses both halves). Circular step: `360/count` when `|angle| >= 359.9`, otherwise
   `angle/count` (3 copies over 90° stand at 0/30/60°). Counts are feature dimensions (`count`, `count2`), so a
@@ -454,6 +566,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-028 Hole tool details
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** A recess with `dia2` not wider than the bore is
+  refused by the app itself (`hole-recess-not-wider`); the server's own check answers first. Test:
+  `findings_recheck::f028_countersink_narrower_than_the_bore`.
 - **What:** a flat-bottomed cylinder along −normal from `at` projected onto the face; `depth` includes the
   counterbore/countersink; a countersink is a cone from `dia2` at the face to `diameter` over `depth2`. If
   `dia2 <= diameter` or `depth2 <= 0` the step is silently omitted (a plain hole). The position is stored as
@@ -468,6 +583,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-029 Seam edges and planar normals
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server marks the seam).** A cylinder side has one seam
+  line, flagged `seam` in `topology`. Test: `findings_recheck::f029_cylinder_seam_edges`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** Seam policy unchanged; see the F-068 note on 0.1.1.
 - **What:** a cylindrical face's closing line is an edge whose `edge_face_pairs` entry names the same face twice;
   descriptions such as "along z" include it. Seams are not blendable: the kernel drops smooth edges from a
@@ -491,6 +608,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-030 `Largest` ranks edges by chord, not length
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** "largest" ranks rims, not chords; the server computes the true length
+  and refuses a body with an edge the app gives no length. Test: `findings_recheck::f030_largest_edge_is_a_rim`.
 - **What:** `Project::edge_pool` scores an edge's "area" as |b − a|, so for `Query::Largest` a full circle scores
   0 and an arc scores its chord: on a Ø20 × 10 cylinder the 10 mm seam is the "largest" edge, not the 62.8 mm
   rims. `Largest` is evaluated against the whole pool wherever it is nested.
@@ -502,6 +621,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-031 The expression evaluator has no recursion limit
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** More than 256 nesting levels are refused without a crash. Test:
+  `findings_recheck::f031_deep_expression_is_refused_without_a_crash`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Native crash fixed** (244bb1b, our #171; nesting cap 256). The server limits (64 levels, 1000 characters) stay as policy.
 - **What:** `qymcad_core::expr::eval` is recursive descent (expr → term → power → unary → atom): each `(` costs
   five frames, each unary sign and each `^` (right-recursive) one or two, with no depth or length cap. 100 000
@@ -520,6 +641,11 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-032 A deep query ladder makes the document unsaveable
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (picks are stored).** `shell` stores its selection as picks and so does
+  `facing` (round D3), so a union of 250 descriptions builds, saves and reopens (1084 mm3). Where a description is
+  still stored (an edge query of a fillet) the app refuses at creation with a general text and the document stays as
+  it was. The server caps a union at 512 parts. Test:
+  `findings_recheck::f032_a_wide_union_of_descriptions_saves_and_opens`.
 - **What:** a stored `refs::Query` is written as nested RON; past the format's recursion limit `save` fails with
   "Exceeded recursion limit, try increasing `ron::Options::recursion_limit`" (and such a file would not load).
   A left-deep `Union(Union(..))` of 150 face descriptions still saved; 300 did not. Upstream `refs.rs` warns
@@ -534,6 +660,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-033 Arrays have no size limit upstream
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app limits it).** The app caps arrays at 10000 copies. The server
+  refuses earlier: more than 1000 copies at creation and on a parameter edit ("an array makes at most 1000"), the
+  document unchanged. Test: `findings_recheck::f033_array_counts_past_the_limits`,
+  `round_d3::d3_11_a_parameter_cannot_grow_a_sketch_pattern_past_1000`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Native cap added** (2f2e03c: 10 000 copies before allocation). The server cap of 1000 and strict whole counts stay as policy.
 - **What:** `prep_lineararray` multiplies the three counts and allocates a transform per copy; nothing caps it, so
   10000 × 10000 would try 10⁸ copies. Counts are feature dimensions, so a parameter edit can grow an array that
@@ -551,6 +681,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-034 Rollback must preserve the original project and B-rep representation
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (one step or no change).** A history step either completes or
+  changes nothing (`History::run`). The 0.2 boundary rules are in F-206.
 - **What:** the engine once retried a failed pass with the whole timeline dirty (F-005), replacing old shapes;
   `atomic` then restored the document but kept the retried shapes. The historical 22559.52 → 22560 mm³ change
   repaired a wrongly placed sealed pocket (F-017), rather than demonstrating normal cut-depth drift. Datum
@@ -600,6 +732,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-035 There is no closed (hollow, unopened) shell
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** The kernel still refuses a shell with no face
+  to remove (`FacesNotFound`, `qymcad-occt/cpp/shell.cpp`); the server refuses by name before the call. Test:
+  `findings_recheck::f035_shell_without_open_faces`.
 - **What:** a shell needs at least one face to remove: with none, the kernel refuses with `FacesNotFound` before
   doing anything (inward/outward), and nothing offers a closed hollow body.
 - **Evidence:** observed: `shell` without open faces failed with `error-faces-not-found` (review round 1);
@@ -609,6 +744,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-036 A two-distance chamfer puts `dist` on a face QymCAD chooses
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** `reference_face` decides which face takes `dist` (2/4 and 4/2 read as
+  asked). Test: `findings_recheck::f036_two_distance_chamfer_takes_the_reference_face`.
 - **What:** with `ChamferMode::TwoDist` and `ref_face: 0`, which of the edge's two faces takes the first distance
   is the kernel's choice per edge: on a 40 × 30 block, the vertical edge at (+x, +y) put `dist` on the +x face;
   the other three vertical edges put it on the y face. The engine does not expose `flip` / `ref_face`, so an
@@ -624,6 +761,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-037 A hole has no through-all; the app's dialog caps the depth at 10000 mm
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server picks a long depth).** A hole still has no
+  through-all; the server's default depth is 10000, so the hole stays through when the stock grows. Test:
+  `findings_recheck::f037_default_depth_hole_stays_through_when_the_stock_grows`.
 - **What:** `HoleTool` is `{kind, diameter, depth, dia2, depth2}`; there is no extent or through flag, and `prep_hole`
   reuses the stored depth (or its `depth` expression) on every rebuild. The app's hole command asks for a depth in
   0.1–10000 mm. A "through" depth computed from the stock at creation becomes a blind hole after the stock grows.
@@ -639,6 +779,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-038 An outward shell rounds bottom corners with the offset thickness as radius
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (sharp joins).** An outward or centred shell closes with sharp joins (an
+  open 40 x 30 x 20 box, 2 mm outward: 8912 mm3, all faces planar). 0.1.1: rounded bottom corners (8707.906). Test:
+  `golden_stage4a_body::shell_inward_outward_and_centred`.
 - **What:** an outward shell of a rectangular block with its top open creates four spherical bottom corner
   octants of radius equal to wall thickness t: every point of the offset sphere is distance t from its original
   vertex. Its eight cylindrical edge rounds also have radius t.
@@ -648,6 +791,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-039 The constants `pi`, `tau`, `e` shadow parameters of the same name
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** `e`, `pi` and `tau` are refused as parameter names by the app. Test:
+  `findings_recheck::f039_constant_names_are_refused_as_parameters`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream**: `drivers::check_ident` rejects `pi`, `tau`, `e` (`IdentError::Constant`). Constants are exactly these lowercase names; `PI` is an ordinary parameter (`sketch_behaviour::constant_names_are_not_parameters`). The server keeps its clearer refusal message.
 - **What:** the expression evaluator resolves a bare name as a constant first and only then as a variable, so a
   parameter named `e` (or `pi`, `tau`) is never read: a dimension `e` evaluates to 2.718..., silently.
@@ -661,6 +806,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-040 One sketch solve stops short when an angle dimension's arm must change length
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** An angle `a` 30 to 60 and an arc `R` 20 to 25 are exact to 1e-9 in one
+  edit. The 0.1.1 settling loop was not ported. Test:
+  `findings_sketch::f040_an_angle_and_an_arc_driven_by_parameters_settle_in_one_edit`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (c899ea7): one solve settles angle arms. The server solves once, and once more only when the first stops between 1e-6 and QymCAD's own 1e-4 bar; with the old loop removed every test passes, and a parameter-driven angle is exact to 1e-6 in the server and in the app (`an_angle_driven_by_a_parameter_settles_in_one_solve_in_the_app`). The text below is history.
 - **What:** the solver holds the arms of every `Angle`/`AngleLines` softly at their pre-solve lengths
   (`w_len = 0.1`, arms already set by a `Distance` excepted). An edit that needs an arm to change length ends one
@@ -685,6 +833,14 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-041 A tangency at its own contact point is invisible to the rank analysis (QymCAD's slot reports 4 + 4)
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal of a left-out tangency).** The slot is fully
+  defined and its contact tangency counts. But 0.2 judges a `Tangent` between a line that ends on an arc end and that
+  arc "redundant" and writes nothing (`qymcad-ops/src/sketch/check/holds.rs`, `HeldTie::LeftOut`), so the line stays a
+  secant. The server measures such a tangency (line against round, round against round, as the angle between the
+  selected curves) and refuses it atomically when it does not hold; one that holds still answers "the constraint
+  already holds". Ellipses and splines say "not verified" in `note`. Test:
+  `findings_sketch::f041_a_dimensioned_slot_is_fully_defined_and_a_contact_tangent_counts`,
+  `constrain_native::two_arcs_one_degree_apart_miss_by_one_degree`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (4767faf, our #168): slots keep QymCAD's four `Tangent` constraints and report (0, 0); a tangent on a line ending on an arc is stored as `Tangent` and removes one freedom. Both rewrites are removed; their tests assert the native kinds and were red with the old rewrites restored. The app's own rank-gated add paths (`independent_of`, `add_constraint_if_independent`) judge a new contact tangency before it is stored, so the app may still drop it (reasoned from source by the review, not run). The text below is history.
 - **What:** `Tangent{a, b, c}` where `a` or `b` already lies on the circle (an arc endpoint) is a second-order
   condition: its Jacobian row is parallel to the arc's intrinsic `PointOnCircle`. `add_slot_entity` uses four such
@@ -704,6 +860,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-042 Entity adders and the points they share
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Adders still weld within about 1e-6 (1e-7 is the same point,
+  5e-4 a new one; the 1e-3 tolerance of 0.2 does not apply here). A circle centred on a vertex gets its own centre
+  plus a `coincident`. Test: `findings_sketch::f042_adders_share_points_within_the_weld_tolerance`.
 - **What:** `add_line_entity` (and rect/arc/slot/polygon vertices) reuse any existing non-system point within
   1e-6 (`sketch_point_at`), so a polyline end and an arc end at the same coordinates become one point; the frame
   (origin, anchor, axis guides) is never adopted. A circle/arc/polygon/slot centre (`radius_center_at`) also reuses
@@ -725,6 +884,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-043 Signs and units of dimension values
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (solver replaced).** The sketch solver was replaced. An angle of
+  200 is refused atomically; 150 is set and opens the arm towards -x. Test:
+  `findings_sketch::f043_angle_and_point_line_dimension_values`.
 - **What:** `Angle`/`AngleLines` are unsigned, 0..180 (`atan2(|cross|, dot)`): the side comes from the geometry.
   `DistancePL.d` is signed (the side); `eval_parameters` writes `±|expr|` keeping the stored sign. A `Diameter`'s
   expression value goes to `d` unchanged — a diameter when `diam`, a radius otherwise.
@@ -739,6 +901,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-044 A sketch edit does not rebuild the features built from it
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rebuild is by recipe key).** A sketch edit rebuilds what is
+  built from it (a node needs work exactly when its recipe key differs). Established by reading the 0.2 sources.
 - **What:** `mark_sketch_dirty` marks only the sketch node; the bodies change at the next regenerate.
   `dependents_of(sketch id)` lists the features that read the sketch.
 - **Evidence:** source: `crates/qymcad-core/src/model/timeline.rs` (~1384, 1514); test: `sketch_behaviour.rs`
@@ -750,6 +914,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-045 Dimensions keep their side: a coordinate expression cannot change sign; arc length is directed
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged (refusals by the app and the server).** A sign change of a
+  coordinate formula is refused by the app ("past the limits"). Arc angle formulas are refused by the server ("not
+  available in QymCAD 0.2"). Test: `findings_sketch::f045_an_arc_end_angle_formula_crosses_180_degrees`,
+  `golden_stage3_rest_transform::signed_formula_coordinates_and_refusals_are_atomic`.
 - **What:** an axis `Distance` measures `|Δ|` (residual `|Δ| − d`), and `eval_parameters` writes `d = expr` as is, so
   an expression that turns negative can never be met. `DistancePL` is re-signed as `±|expr|` with the stored sign,
   so it keeps its side whatever the expression does. The solver's side flip (mirror a point and re-solve) fires only
@@ -786,6 +954,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-046 Deleting an entity drops spline control points and free dimension helpers
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Spline nodes are kept when an unrelated entity goes; a hexagon `rot`
+  30 to 120 gives an x extent of 2r. Test:
+  `findings_sketch::f046_removing_an_unrelated_entity_keeps_splines_and_a_polygon_turn`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (our #166): `delete_entities` keeps spline controls and helpers of surviving geometry. The temporary markers are removed; with them disabled all 440 tests passed before removal. That shows the markers are no longer needed; no test can be made red by restoring them. Splines in files saved by 0.1.0 are a separate loss on load (F-075). The text below is history.
 - **What:** `delete_entities` keeps only points used by entities, the frame and midpoints. Spline control points
   and angle-reference points are none of these, so removing unrelated geometry drops them and their constraints,
@@ -810,6 +981,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-047 Reference radius/diameter dimensions are refreshed from circles only
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A reference radius on an arc follows `R` 20 to 25. Test:
+  `findings_sketch::f047_a_reference_radius_on_an_arc_follows_the_arc`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream** (our #167): reference radii on arcs follow the arc. The refusal is removed; `a_reference_radius_on_an_arc_does_not_go_stale` was red with the old refusal restored. The text below is history.
 - **What:** `update_driven_dims` takes radii from `Circle` entities; a reference radius on an arc keeps its creation
   value (20 after the arc's radius became 25).
@@ -820,6 +993,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-048 Reference (driven) dimensions take no part in solving or counting
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged.** A reference dimension changes no freedom (dof stays (0,0)); a
+  driving copy is refused atomically. Test: `findings_sketch::f048_a_reference_dimension_changes_no_freedom`.
 - **What:** `is_driven()` constraints are filtered out before `solver::dof` (`sketch_dof`), before the solve
   (`solve_sketch_inner`) and in `add_constraint_if_independent`; their values are rewritten from the geometry after
   each solve (`update_driven_dims`). Adding one never changes dof or redundancy.
@@ -831,6 +1006,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-049 Independence is the rank of a numeric Jacobian at the current geometry
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged (the app refuses a contradiction).** Independence is still the
+  rank at the current geometry. A contradictory `parallel` is refused by the app ("contradicts ..."); an implied
+  `vertical` answers "already holds" with dof (0,0). Test:
+  `findings_sketch::f049_a_contradictory_constraint_is_refused_and_an_implied_one_changes_nothing`.
 - **What:** `add_constraint_if_independent` (and `sketch_dof`) compute the rank of a forward-difference Jacobian
   (`h = 1e-6`) of all non-driven constraints plus the entity intrinsics, at the current coordinates. A constraint is
   added only if the dof drops. It is local: a constraint that holds only after a large move, or a second-order one
@@ -854,6 +1033,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-050 Native deletion relinks consumers; its dependency graph omits some structural references
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (not probed).** A reading of 0.2 shows one reference list that drives
+  dependencies, which would end the omitted references. But the same gap exists for datums: a datum on a face or edge
+  holds a topological name, so the native cascade does not reach it (F-169). Deletion of other structural references
+  was not probed.
 - **What:** the app deletes body-producing nodes with `delete_feature_op` / `delete_feature_with_dependents`
   and removes returned live-shape ids. A noncascade operation relinks consumers to its consumed source and
   translates persistent names; a source-less operation can leave consumers red. Sketch deletion has separate
@@ -871,6 +1054,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-051 Native shell counts expose sealed cavities and disconnected solids
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (warning).** The server warns "2 shells and 1 solids" for a
+  sealed cavity; an open pocket gets none. Test:
+  `findings_recheck::f051_a_sealed_cavity_warns_an_open_pocket_does_not`.
 - **What:** `Shape::shell_count` counts OCCT shells with `TopExp_Explorer(TopAbs_SHELL)`. A normal solid has
   one shell; an interior cut yields outer and inner shells, while an open pocket still has one. Disconnected
   copied solids can also produce multiple shells. `Shape::solid_count` counts OCCT solids, allowing an excess
@@ -890,6 +1076,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-052 Stored B-reps can disagree with the recipe without a rebuild error
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (needs a fixture).** The 0.2 cache carries a stamp of the document key;
+  a fixture with a substituted cache is needed to check.
 - **What:** the IO loader restores stored shapes independently of dirty feature expressions. Regeneration can
   replace them with different geometry while reporting no error. Bbox padding tolerance (F-016) must not be
   converted into a large volume allowance: a deeper pocket changes volume without changing the stock bounds.
@@ -913,6 +1101,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-053 Signed corners, including curved junctions, require local face geometry
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (native lean).** Concave and convex edges come from the native `Leaning`
+  junction (1 concave, 17 convex on the probe part). Test: `findings_recheck::f053_concave_and_convex_edges_of_an_l`.
 - **What:** `Shape::edge_face_pairs` returns the two adjacent faces; seams can repeat a face. `refs::Query`
   has no concave/convex filter. Tessellated triangle winding follows outward OCCT face orientation, swapping
   vertices for reversed faces. An incident triangle supplies the local inward face tangent.
@@ -963,6 +1153,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-054 Native face sketch origins are projected coordinate origins
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (axis rule replaced).** The origin is unchanged: the projection
+  of the world origin on the face plane (probe). The axes changed: seen from outside, 0.2 gives +Z: X/Y; -Z: X/-Y; +X:
+  Y/Z; -X: -Y/Z; +Y: -X/Z; -Y: X/Z. 0.1.1: +Z X/Y, -Z Y/X, +X Y/Z, -X Z/Y, +Y Z/X, -Y X/Z, as below. Test:
+  `findings_recheck::f054_face_sketch_origin`, `stage2_fixes::face_sketch_axes_follow_the_face_seen_from_outside`.
 - **What:** `PlaneFrame::world_aligned` sets origin=n*dot(point,n). Positive coordinate axes satisfy x×y=n:
   +Z X/Y, −Z Y/X, +X Y/Z, −X Z/Y, +Y Z/X, −Y X/Z. Tilted faces use normalized Z×n as x and n×x as y.
   `Project::sketch_frame` resolves native hosts and GUI origin shifts in the sketch owner's local space.
@@ -980,6 +1174,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-055 A cylinder's underlying axis origin is not centred on its trimmed face
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not rechecked (raw app value not read).** The probe reads the server's `topology`,
+  which puts the axis point at the face centre (z 30 for a cylinder z 25..35). The app's raw axis origin was not read.
+  Test: `findings_recheck::f055_cylinder_axis_point_is_at_the_axial_centroid`.
 - **What:** `Shape::face_cylinder` returns an underlying surface's axis origin, unit direction and radius. A
   cylinder starting at z=25, height 10, returns origin z=25; the trimmed face's axial centroid is z=30.
 - **Evidence:** source: `qymcad-kernel/src/lib.rs:1243` `face_cylinder`; test:
@@ -990,6 +1187,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-056 Native undo restoration preserves handed-out ids and immutable source bytes
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (ids are not reused).** Ids are typed and `next_id` is not
+  rolled back by undo; held body picks use `BodyKey`. Sources are embedded in the document. Established by reading the
+  0.2 sources.
 - **What:** `Project::keep_ids_past` preserves max(snapshot.next_id, live.next_id). Native documentation describes
   held body picks aliasing a new node if undo restores the earlier allocator counter. `clone_without_source_data`
   retains source records with empty payloads; `take_source_data_from` moves bytes from live sources matched by id.
@@ -1009,6 +1209,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-057 Stored Project body pools can be inspected without rebuilding geometry
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** `save_bundle` refuses an empty document over a full file and keeps a
+  `.bak`. The server keeps its own empty-save guard (ADR 0012).
 - **What:** `qymcad_io::load_project` returns the stored Project, including its body pool, without regenerating
   features. Native save can replace this file even if the new Project is empty. Explicit-path saves may also
   replace a different nonempty model; MCP reports pre-save target existence as `replaced`.
@@ -1027,6 +1229,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-058 Reported face and sketch contour areas come from tessellation
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged (the server says so).** Face areas are still measured on the
+  display mesh (a cylinder r5 h10 side reads 0.085% low). The `topology` and `FaceInfo.area` descriptions say it.
+  Test: `findings_recheck::f058_curved_face_area_comes_from_the_mesh`,
+  `round_c::c8_the_face_area_phrase_says_what_0_2_measures`.
 - **What:** face areas sum mesh triangle areas; sketch contour areas use the shoelace sum of contour points.
   These are approximate for curved geometry, rather than native B-rep surface integrals. Curved areas can
   lie below analytic by up to ~2% on very small curved regions, including planar faces with curved
@@ -1048,6 +1254,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-059 A native cone's generator can be recovered from its own vertices
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (native surface kinds).** 0.2 reports native surface kinds and
+  lean; no fit from vertices is needed. Test:
+  `findings_recheck::f065_rounded_pocket_floor_is_a_native_plane_and_bounds_hold_over_reopen`.
 - **What:** `face_axis` exposes origin/direction, and vertices from the same native cone satisfy r(z)=r0+s*z
   in its meridian plane. Their widest axial span determines s=dr/dz; every vertex is checked against that line.
   The generator axis+s*radial is perpendicular to the normal radial-s*axis. Triangle winding chooses its
@@ -1069,6 +1278,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-060 Few curved triangles do not establish native planarity
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (native surface kinds).** 0.2 reports native surface kinds;
+  planarity is not read from few triangles. Test:
+  `findings_recheck::f065_rounded_pocket_floor_is_a_native_plane_and_bounds_hold_over_reopen`.
 - **What:** one triangle always passes `planar_normal`. `Project::face_sphere` is a vertex fit, not a kernel
   type getter, and requires at least 12 vertices. `Shape::face_kinds` exposes aggregate native surface counts,
   not a per-id plane getter; its seven slots are plane/cylinder/cone/sphere/torus/freeform/other.
@@ -1090,6 +1302,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-061 One-sided native cuts include a 0.001 mm entry seam
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **property, unchanged (the server describes it).** The 0.001 mm set-back at the entry of
+  a one-sided cut remains (an internal cut is 4 x 6 x 5.001; an entry from the top face is exact). `extrude` says so.
+  Test: `findings_recheck::f061_one_sided_cut_entry_setback`.
 - **What:** native `tool_extent` extends the entry end 0.001 mm behind the sketch plane for one-sided cuts
   with zero `down`, regardless of whether the plane coincides with a stock face. Internal planes remove extra
   material; at a stock boundary the extension lies outside stock. Through-all and symmetric reach bypass it.
@@ -1106,6 +1321,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-062 Native selections have binary intersections and no kind query
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (selections are the app's own).** Selections are the app's own
+  `SubRef`/`Picked` with a native query vocabulary.
 - **What:** `refs::Query::Filter` is a binary intersection; no native geometric-kind variant exists.
   Existing edge modifiers store resolved persistent ids (F-024), while face modifiers persist native queries.
 - **Evidence:** source: `qymcad-core/src/refs.rs:69-115`; MCP `backlog_selection` checks 3/200-operand
@@ -1129,6 +1346,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-063 Native mesh rounding depends on world coordinates, including small chamfer cones
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (native surface kinds).** 0.2 reports native surface kinds and
+  lean; no fit to world-coordinate mesh rounding is needed. Test:
+  `findings_recheck::f065_rounded_pocket_floor_is_a_native_plane_and_bounds_hold_over_reopen`.
 - **What:** native tessellation exports f32 vertices, promoted to f64. A small cone near x/y=±20 retains
   that coordinate rounding after subtracting its axis origin. Local meridian scale alone can reject a valid
   r(z) fit, losing analytic normals and falsely counting plane/cone tangent boundaries as uncertain.
@@ -1165,6 +1385,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-064 Fillet and chamfer contours propagate beyond the selected edge ids
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (explicit switch).** The reach of a blend is an explicit option,
+  `TangentChain` by default; the server sets it (R1 walks the whole chain). Test:
+  `findings_recheck::f064_a_fillet_on_one_edge_of_a_rounded_outline`.
 - **What:** `BRepFilletAPI_MakeFillet` and `BRepFilletAPI_MakeChamfer` construct contours of tangent-continuous
   edges when adding a seed. Thus kernel blending can modify edges absent from the resolved pick list, without
   a warning. Corner filtering excludes G1 face junctions; contour propagation concerns tangent continuity
@@ -1198,6 +1421,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-065 Upstream sphere fits can accept a flat rounded pocket floor
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (native surface kinds).** A rounded pocket floor is a native
+  plane; bounds hold over a reopen. Test:
+  `findings_recheck::f065_rounded_pocket_floor_is_a_native_plane_and_bounds_hold_over_reopen`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Planar case fixed upstream** (0646b3c, our #172): `face_sphere` rejects the flat floor (`native_sphere_fit_rejects_a_single_coplanar_floor_mesh`). The 2% radius tolerance is unchanged for curved faces, so the server residual check stays.
 - **What:** `Project::face_sphere` is a least-squares fit to this face's mesh vertices, not a native
   surface query. Unscaled normal equations with an absolute pivot cutoff do not reliably reject a
@@ -1228,6 +1454,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-066 Unmeshed torus bounds explain the shelf's open-time inflation
 
 - **Version:** v0.1.0-dev.20261001 (OCCT 7.9.3)
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The box of a torus is the same before and after a reopen. Test:
+  `findings_recheck::f065_rounded_pocket_floor_is_a_native_plane_and_bounds_hold_over_reopen`.
 - **What:** `Shape::bbox` calls `BRepBndLib::Add`, using triangulations when present, otherwise geometric
   enclosures. Saved binary B-reps exclude triangulations; clean open deserializes those shapes and its no-op
   dirty regenerate retains them. Dirty feature rebuilds tessellate the new shapes, so bounds differ.
@@ -1263,6 +1491,10 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-067 Revolved cone parameterization can defeat a later mouth chamfer (upstream candidate)
 
 - **Version:** v0.1.0-dev.20261001 (OCCT 7.9.3)
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (the app refuses).** On the -X side of the construction axis
+  the kernel refuses the mouth chamfer ("rounding stopped ... 2 edges") and the document stays as it was; +X builds.
+  Nothing wrong is built, so no server check. A question for the authors. Test:
+  `findings_recheck::f067_revolved_cone_mouth_chamfer_both_sides`.
 - **What:** revolving equivalent cone profiles on opposite sides of a construction axis can create different
   cone surface-frame handedness. Pinned OCCT can refuse the cone/plane mouth chamfer on the indirect frame,
   even though the solid is valid and the same distances fit the equivalent direct-frame geometry. Axis sign
@@ -1303,6 +1535,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-068 Seam repair can duplicate blend face names and hide conical surface identity
 
 - **Version:** v0.1.0-dev.20261001 (OCCT 7.9.3)
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** After the seam repair the +X cone has 9 faces and no duplicate names.
+  Test: `findings_recheck::f067_revolved_cone_mouth_chamfer_both_sides`.
 - **On v0.1.1-dev.20261026 (2026-10-24):** **Fixed upstream for rebuilt geometry** (5e334fc, 81c0dda, 0eb0c3b; our #173): rebuilt cone chamfers have no duplicate face names (`rebuilt_cone_chamfers_have_unique_face_and_edge_names`). Files saved by 0.1.0 still carry duplicates, so the guards stay.
 - **Upstream bug candidate / minimal repro:** block 15×15×10; XZ closed profile
   (0,-1),(-3.375,-1),(-1.875,11),(0,11); construction axis (0,-2)→(0,12);
@@ -1365,6 +1599,8 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 ## F-069 The kernel gate is a non-reentrant mutex with no ownership query
 
 - **Version:** v0.1.0-dev.20261001
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no kernel gate).** A per-document `KernelHost` lock replaces
+  the gate; its `trial_if_free` and `ask_if_free` never wait. Established by reading the 0.2 sources.
 - **Evidence:** `crates/qymcad-kernel/src/kernel.rs:68-71` declares a function-local static
   `std::sync::Mutex<()>` and returns `MutexGuard<'static, ()>` from kernel_gate(). Recursive acquisition
   cannot be used; the pinned public API exposes neither the mutex nor current-thread ownership.
@@ -1394,6 +1630,9 @@ no persisted guard or upstream GUI fix for OffsetFace dependencies is claimed.
 - **Cost:** one more pinned QymCAD crate (bump with the other four, docs/UPGRADING.md) and its Fluent
   dependencies (about 20 crates in Cargo.lock).
 - **Version:** v0.1.0-dev.20261001.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A typed name is shown as typed and is never looked up as a
+  localisation key (0.1.1 showed `feat-name-shell` as "Shell"). Test:
+  `e1_rename::e1_stdio_duplicates_localisation_and_ambiguous_target`.
 
 ### J1 diagnostics follow-up
 
@@ -1424,6 +1663,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-071 Named feature dimensions evaluate against globals only
 
 - **Version:** v0.1.0-dev.20261001.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (one value model).** Every number is a `Value` in its own record
+  field and the `feat_dims` side table is gone. Established by reading the 0.2 sources.
 - **Evidence:** source: `qymcad-core/src/model/sketch.rs:2434-2443`, `Project::dim_target_value` for
   `DimTarget::Feature` evaluates its `feat_dims` expression against `self.parameters` only. `param_map`
   (`model.rs:2123-2133`) inserts a named dimension only when `named_dim_value` returns Some.
@@ -1435,6 +1676,11 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-072 Missing import B-reps need source restoration; unavailable embedded sources must warn
 
 - **Version:** v0.1.0-dev.20261001, pinned checkout `d2949f0`.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (sources are embedded).** The original of an import is embedded
+  (`SourceRec`, side files `SideRec`); after the STEP or glTF and its `.bin` are deleted the document opens with its
+  bodies, and deleting a fillet after the open lands the cube again from the embedded source. Test:
+  `golden_stage6c_import::an_imported_body_deletes_undoes_takes_a_fillet_and_reopens_without_its_file`,
+  `golden_stage6c_mesh::a_mesh_piece_deletes_undoes_and_reopens_without_its_files`.
 - **What:** an imported STEP/IGES body has no modelling recipe. Native regeneration only re-tessellates
   its existing kernel shape; without one it keeps the loaded display mesh and returns success. Thus an
   error-free rebuild does not establish that an import has live exact geometry. Our previous open path
@@ -1507,6 +1753,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-073 Release public doors own different kernel-gate scopes
 
 - **Version:** v0.1.1-dev.20261026, f25f27d409418448a4968cfd5698759ee6633f2f.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no kernel gate).** A per-document `KernelHost` lock replaces
+  the gate (see F-069). Established by reading the 0.2 sources.
 - **Evidence:** release `crates/qymcad-kernel/src/imports.rs:21-31` self-gates
   `restore` and `scaled`; `ask.rs:46-49` self-gates `export_mesh` and returns `Built`.
   `crates/qymcad-testkit/src/lib.rs:19-39,53-62` gates regeneration and transitively
@@ -1547,6 +1795,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-074 A fillet too big for neighbouring edges is built from overlapping blends, without an error
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** The app refuses a fillet that is too big ("largest
+  radius ... 10 mm"); every blend result is checked to stay within the body. Test:
+  `findings_recheck::f074_a_fillet_too_big_for_its_neighbours`.
 - **What:** when a group fillet fails, the kernel tries an exact limiting construction (`blend_limit`, prisms
   taken off per edge). For a radius beyond the limit it returns overlapping blend cylinders that meet each other
   and the caps at sharp edges, and the node is green. R15 on the four vertical edges of a 20 mm cube gives
@@ -1586,6 +1837,12 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-075 QymCAD 0.1.1 drops the splines of a 0.1.0 document on load
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (warning).** Still lost: the fixture
+  `crates/engine/tests/fixtures/legacy_spline_0.1.0.qcad` opens with 0 splines and 8 points, and the app shows only
+  the "file format 2 ... format 3" note. The server warns, per sketch, when an upgraded file has two or more drawn
+  points on no curve and tied by nothing (the raw 0.1.0 records are not readable without zip and RON, which the engine
+  does not depend on). A 0.1.1 file with two such free points also gets the warning, so its text is conditional. Test:
+  `findings_sketch::f075_a_0_1_0_spline_document_opens`.
 - **What:** 0.1.0 kept splines in `Sketch.splines` records; 0.1.1 keeps them as `EntityKind::Spline` entities and its
   `Sketch` has no `splines` field, no alias and no migration (`qymcad-core/src/model/sketch_types.rs:13-108`,
   `doc_file.rs` `into_model`, `model.rs:823-836` `from_ron`). serde ignores the unknown field: the document opens
@@ -1601,6 +1858,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-076 Circular offsets need CurveDistance for an evaluated formula
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** 0.2 writes a circle offset as `EdgeDistance`, which drives with a
+  formula; the 0.1.1 rewrite to `CurveDistance` is not ported. Test:
+  `golden_stage3_edits::offset_circle_keeps_its_formula_and_the_old_annulus`,
+  `sketch_edits_2::every_sketch_edit_op_runs_through_the_tool_and_reports_its_dimensions`.
 - **What:** native circle offsets write `EdgeDistance.expr`, which native `eval_parameters` does not evaluate.
   `CurveDistance.expr` is evaluated. ADR 0022 reserves the latter recipe for the later offset stage.
 - **Evidence:** source: `model/sketch/offset.rs:98–106`, `model/params.rs:381–409` in the pinned QymCAD source;
@@ -1612,6 +1873,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-077 Native splines retain interpolation nodes and automatic handles
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** The ends are the chord's points, dof (0,0); the node follows
+  `v` and the body grows. Test:
+  `findings_sketch::f077_spline_nodes_follow_their_formulas_and_weld_to_existing_points`.
 - **What:** `add_spline` stores an `EntityKind::Spline` with ordered sketch-point node ids, default automatic
   handles and `Ends`. Nodes weld to existing points within 1e-6 mm. Node pins can carry independent x/y
   formulas and give DOF (0,0). Splines belong in entity inspection, unlike the old omission after the port.
@@ -1629,6 +1893,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-078 Ellipse arcs and rotated rectangle figures need explicit branch dimensions
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (partly probed).** An ellipse turn `t` 30 to 150 to 200 through a
+  parameter edit gives the right extent. The server's creation guard for turn and ends (0..180) was kept; creation
+  past 180 and the rectangle were not probed. Test: `findings_sketch::f078_ellipse_turn_and_arc_ends`.
 - **What:** ellipse constructors return a centre handle for whole ellipses, entity id for arcs, and clamp
   initial semi-axes to 0.01 mm. Arc endpoint angles are eccentric, stored as owned endpoint points plus
   `EllipseSpan` winding. Rectangle `add_rect`/`add_rect_from_centre` store native figure metadata;
@@ -1651,6 +1918,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-079 Generic curve relations must retain drawn spans and every native tangency row
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged (partly probed).** `point_on_curve` on an ellipse holds through
+  `A` 8 to 12. Spans and tangency rows were not probed. Test:
+  `findings_sketch::f079_a_point_on_an_ellipse_follows_its_axis`.
 - **What:** `point_on` chooses PointOnEllipse for ellipses and PointOnCurve for splines; ordinary round
   membership uses its whole circle. `tangency` can append multiple rows, including endpoint membership.
   `curve_ref_drawn` preserves arc spans; `curve_ref_of` denotes whole parent circles/ellipses.
@@ -1667,6 +1937,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-080 Native dimension targets omit the coordinate axis from sketch identity
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The x and y pins of one point are separate `ValueKey::Dimension` keys
+  and are named independently. Test: `golden_stage3_params::sketch_rows_edit_and_name_each_pin`.
 - **What:** native sketch targets hold sorted entity references, not the constraint index or its axis.
   Two dimensions on the same reference set (for example x/y centre pins) cannot be distinguished safely.
   SetDriver writes through check/set/name methods, explicitly solves/dirties a sketch target, then runs
@@ -1683,6 +1955,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-081 Item formulas conflict with full definition; named item edits can leave stale solids
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (a tied polygon gives up its turn).** A relation that turns a
+  polygon side takes the figure's turn away (`turn` disappears; the side count stays a key), so the conflict between
+  an item key and driving constraints does not arise. Test:
+  `dimension_set::edits_the_sketch_cannot_follow_are_refused_by_the_app_and_a_tied_polygon_gives_up_its_turn`.
 - **What:** native ellipse axes/turn and polygon turn item formulas move raw point coordinates but add no
   driving rows. Solving a fully defined sketch restores the old dimensional targets. Duplicating the
   item formula and dimensions creates competing edit sources. Polygon side count is different:
@@ -1715,6 +1991,12 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-082 Tangent-circle construction has no driving radius and chooses tied branches silently
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (described).** The touching circle now has a native driving
+  radius (it follows `R`). The tie is live: with a hint between four solutions one is taken without a word
+  (`check.rs`, `circle_at`, `min_by`). The candidates are not public, so the server cannot refuse;
+  `TangentCircleSpec.near` says so. Test:
+  `findings_sketch::f082_a_touching_circle_has_a_driving_radius_and_a_tie_is_taken_silently`,
+  `round_c::c4_the_touching_circle_hint_does_not_promise_to_refuse_a_tie`.
 - **What:** `add_circle_touching` chooses the centre nearest the hint, stores both native tangency relations,
   and solves. It does not add a radius driver or reject distinct equidistant centres.
 - **Evidence:** source: `model/sketch/touch.rs:18–36`, `model/curve/blend.rs:84–115`.
@@ -1728,6 +2010,11 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-083 Native trim and extend tie new ends only for lines and round curves
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (described).** Trim ties the new ends of an ellipse
+  (`point_on_line`, follows `Cut`). Extend ties nothing: with `L` 20 to 26 the end stays at 20. The server
+  instructions say that trim ties and extend and break leave the end free (tie it with `sketch_constrain`). A question
+  for the authors, with F-091. Test: `findings_sketch::f083_a_trimmed_ellipse_end_and_its_cutter`,
+  `round_c::c5_c8_the_instructions_say_what_qymcad_0_2_does`.
 - **What:** `trim_curve` keeps a line's or a circle's new ends on the cutter (`point_on` rows written by the
   specialised keep paths), but the generic path for ellipses and splines (`cut_curve`, then settle) writes no row,
   and `extend_curve_by` uses the boundary only to place the end. Without a tie, a trimmed or extended end does not
@@ -1742,6 +2029,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-084 Native extend keeps a dimension-held end
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** The app refuses to extend a held end ("This end is joined to
+  another curve ..."), atomically. Test: `findings_sketch::f084_extend_of_a_dimension_held_end`.
 - **What:** `curve_extension` reports `EndKept::Joined` and no growth for an end that is joined or held by a driving
   dimension (`trim.rs:50–79`). Every end the server dimensions counts as held, so `sketch_edit` extend applies to
   ends left free (`dimensioned: false`) and refuses held ends with the reason.
@@ -1750,6 +2039,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-085 Sketch corner sizes are separate native dimensions per mode
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Corner sizes are still separate dimensions per mode; the old
+  areas follow their formulas. Test: `golden_stage3_edits::corner_modes_keep_the_old_areas_and_follow_their_formulas`.
 - **What:** `cut_corner_set` writes the size as a `Diameter` (radius, `diam: false`), a `Distance` between the
   touching points (chord) or an `ArcLength` (fillet); a `Distance` along the cut (symmetric chamfer: the cut's
   length, not a setback), two setback `Distance`s (two_dist) or a setback and `AngleLines` (dist_angle). Each takes
@@ -1761,6 +2052,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-086 The native point mirror leaves the copy free; the server ties it to its source
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** 0.2 ties the copy of a point mirror itself (dof 0); the server tie was
+  not ported. Test: `golden_stage3_edits::mirror_point_copies_through_the_centre_and_stays_tied`.
 - **What:** `mirror_about_point` copies curves with their own size rows but leaves the copy's position free (a
   mirrored triangle adds 6 freedoms). The server ties each copied point to its source with the centre as midpoint
   (`Midpoint`), falls back to keeping it on the line through source and centre (`PointOnLine`) when the copy's
@@ -1773,6 +2066,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-087 A hole's shift counts from the face's area centroid as the face stands
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** A hole shift is measured from the current area centroid of the
+  face (x about -0.514 on the probe). A hole made with `at` is stored as that shift, so a later edit that grows the
+  face on one side moves the hole. Test: `findings_recheck::f087_hole_shift_counts_from_the_current_area_centroid`.
 - **What:** `Hole.shift` (`off_u`, `off_v`) is measured from the centroid of the drilled face as resolved at
   rebuild, along `PlaneFrame::from_origin_normal(centroid, normal, 0)`: u = +X for a face facing ±Z (v = normal ×
   u: +Y on a top face, −Y on a bottom one), otherwise u = Z × normal. The centroid is the area centroid of the face
@@ -1786,6 +2082,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-088 A sweep keeps its profile where it is drawn when the path starts on the profile's plane
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** The profile still carries to the start of an off-plane sweep
+  path. Test: `findings_recheck::f088_sweep_profile_carried_to_an_off_plane_path_start`.
 - **What:** when a path end lies on the profile plane and leaves across it, the profile stays where it is drawn and
   that end starts the path; otherwise the sketch origin is carried to the path's start. A body-edge path is stored
   as the edges' persistent names (`EdgePath { body, edges: Ref::picks }`), so the path follows the body when it is
@@ -1798,6 +2096,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-089 Loft sections must be closed contours
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A loft section must be a closed contour; the
+  server refuses an open one. Test: `findings_recheck::f089_loft_through_an_open_section`.
 - **What:** `FeatureKind::Loft.surface` says a sheet's sections need not be closed, but `loft_section_contour` and
   the encoder take only closed contours with at least three points, as the app does. A sheet loft through closed
   sections is built only for a new body (`src` 0); with a source body the solid boolean branch is taken. The server
@@ -1808,6 +2108,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-090 A sketch fillet's centre is laid on any point already standing there
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A sketch fillet whose centre lands on a point
+  standing there is built (offset 2, then radius 2: the centre is the source corner, dof (0,2)). The server refuses a
+  corner that raises the redundant count ("2 redundant constraints it did not have"); radius 1 passes. 0.1.1 moved the
+  centre aside by 1 micrometre. Test: `findings_sketch::f090_a_fillet_centre_on_the_source_corner_of_an_offset`.
 - **What:** `round_any` takes the fillet centre from `point_exactly_at` (`sketch_point_at`, 1e-9 mm), so a centre that
   lands on an existing point shares it. Rounding a corner of an outline offset by the same distance as the radius
   puts the centre on the source outline's corner: its rows already fix that point, and the arc's tangencies become
@@ -1823,6 +2127,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-091 The app holds a broken line's split point on it only for a horizontal or vertical
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (described).** A break holds the split point only for a
+  horizontal or vertical line. Every break adds that freedom, so a degrees-of-freedom check cannot single out the bad
+  case; the instructions say the split point is left free. A question for the authors. Test:
+  `round_c::c5_c8_the_instructions_say_what_qymcad_0_2_does`.
 - **What:** a picked break (`break_line_at`) splits a horizontal or vertical of the line's ends into one per half and
   keeps every other row as it was; a break at intersections (`cut_curve`) keeps that row on the far ends only; a line held by distances or at an angle loses its straightness at the split point, which gets two
   free coordinates. The server puts each new split point on the original line's ends (`PointOnLine`), added only
@@ -1840,6 +2148,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-092 A sketch item's values are addressed by its centre point, and the first item about it answers
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (items have their own keys).** Sketch items are 0.2 records with
+  their own keys. Established by reading the 0.2 sources, not probed.
 - **What:** `item_value` and the item formulas key an ellipse's or polygon's values by the id of its centre point;
   `ellipse_value`/`polygon_value` take the first item about that point. Concentric free ellipses share their centre
   (the adder lays it on the point standing there), so an item edit through that centre reaches only the first. The
@@ -1853,6 +2163,13 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-093 A body's export mesh repeats every point once per face
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server welds).** The app still writes every point once
+  per face: a cube is 24 vertices on 12 triangles in OBJ, 3MF and GLB, which slicers read as open edges (a real part:
+  1330 open edges in 23 parts). The server rewrites the file with the copies of a point joined (OBJ, 3MF, GLB: 8
+  vertices), as 0.1.1 did, and checks its own layout byte for byte against the app's file first; if it differs the
+  export is refused and nothing is published. STL is left as the app writes it. Slicer check: manifold, one part.
+  Test: `findings_recheck::f093_obj_export_of_a_block_has_each_corner_once`,
+  `export_weld::a_cube_is_eight_points_and_twelve_triangles_closed_by_its_indices`.
 - **What:** `kernel::ask::export_mesh` → `Shape::tessellate_merged` concatenates the faces' own triangulations, so the
   nodes of an edge appear once in each face beside it, with separate indices. 3MF, OBJ and GLB keep those indices, and
   a slicer then reads every edge between faces as open (Bambu Studio: "680 non-manifold edges" on a 756-triangle key).
@@ -1881,6 +2198,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-094 Native threads use material-side detection and may retain a stock skin at large print fits
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** The side comes from the cylinder, there is no
+  stock skin, and what the pitch cannot hold goes to a radial shift of the groove (`radial_relief`): large fits are
+  accepted (CHANGELOG). Test: `findings_recheck::f094_large_fit_external_thread_leaves_no_stock_skin`.
 - **Recipe:** public `add_thread` creates a native subtractive feature. Its eleven numeric keys are
   `length`, `lead_in`, `lead_out`, `nominal`, `pitch`, `fit`, `crest_r`, `root_r`, `angle`, `depth`, `starts`.
   The app seeds fit=.2 and entry/exit runouts=1.5; ThreadSpec::default instead seeds fit=0.
@@ -1917,6 +2237,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-095 Split output count and every output body's identity belong to the native recipe
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Split slots are numbered bottom to top along the plane normal and the
+  count holds. Test: `golden_stage4b_pieces::split_u_three_pieces_names_and_refusals`.
 - **Source:** `model/timeline/add_ops.rs:421–435` allocates exactly the measured count, with the first body id
   also the feature id. `model/regen/prep_ops.rs:366–377` gives base operation normals XY +Z, XZ **+Y**, YZ +X;
   XZ differs from the sketch frame. `qymcad-kernel/src/ask.rs:16–20` measures pieces under its own kernel gate.
@@ -1943,6 +2265,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-096 Native text stores baked glyphs and literal placement; counters are separate contours
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A glyph the font maps but draws as a bitmap
+  only is skipped by the app (`outline_glyph` None, nothing laid); the server refuses ("font has no outline contours
+  for ..."). An unmapped character is refused by the app itself (`TextRefusal::MissingGlyph`). Test:
+  `findings_sketch::f096_a_glyph_without_outlines_is_refused_by_the_server_and_a_missing_one_by_the_app`.
 - **Source:** `qymcad-core/src/text.rs:86–118` outlines glyph loops, and silently skips an unsupported letter
   (`:102`). Public `family_name`/`can_write` (`:132–150`) validate the exact face and character mapping only.
   Mapping does not guarantee outlines: `:104` silently skips mapped bitmap-only glyphs too. The server
@@ -1971,6 +2297,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-097 App text-height edits can exchange glyph and counter contour identities
 
 - **Version:** v0.1.1-dev.20261026; **reported upstream as #347**.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Contours are named by text and loop (`GlyphOf{text, outline}`); a
+  height edit matches a fresh build (10 to 20 and 10 to 11). The server's refusal was removed. Upstream #347 can be
+  closed. Test: `findings_sketch::f097_a_text_height_edit`.
 - **Cause:** text glyphs enter contour reconstruction with empty entity provenance
   (`model/sketch/solve.rs:469–487`, especially `:483`). `replace_contours` therefore falls back from provenance
   matching to greedy centroid distance plus area difference (`model/sketch/contours.rs:48–120`). A height edit
@@ -1993,6 +2322,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-098 App SetDriver on a named text height changes metadata without dirtying its sketch
 
 - **Version:** v0.1.1-dev.20261026; **not reported upstream yet** (text-specific reproduction).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A named text height driven by a parameter rebuilds the letters like a
+  fresh build, also after save and open. Test:
+  `findings_sketch::f098_a_named_text_height_driven_by_a_parameter_rebuilds_the_letters`.
 - **Cause:** text height is a Feature item target, not a timeline node. `set_feat_dim` marks only that id
   (`model/params.rs:277–292`); the app's SetDriver explicitly solves/dirties only Sketch targets
   (`qymcad/src/gui/panels_windows/params.rs:260–286`). Changed-name scheduling cannot find the owner from a
@@ -2010,6 +2342,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-099 ISO internal thread prep can bury a groove behind an undersized bore wall
 
 - **Version:** v0.1.1-dev.20261026, f25f27d; upstream report pending.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** The kernel refuses an internal ISO thread whose
+  groove does not fit the bore wall ("does not fit a face"). Test:
+  `findings_recheck::f099_internal_thread_in_an_undersized_bore`.
 - **Source:** `qymcad-core/src/model/regen/prep_bodies.rs:94–106` uses `geometry_in(Some(face_d))` and
   starts an ISO internal cutter at max(actual rim radius, D1/2), with D1 = D − 1.082532·P. Native accepts
   bore diameters [basic minor − .5·P, 1.05·D]; external stock accepts D ± max(.05·D, .5·P). The cutter
@@ -2035,6 +2370,13 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-100 Native split ordering can exchange same-side pieces without changing their count
 
 - **Version:** v0.1.1-dev.20261026, f25f27d; upstream QymCAD#350 (2026-10-27).
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Still live in the app: after `r` 22 to 18 the
+  right-leg piece moves from slot 2 to slot 1. The server refuses an edit that exchanges the pieces ("split piece
+  identity would change or is ambiguous ... recreate the split"), checks pieces coming back from past the marker or
+  from suppression against their last pieces, and keeps the two sides of a plane moved through the body. Test:
+  `findings_recheck::f100_same_side_split_pieces_keep_their_slots_over_an_edit`,
+  `findings_recheck::d3_7_a_split_coming_back_after_an_edit_is_checked_against_its_last_pieces`,
+  `findings_recheck::d3_8_a_split_plane_moved_through_the_body_keeps_its_two_sides`.
 - **Source:** `qymcad-kernel/src/kernel.rs:769–784` sorts pieces by their bounding-box centre projected
   onto the operation-plane normal, then zips them with fixed recipe ids. Separate pieces on the same
   side have no additional identity matching. `regen/prep_bodies.rs:414–459` checks count only.
@@ -2060,6 +2402,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-101 Custom thread angles at or below one degree silently become sixty degrees
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app limits the angle).** The app takes 5..170 degrees and no longer
+  replaces a small angle by 60. The server refuses earlier (angle outside (1, 148.97]). Test:
+  `findings_recheck::f101_f103_thread_inputs_the_geometry_would_replace`.
 - **Source:** `qymcad-core/src/thread.rs:321` uses `custom_angle` only for Custom with angle>1.0;
   otherwise it uses the standard's default60°. The requested number remains stored.
 - **Boundary/evidence:** `review_thread_fix::review_custom_angle_is_kept` stored.5 but observed60
@@ -2070,6 +2415,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-102 A text id exposes only numeric height and is not a constraint selector
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** `sketch_constrain` on a text id and the keys angle/x/at/font
+  are refused atomically. Test: `findings_sketch::f102_a_text_is_no_constraint_selector_and_has_only_a_height_key`.
 - **Source:** `model/item_values.rs:54–56` exposes only `height` for text; imposing item values first
   calls that getter and ignores unsupported keys. `SketchText` stores literal position/angle/font/string
   separately from sketch points/entities (`model/sketch_types.rs:507–525`). There is no item formula or
@@ -2087,6 +2434,12 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-103 Native thread geometry silently replaces several accepted inputs
 
 - **Version:** v0.1.1-dev.20261026, f25f27d. Found by the round-2 review and its audit (2026-10-27).
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Still live in the app: pitch 1e-10 becomes
+  1.25 (`qymcad-curve2/src/thread.rs`), crest and root are clamped (`thread/profile.rs`). The server refuses first: a
+  pitch at or below the minimum, a radius the profile cannot hold, a custom depth past the allowed, buttress, and a
+  depth formula on a standard thread. The document is unchanged. Test:
+  `findings_recheck::f101_f103_thread_inputs_the_geometry_would_replace`,
+  `round_d3::d3_11_a_depth_formula_on_a_standard_thread_is_refused`.
 - **Source:** `qymcad-core/src/thread.rs`: angle used only when custom and above 1 (:321), half-angle clamped
   to 1.3 rad (:508), root half-width clamped at zero for deep profiles (:516; the public `profile_overflow`
   omits fit), crest radius clamped (:529), root radius clamped and snapped to the full radius within 1e-6 P
@@ -2109,6 +2462,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-104 A plain number set on a feature keeps only 4 decimals natively
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (one value model).** Every number is a `Value`, with no
+  `fmt_num` path. Established by reading the 0.2 sources, not probed.
 - **Source:** `qymcad-core/src/model/params.rs:203` writes a plain feature number through `expr::fmt_num`
   (`expr.rs:346`, `{v:.4}`). 1.234567891234 is stored as 1.2346 and 1e-6 as 0.
 - **Numeric strings:** `set_dim_target_text` (:242) trims then parses with `parse::<f64>()`, so numeric
@@ -2121,6 +2476,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-105 Native thread cutter diameters are not always the side-specific basic reference diameters
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (cutter not read).** The thread cutter geometry is not read by the
+  facade; the diameters were not compared.
 - **Native source:** `qymcad-core/src/thread.rs:324–376` distinguishes internal ISO minor only; Tr reports
   external d3 on either side, ACME includes .01P cutter backlash in radial depth, and Rd omits internal
   crest/root clearance. Custom defines depth h (default .6P), pitch d-h, minor d-2h; it has no ISO standard.
@@ -2148,6 +2505,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-106 Source-restored imports must be named before topology is exposed
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (imports are named by place).** Imports and mesh solids are
+  named by place (`FaceRole::Placed`) and restored from the embedded source. Established by reading the 0.2 sources.
 - **What:** exact STEP/IGES parsing returns positional face/edge ids. If an import body has no saved B-rep,
   restoring the shape directly from its embedded source leaves saved selections unmatched (and can direct a
   modifier at the wrong edge). The bridge's silent naming assigns face names from their places in the document
@@ -2171,6 +2530,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-107 Sketch projections rebuild consumers outside the native dependency plan
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (one reference list).** A projection is in the record's
+  reference list, so its consumers rebuild with the plan. The related 0.2 findings are F-140 and, for a suppressed
+  modifier, round D3. Test: `round_d3::d3_5_suppressing_the_modifier_whose_edge_a_sketch_projects_is_refused`.
 - **What:** `Project::dependents` omits `Sketch.projections[].body`
   (`qymcad-core/src/model/timeline/delete.rs:13–42`). Native regeneration nevertheless follows projections
   unconditionally in timeline order and dirties consumers when projected geometry moves
@@ -2202,6 +2564,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-108 Body booleans have dynamic outputs and both recipe inputs
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** The 0.2 app builds an edit that changes the
+  number of pieces of a body boolean; the server refuses it ("output count changed from 2 to 1 ... recreate the
+  boolean"), as the 0.1.1 server did. Test:
+  `golden_stage4a_parts::body_booleans_have_hand_volumes_named_pieces_and_refusals`.
 - **Native recipe:** `Project::add_body_boolean(a,b,op)` stores a parametric BodyBoolean; op 0 subtracts B from A, 1 unions and 2 intersects. Both operands are consumed and `FeatureKind::inputs()` includes both. Cut/intersect can split a single-solid A into output bodies; union stays one body even when disjoint solids form a compound. A failed no-op cut may retain pass-through geometry while recording a rebuild error; an empty intersection has no output. Source: pinned `model/timeline/add_ops.rs:257–263`, `feature/kind.rs:616–626,895–957`, `model/regen/prep_bodies.rs:357–408`, `model/regen/run.rs:398–409,661–687`.
 - **Gate and failure policy:** `ask::boolean_gives_body` is a separate optional trial and acquires `kernel_gate()` itself (`qymcad-kernel/src/ask.rs:37–40`). The engine does not call it: native regeneration invokes the same checked boolean operation (`model/regen/run.rs` → `Shape::boolean_checked`), so preflight duplicates kernel work. `atomic_with_post` checks `RegenReport.errors` and restores recipe/shapes on failure, including no-op pass-through shapes (F-008).
 - **Server boundary:** `body_boolean` requires two distinct current bodies in the same part; it creates the node inside the operands' owner component and restores the prior active part. It preserves both-input parametric dependencies. Every output body gets a name that resolves through id/name and is reported; omitted names use the first available `<feature> N` suffix. Parameter edits that change output-body count, solid count, or create an ambiguous global box-overlap identity assignment are refused atomically. This is server-side policy; the native app retains dynamic piece ids and greedy centre matching. Union compound solid count is guarded even though the body count is always one.
@@ -2211,6 +2577,12 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-109 Server projection selections and attached/detached inspection
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (warning).** Changed: a projection from another Part is
+  carried through the placements and stays associated (`cross_part: true`); a missing source edge is "unknown" (the
+  association stays), not "detached". Live: after `part_place` of A to +60 the projection and B's body stay at the old
+  place until A rebuilds. The server warns at `part_place` about sketches of other Parts that project from the placed
+  Part. Test: `findings_sketch::f109_a_projection_from_another_part_is_carried_through_the_placements`,
+  `round_c::c7_part_place_warns_of_projections_in_other_parts_that_wait_for_a_rebuild`.
 - **What:** the app's projection command accepts an edge or a hosted face, and native projection records drive their derived entities. A missing edge on a live body releases its association while leaving ordinary geometry; a source with no live B-rep remains unknown and keeps its association (F-107). For new projections the server additionally requires the source body to be owned by the sketch's part and produced above the sketch in timeline order. Native `projected_curves` reads local source geometry without applying component placement; native regeneration visits sketches once in timeline order. `Session::open` checks stored projections for forward references, preventing an external timeline reorder from silently reviving stale geometry. Stored cross-part projections remain accepted in the source part's local coordinates, matching the native app; no placement transform is applied. Each record produces a rebuild warning with sketch name/id, projection id, body name/id and both owner parts, stating "projected in the source part's local coordinates; its placement is ignored, as in the QymCAD app". `sketch_info` marks associated cross-part entities with `cross_part: true`; same-part and ordinary entities omit it. Creation policy, warning and inspection use the same owner comparison. Warnings are derived from current records and persist across rebuilds without surviving record deletion.
 - **Evidence:** upstream `crates/qymcad-sketch/src/extend.rs:8-32`; `crates/qymcad-core/src/model/projection.rs:83-105,186-213,295-324`; `crates/qymcad-core/src/model/regen/run.rs:580`; `golden_projections.rs` verifies the native missing-edge and absent-body distinction. Engine APIs reject stale topology ids, empty result, a face not hosting the sketch, cross-part or forward projections and unsolved/rebuild errors before successful commit. `golden_review_r1` tests atomic refusal for forward and placed cross-part scenarios, and open-time refusal of stored forward projection records. Source-proposed GUI placement repro, not GUI-executed: `tasks/fix1-report.md`. MCP `sketch_project` resolves each `SelArg` through topology before the edit, deduplicates edge ids and returns projection, entity and point ids. `sketch_info` marks attached entities driven and reports detached geometry after regeneration; source-less live association is unknown. Engine tests independently check a 40×30 face outline as [40,30,40,30], a circular edge radius of 5 mm matching the independently made hole, projection idempotence, parameter-following slot/cut and save/open app-path emulation. MCP registry, stdio protocol and batch/undo regressions cover the surface. Evidence: `tasks/cover-3-evidence.md`.
 
@@ -2225,6 +2597,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-110 Exact imports must keep tree/source semantics and use safe parsing
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (import door replaced).** `FileRequest::Import` lands the whole
+  file tree and `SourceRec` is embedded; there is no gate. The server refuses a subset of solids. The imported part is
+  named after the product in the file ("Part 1 1", "Part 1 2"), not the file stem. Test:
+  `golden_stage6c_import::a_file_of_two_solids_lands_both_and_a_subset_is_refused`.
 - **What:** The app reads exact files with `read_exact_tree(format, path, 0.5)`, embeds original bytes, then uses `Project::import_tree_as_parts`. This creates Import bodies inside part components while retaining component names and placements; scale is a literal correction applied to shapes and component offsets, in addition to OCCT unit normalization to mm. IGES without solids may be an app drawing import, but the server's solid import refuses it.
 - **Evidence:** source `qymcad/src/gui/file_doors.rs:223-247`, `qymcad/src/gui/import_scale.rs:123-181,228-257`, `qymcad-core/src/model/assembly/tree.rs:173-238`, `qymcad-kernel/src/shape/exchange.rs:206-271`; verified by `crates/engine/tests/it/import_tool.rs` and `crates/mcp/tests/it/protocol.rs::imports_step_through_mcp_and_batch_with_embedded_source`. Tests compare independent server-exported solid metrics, scale 2, topology availability, and reopen after deleting the external path.
 - **How we handle it:** Engine import stages source bytes with exclusive 0600 files and normalized extensions, parses under the kernel gate, embeds bytes, preserves the native tree and component placements, and returns bodies addressable by id/name. Object names must be nonnumeric and free of leading/trailing whitespace (internal spaces remain valid; a blank name keeps meaning "use the default", as before); the shared validator covers explicit names and final imported component names derived from source metadata or filenames, refusing invalid imports atomically. Reported imported-body names resolve in topology, select, fillet, body_boolean and batch, while alias collisions retain the resolver's id-required ambiguity error. Do not call upstream `raise_imports`: it uses predictable staging and parses outside the gate. Import creates separate parts; default modelling stays scoped to the active part, so callers pass imported body references explicitly. Explicit body booleans create their node in the operands' part and restore the previous active part.
@@ -2235,6 +2611,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-111 Native extrude down takes abs, drops tiny values and is ignored in symmetric/through modes
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (described).** After a parameter edit both lengths stay signed: `down` -1
+  gives z 1..7, as the app does; 1e-12 is refused by the app. `docs/TOOLS.md` (`extrude`) says so. Test:
+  `findings_recheck::f111_two_sided_down_after_a_parameter_edit`.
 - **Native source:** `qymcad-core/src/feature/matrix.rs:46–60` (`extrude_extent`) takes absolute height/down, uses the second side only when down > 1e-9, and ignores it for `Reach::BothWays`. Forward gives [-down,height], backward gives [-height,down]. `model/regen/apply.rs:225–255` bypasses down for through-all and uses exact kept ends for finite Two sides; ordinary one-sided cuts retain their existing clearance behavior.
 - **Probe evidence (observed stage 0):** `research-medA/extrude-chamfer/edge-cases-output.txt` records h=-7/down=-3 becoming a positive 10 mm span, down=1e-12 and 1e-9 dropping out, 1.1e-9 retained, and symmetric ignoring down. `probe.rs`/`output.txt`, `named.rs`/`named-output.txt` and `placement.rs`/`placement-output.txt` verify native add/cut, both reaches, persisted global/named driver edits and cap positions. A 10×6 profile h=7,d=3 has V=600 mm³ and forward z=[-3,7], reverse z=[-7,3]; inside 20×16×20 stock on z=10, the cut leaves V=5800 mm³. Stage-0 script locations and exact replay commands: `tasks/research-medA.md` section 1.
 - **Server policy (ADR 0029):** explicit `down` must evaluate finite and >1e-9, including later parameter/native dimension edits, rebuild and open. Refuse down with symmetric or through-all; zero does not switch an existing feature to one side. Both native Extrude and Combine paths retain the `down` formula, preserving native dimension naming and F-104 precision. Absent down preserves existing behavior. Implementation and red/restored mutation evidence: `tasks/A1-report.md` and `crates/engine/tests/it/golden_extrude_two_sides.rs`.
@@ -2242,6 +2621,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-112 Native sketch Point eligibility, reuse and coordinate dimension ambiguity
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Free and dimensioned points survive an offset relay of a spline under
+  parameter edits; x and y are separate keys. Test: `findings_sketch::f112_free_points_survive_an_offset_relay`.
 - **Native source:** the app calls `Project::sketch_point_at(si,x,y,1e-6)` (`qymcad-sketch/src/clicks.rs:433–436`). The public adder (`qymcad-core/src/model/sketch/entities.rs:960–982`) reuses a non-system point within Euclidean epsilon and otherwise allocates a user point, even at the system origin. `model/sketch/profiles.rs:74–97` excludes system ids and every `entity_points` member from isolated points, including construction entities; constraints alone do not exclude them. Points add no entities or contours. Native `delete_points` (`entities.rs:924–944`) also removes incident entities, so isolated-only removal requires a preflight.
 - **Dimension identity:** `model/params.rs:132–134` maps a plain `Distance` to its point reference set without axis. Two origin-to-point x/y dimensions therefore have ambiguous native SetDriver targets. Two `DistancePL` rows to different axes have distinct reference sets. Reversing the y-axis reference order gives a positive x driver for positive x. Literal zero coordinates use `PointOnLine`; formulas stay formulas under the established coordinate branch policy.
 - **Probe evidence (observed stage 0):** `research-medA/point-hole/probe.rs` and `output.txt` record `AXIS_POINT_INITIAL` [8,6], then saved native app global edits to [12,10], named edits to [14,11], DOF=(0,0), and exactly one constraint matching each driver. `POINT_AT_ORIGIN` has a user id distinct from the system origin and is eligible; duplicate placements reuse ids, while construction line points are excluded. Full command/evidence: `tasks/research-medA.md` section 3.
@@ -2259,6 +2640,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-113 Native ancestor tilt changes can leave a child datum sketch's solid stale
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rebuild is by recipe key).** A changed ancestor datum changes
+  the recipe key of every node that reads it. Established by reading the 0.2 sources; the 0.2 tilt rule itself is
+  F-208.
 - **Probe evidence (observed stage 0):** `research-medA/plane/probe.rs`, `run.sh` and `output.txt` record an XY parent at d7/TiltX30°, child offset2 and a 10×6×4 extrusion. Native saved app ax30→40 updates both normals but leaves the old solid bbox with no errors. The expected bbox is [-5,-9.601686123,3.711494679,5,-2.434269026,10.632398110], derived from transformed corners; the volume stays 240 and cannot expose the defect. `PASS chain saved tilt barrier` confirms a persisted ancestor formula on the sketch fixes the saved app path. See `tasks/research-medA.md` section 4 for exact commands.
 - **Source:** `qymcad-core/src/model/regen/run.rs:28–54` checks immediate sketch supports during parallel preparation, while `model/params.rs:309–324` dirties owners of any changed-name feature formula. `model/sketch.rs:319–367` reevaluates all four datum keys. Tilt rotates X then Y about the original support axes (`feature/frames.rs:187–206`); Turn rotates the sketch axes, and is not inherited as the child's Turn. `model/sketch/profiles.rs:25–42` projects world zero to obtain the sketch origin.
 - **Server policy (ADR 0031):** extend the F-017 persisted barriers to `dist`, `tilt_x`, `tilt_y`, `turn` and named drivers of every ancestor. Reconcile after formula/name edits, propagation, open and before rebuild; remove obsolete reserved guards. All four evaluated values are finite and bounded (distance ±100000 mm, angles ±360°), refused without normalization, including previously broken nodes. Legacy absent-angle files retain placement. Independent corners and actual native saved global/named driver paths are tested in `golden_datum_tilt.rs`; isolated missing-ancestor-guard mutations and failing-first evidence are in `tasks/A2-report.md`.
@@ -2266,6 +2650,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-114 Native DistAngle chamfer accepts periodic angle aliases without warnings
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The app limits the chamfer angle to 0.01..89.99. Test:
+  `stage_a2::angle_and_reference_refusals_restore_exact_archive_and_history`.
 - **Probe evidence (observed stage 0):** `research-medA/extrude-chamfer/edge-cases.rs` and `edge-cases-output.txt` compare 1° and 181° on a 40×30×10 block, leg2. Both return no errors/warnings and V=11999.650898701435 with matching face areas. Several rejected angles return a pass-through shape despite a nonempty error report, so shape existence is not acceptance. `obtuse.rs`/`obtuse-output.txt` reproduce the alias at a 135° interior edge too. Commands are retained in `tasks/research-medA.md` section 2.
 - **Source:** `qymcad-kernel/src/occt_io.cpp:1877` passes degrees converted to radians directly to OCCT AddDA; `model/regen/prep_ops.rs:77–109` evaluates native `dist` and `d2`. DistAngle is `FeatureKind::Chamfer` with mode `DistAngle`, not a separate feature kind. `d2` is degrees here and mm in TwoDist (`feature/kind.rs:339–359,683`).
 - **Server policy (ADR 0032):** require `0 < angle < 90` and positive finite setbacks at creation and every evaluated edit/rebuild/open. The principal interval excludes aliases but does not promise geometric feasibility for every finite stock. Persist angle formulas under native `d2` through the app's public formula door, preserving F-104 precision. Branch-aware `dimension_set` reports mode/unit and refuses symmetric d2 even for naming. Tests use face setbacks/centroids and both saved app global/named drivers; the 135° golden derives V=11875−10(1+sqrt(3)) using the law of sines. Evidence: `golden_chamfer_angle.rs`, `golden_a2_dimensions.rs`, `tasks/A2-report.md`.
@@ -2273,6 +2659,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-115 Native asymmetric chamfer silently falls back when its reference face is unrelated
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** The kernel still ignores a named face that is
+  not one of the edge's two (`qymcad-occt/cpp/blend_tools.cpp`, `qym_first_leg`); the server refuses. Test:
+  `findings_recheck::f115_chamfer_reference_face_not_beside_the_edge`.
 - **Source:** `qymcad-kernel/src/occt_io.cpp:1830–1879` chooses the native adjacent face using flip, then overrides only if the picked persistent face belongs to that edge. An unrelated or vanished reference leaves the automatic side in force. A one-face boundary edge takes symmetric Add(a,e). A green native rebuild therefore does not establish that the requested support face was used.
 - **Evidence:** stage-0 `research-medA/extrude-chamfer/probe.rs`/`output.txt` checks both valid support faces and flip, measuring surviving source face areas independently: on +x reference, leg2 changes area300→280; on +y it changes area400→380. The stage-A2 test `native_unrelated_reference_face_silently_uses_automatic_side` directly rebuilds native recipes with ref0 and an unrelated ref123456, observing no errors and identical volume/face areas. A separate boolean-intersection fixture changes a stock parameter and loses selected support/edge identity; the server refuses and restores the exact archive (native missing-edge detection can also refuse this fixture). Exact commands and runtime-red/restored-green logs: `tasks/A2-report.md` and `tasks/A2-logs/`.
 - **Boundary observation:** stage-A2 `sheet_boundary_cannot_silently_become_symmetric` creates a rectangular surface loft. The public edge/face-pair list omits its one-sided boundaries; the guard checks whether a missing pair still has a live edge and refuses it explicitly. This fixture natively reports ChamferAsym failure, so it is evidence for omitted adjacency, not for a successful symmetric fallback. Runtime failing-first evidence: `tasks/A2-logs/p6-boundary-failing-first.log`.
@@ -2281,6 +2670,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-116 Native accumulated rotation cannot preserve parameter-driven Move shifts
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (sum kept).** The app accumulates a Move by adding the
+  computed step number: a formula step becomes a number. For a move on the same node the server writes `(previous) +
+  (step)` through `SetValue`, so both formulas stay. Test:
+  `golden_stage4b_copies::move_translates_reuses_rotates_and_guards_formulas`.
 - **Probe evidence (observed stage 0):** `research-medA/move/probe.rs:12–16` and `output.log` save/reload a 10×20×30 prism with a 90° Z rotation about (1,2,15) and native dx formula `Shift + 3`. The saved app path changes Shift from 10 to 25 and places it at bbox [16,-3,0,36,7,30], V=6000 mm³. Another +90° Z rotation about the origin must map (x,y) to (-y,x), giving bbox [-7,16,0,3,36,30]. Native `accumulate_move` instead produces [8,1,0,18,21,30], with dx rewritten to `(Shift + 3) + -14` and no dy formula. The log labels are `formula_then_accumulate_rotation` and `accumulated rotation formula`; bounds here omit native bbox padding. Exact replay command and saved app-edit algorithm: `tasks/research-medA.md` section 5.
 - **Source:** `qymcad-core/src/model/timeline/nodes.rs:103–130` multiplies the stored matrix by the new operation, then adds numeric deltas to each existing shift expression. `model/regen/prep_ops.rs:382–398` substitutes evaluated dx/dy/dz only into a temporary matrix at rebuild, leaving the stored matrix unchanged. Rotation must mix parameter-dependent translation coefficients between axes; per-axis numeric delta addition cannot express that dependency, even if the stored and evaluated values currently coincide. The app calls this public accumulation path (`qymcad-part/src/apply.rs:177–192`).
 - **Numeric override consequence (source-derived):** the temporary-matrix behavior also applies to a plain numeric `dimension_set` override. Its current value can differ from the stored matrix without carrying variable coefficients. Before an allowed numeric rotation accumulation the server synchronizes all three stored shift slots to their evaluated numeric values, then persists the composed numeric translations. `golden_move::edited_numeric_affine_translation_is_used_by_later_rotation_accumulation` checks dx 10→25.123456789 followed by a 90° rotation against independently transformed corners. This is the same stale-matrix mechanism, not a separate native finding.
@@ -2290,6 +2683,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-117 Native Move accumulation rounds formula deltas and can discard a microshift
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (sum kept).** As F-116. Test:
+  `golden_stage4b_copies::move_translates_reuses_rotates_and_guards_formulas`.
 - **Probe evidence (observed stage 0):** `research-medA/move/probe.rs:17` applies +0.000001 mm X to the formula-driven saved Move from F-116. `output.log` labels `tiny_translation_accumulate` and `tiny translation formula` show unchanged bbox [16,-3,0,36,7,30] and dx expression `(Shift + 3) + 0`. The intended bbox is shifted +0.000001 mm along X; volume remains 6000 and cannot detect the loss.
 - **Source:** `qymcad-core/src/model/timeline/nodes.rs:117–126` computes the matrix delta but formats its addition to existing dx/dy/dz formulas through `expr::fmt_num`, the four-decimal formatter also responsible for F-104. `model/regen/prep_ops.rs:384–388` then overrides the matrix translation with that rounded expression. Deltas at or below its 1e-12 update threshold can also leave the original expression unchanged. A successful accumulation/rebuild alone therefore does not establish that the requested displacement survived.
 - **Server policy (ADR 0033):** retain the pre-accumulation expression for each affected axis, invoke the native accumulation path, then rebuild its formula as source expression plus full-precision requested delta through `Project::write_feat_formula` (`model/formulas.rs:270–281`). Preserve expression dependencies, native driver naming and reused node id. Numeric inputs use round-trippable decimal formulas, including numeric strings; do not accept native rounded `+ 0` as equivalent to the requested shift. Stage-A3 independent position, saved global/named driver and mutation results are recorded in `tasks/A3-report.md`.
@@ -2297,6 +2692,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-118 Native sketch holes omit their sketch from dependency scheduling
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (one reference list).** A sketch hole reads its sketch through
+  the reference list. Established by reading the 0.2 sources.
 - **Source:** `qymcad-core/src/feature/kind.rs:940` groups Hole with src-only modifiers in `FeatureKind::inputs`; the nonzero `Hole.sketch` is omitted. `model/regen/run.rs:28–52` derives dirty propagation and sketch-support ordering from those inputs. `model/timeline/state.rs:8–14` dirties only the sketch. Native `remap_ids` also omits `Hole.sketch` in its src/body-only arm (`feature/kind.rs:1137–1144`); component cloning remains outside this stage's scope.
 - **Probe evidence:** retained stage-0 `research-medA/point-hole/probe.rs` and stage-A4 `crates/engine/tests/it/native_hole_sketch.rs` use actual saved `.qcad` B-reps and the native app global/SetDriver paths from `tests/common/mod.rs`, without engine propagation or repair. Unguarded global pitch 8→12 moves the point to x12 but leaves its bore wall at x8; unguarded named SetDriver 8→15 likewise leaves the wall at x8. Persisted `feat_dims[hole]["sketch_dep_..."]` expressions containing the coordinate expression and driver name respectively move the same walls to x12/x15. Both cases retain the independent analytic volume `12000−40π`, so volume/bbox cannot detect the stale placement. Native marking examines every `feat_dims` value (`model/params.rs:309–324`), including reserved keys.
 - **Observed bridge limit:** an unnamed literal coordinate edit 8→13 followed by native solve/mark and dirty regeneration leaves the guarded bore at x8 (`RAW_UNNAMED_LITERAL`, no hole rebuilt). Structural app edits to points, constraints, formulas or driver names cannot reconcile server-created metadata. Reopen/rebuild through this engine repairs the recipe/cache; this is not full in-app associativity.
@@ -2321,6 +2718,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-119 Native sketch-hole aggregate success does not establish every bore site
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** The 0.2 app accepts silently a parameter edit
+  that takes a hole-sketch point off the body (the bore stands in the air, no warning); the server refuses the edit
+  again. Test: `hole_sketch::hole_sketch_missing_site_and_batch_failure_restore_exact_archive`.
 - **Source:** `model/regen/prep_bodies.rs:308–313` passes every point ID as a site; `qymcad-kernel/src/kernel.rs:796–803` fuses the tools and performs one cut. Bore walls receive `GeoName{feature:hole, role:Hole, src:point_id}` (`qymcad-kernel/src/ops/holes.rs:9–12`); drill-tip/recess names use feature-wide `HoleTool` roles (`:15–17`), so recess names do not independently identify a site. The public reverse lookup is `NameTable::get` (`qymcad-core/src/names.rs:403`).
 - **Probe evidence:** `native_hole_sketch::raw_partial_cut_succeeds_without_every_requested_site` drills Ø4 through a 40×30×10 box at one inside point and one x80 point. Native errors are empty and the volume is exactly `12000−40π`, yet the outside point has no nonzero-area bore face. `raw_partial_cut_also_ignores_site_over_existing_void` adds two sites to stock already containing one hole: one fresh site cuts, the site over the existing void does not; native errors remain empty and volume is `12000−80π`. The fresh site has its own Hole face, the void site does not. Run output: `tasks/A4-logs/native-probe.log`.
 - **Server policy:** accept each requested site only when a positive finite-area face reverses through `p.names.get(face_id)` to that hole and point with role Hole. A missing site refuses the entire edit atomically and identifies its point ID; aggregate removed volume or a successful native report alone is insufficient. Through remains a fixed 10000 mm recipe (F-037), guarded by the full directed span from the marker plane over all eight current-source bbox corners, including air before the stock. These are server guards, not native through-all or upstream per-site acceptance.
@@ -2328,6 +2728,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-120 Native feature scope can precede refreshed named reference measurements
 
 - **Version:** v0.1.1-dev.20261026, f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rebuild is by recipe key).** Established by reading the 0.2
+  sources.
 - **Source:** `qymcad-core/src/model/regen/run.rs:193` snapshots feature-expression scope before projected geometry refresh updates named reference measurements. A feature rebuilt during that pass can consume the previous value and finish with an empty native error report. Another dirty mark is needed to rebuild that consumer against the refreshed scope; the inherited height behavior and newly exposed Move/down/tilt/chamfer formulas share this scheduler limit.
 - **Observed evidence:** independent review `review-medA-r3/REVIEW.md` and retained `probes/move`, `probes/a1a2`, `probes/resume-move.log` and `probes/resume-a1a2-all.log` record width40→60 and `measured_w`40→60 with stale Move dx=`measured_w/4` (xmin105 instead of110), extrude down=`measured_w/10` (4 instead of6; V660 instead of780) and Tilt X=`measured_w/2` (20° instead of30°). An ordinary extrusion-height control reproduces the inherited defect. Pending native archives can also make evaluated down10→−10, Tilt X320→480° and chamfer angle20→100° during open while the old pre-regeneration guard passes. Engine regression, exact rollback and mutation results: `tasks/R3-report.md`.
 - **Server policy:** compare evaluated scopes across regeneration and repeat every timeline node whose expressions read changed named values, using the shared expression-source/dependency closure; repeat consumers and their dependents until stable, with a four-pass bound. Non-convergence is a rebuild error. Recheck centralized evaluated guards against the settled post-regeneration scope in open, standalone rebuild, edits and `with_rebuild_copies`, after the last pass has no changed named values; do not reject a transient mixed scope between passes; guard/non-convergence refusals preserve exact pre-edit recipe, B-reps and diagnostics without an extra rebuild. Do not refuse general reference-measurement formulas: the engine settles them on edits/rebuild/reopen. Open also dirties the named dependency closure because an app-saved clean timeline may already contain stale feature caches (`session::r3_tests::reopen_repairs_clean_native_cache_after_reference_refresh`). The native app scheduler remains unchanged and may need a second regeneration; sketch-hole support retains its separate bounded scheduling contract (F-118, ADR 0034).
@@ -2339,6 +2741,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-121 Native sketch transforms are one-shot curve edits
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Sketch transforms are one-shot; a copy keeps its formulas.
+  Test: `golden_stage3_rest_transform::move_copy_rotate_match_hand_coordinates_and_extrude_area`.
 - **What:** `Project::move_entities`, `copy_entities` and `rotate_entities` accept sketch curve ids and evaluated `f64` placement values. Copy returns new entity ids and copies internal relations without linking to the source. Copied internal dimensions keep their formulas, so a copy of a rectangle sized by `w` follows later `w` edits in the app and in the engine alike (GUI check medB 2026-10-31: both rectangles show `Size = w`; engine app-path emulation and param_set agree). Whole native figures are carried as figures.
 - **Evidence:** source: `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch/edit.rs:412-459`, `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch_ops.rs:47-57`; observed: `tasks/research-medB/src/main.rs` calls all three APIs and receives a distinct copy id; test: `crates/mcp/tests/it/sketch_edits_2.rs::sketch_transform_move_copy_rotate_is_one_shot_batchable_and_undoable`.
 - **How we handle it:** the engine evaluates values once, refuses empty or foreign curve-id lists, and runs the calls through the existing atomic sketch edit/rebuild transaction. Text is not accepted because the public calls require curve entity ids.
@@ -2346,6 +2750,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-122 Native sketch patterns retain source linkage and use a sector-specific circular step
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **property, unchanged.** A pattern keeps its link to the source; the circular step of a
+  sketch pattern is total/max(count,2), the last copy a step before the end (90 degrees over 3: 0, 30, 60). A body
+  array is different, see F-027. Test: `golden_stage3_params::circular_pattern_uses_full_and_sector_steps`.
 - **What:** `Project::add_pattern` and `update_pattern` store source curves and recreate native instance entities. Pattern item formulas use exactly `count`, `dx`, `dy`, `count2`, `dx2`, `dy2`, `angle`. Full circles step by `total/count`; sectors step by `total/max(count,2)`.
 - **Evidence:** source: `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch/edit.rs:644-668`, `model/sketch_ops.rs:89-123`, `model/item_values.rs:9-10`; verified: `tasks/research-medB.md` S9 native probe.
 - **How we handle it:** `sketch_pattern` preserves source ids, writes formulas through `write_feat_formula`, reports replaced instances, and documents/refuses instance edits. The server applies the F-033 1000-copy strict integral policy before native work and during settled rebuild checks.
@@ -2354,6 +2761,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-123 Native app pattern edits leave profile consumers stale
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server rebinds).** Live in the app, and wider than the
+  count: see F-207. The server takes each profile up again by instance, in the same call and undo step. Test:
+  `findings_sketch::f123_a_count_edit_leaves_the_extrusion_with_the_source_and_says_so`,
+  `round_c::c1_a_count_edit_follows_the_pattern_up_and_down`.
 - **What:** A native app-style parameter edit regenerates the linked sketch instances, but an extrusion storing contour ids is not rebound. After a 3-copy 10×6 rectangle pattern extruded to h=5, editing `s:15→20` or `n:3→4` leaves the body at `1×60×5` while the sketch contains all moved/new copies.
 - **Evidence:** test: `crates/engine/tests/it/golden_sketch_pattern.rs::app_path_formula_edit_moves_instances_by_hand_values`; source: `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch/edit.rs:656-668` deletes/recreates instances, `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch/solve.rs:487-490` replaces contour ids, and `.upstream/qymcad-f25f27d/crates/qymcad-core/src/model/sketch/profiles.rs:223-243` resolves stored profile ids without re-selection.
 - **How we handle it:** the engine rebinds implicit consumers to all current root contours and explicit consumers through native contour boundary provenance; a missing explicit contour refuses atomically. The faithful app emulation remains unchanged and records the stale source-only volume.
@@ -2362,6 +2773,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-124 Native drawing import reports and curve semantics
 
 - **Version:** v0.1.1-dev.20261026
+- **On v0.2.0-dev.20261211:** **property, unchanged.** DXF `$INSUNITS` is not read (millimetres); SVG text is dropped
+  silently; a drawing may be laid on a planar face (the server allows it). A DXF or SVG import always asks the plane.
+  Test: `golden_stage3_project::dxf_import_preserves_circle_reports_text_and_extrudes`.
 - **What:** `qymcad_io::import_dxf` preserves native DXF lines, arcs and circles as `ProfEdge` values and reports unsupported/invalid/redrawn entity kinds. `qymcad_io::import_svg` converts SVG paths/circles to line/spline curves, applies 25.4/96 mm per px, and flips SVG Y to CAD-up. `Project::import_sketch` welds shared endpoints and creates an owned editable sketch node; `add_contours` does not provide that ownership path.
 - **Evidence:** pinned source `.upstream/qymcad-f25f27d/crates/qymcad-io/src/dxf_import.rs:157-240`, `svg_import.rs:204-285`, `qymcad-core/src/model/sketch/entities.rs:1246-1309`; tests `crates/engine/tests/it/golden_sketch_import.rs::dxf_import_preserves_circle_reports_text_and_extrudes` and `::scale_is_evaluated_once_and_svg_flips_y_and_uses_px_units`.
 - **How we handle it:** `sketch_import` parses before mutation, applies one evaluated finite-positive scale to returned curves, calls `Project::import_sketch` atomically, preserves native skipped/invalid/redrawn tuples, refuses empty imports, and reports the unit rule. Imported geometry has no formula driver.
@@ -2369,6 +2783,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-125 Native RemoveFace accepts a partial face set of a hole and rebuilds a different shape
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The wall of a second face hole is one face. Test:
+  `findings_recheck::f125_second_hole_wall_faces_and_partial_remove_face`.
 - **What:** a cylindrical hole wall may be split by its seam into two cylinder faces (observed for a face hole on a body that already had another hole; a sibling hole of the same size was one face). `add_remove_face` with one half of the wall plus the blind bottom does not refuse: it rebuilds exactly like removing the bottom alone — the blind hole becomes a through hole (40x40x20 box with three Ø10 depth-8 holes: 29172.57 mm3 instead of the healed 30743.36). Only the full set (both wall halves + bottom) heals the hole.
 - **Server policy:** no automatic completion of a face set; the result reports volume and face count so the caller can check it, and the docs tell callers to select every face of the detail (a description such as the feature's faces, or all cylinder faces of the hole), as the app's help does.
 - **Evidence:** test: `golden_remove_face::remove_face_repick_replaces_the_whole_set_and_undo_restores_it` (asserts two wall halves and the healed value); observed: probe during C1 acceptance (fresh remove_face of half wall + bottom → 29172.566611769176, no error).
@@ -2376,6 +2792,12 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-126 Native mesh readers follow paths inside the file and inflate ZIP parts without a limit
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (own side-file reader).** The server uses its own reader
+  for the files beside a mesh: a regular file straight in the mesh folder, 16 MiB at most; round D2 narrows it to
+  `.mtl` beside an OBJ and `.bin` beside a glTF (the app embedded any file an OBJ `mtllib` named, observed with a text
+  file; the app's own reader follows links and subfolders, read in code, not probed). Test:
+  `golden_stage6c_mesh::mesh_refusals_change_neither_the_document_nor_its_history`,
+  `round_d2::d2_8_only_the_mesh_s_own_side_files_are_embedded_and_they_are_listed`.
 - **What:** `qymcad_io::import_gltf` reads every non-`data:` buffer `uri` as `dir.join(uri)`: an absolute path or `../` reads any file the process can open, outside the mesh's folder and outside any root. `import_obj` reads every `mtllib` the same way (`/dev/zero` never ends), after joining backslash-continued lines and cutting `#` comments, so a check must parse the line exactly as the reader does (`mtllib \` + newline + `/dev/zero` opens `/dev/zero`; without the check the test process was killed for memory). `import_3mf` and zipped `import_amf` `read_to_string` ZIP entries; the zip reader does not stop at the declared size, so a directory that declares 100 bytes inflates 64 MiB + 1 before the reader fails.
 - **Server policy:** `import_mesh` checks secondary files (one name in the mesh's folder, no symlink, regular file, read once and counted toward the 16 MiB input cap; a missing OBJ material library is skipped as the reader does; URIs of every GLB JSON chunk, since the reader keeps the last one), inflates and counts ZIP containers itself (64 MiB), and runs the reader on a private copy of the checked bytes.
 - **Evidence:** test: `mesh_import_secondary` (3 tests); observed: with the check disabled, a `.gltf` whose buffer is `../outside.bin` imported that file's triangle, and a lying AMF failed only after full inflation (`io-amf-not-amf`).
@@ -2384,6 +2806,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-127 Native mesh recognition accepts a body that is already a B-rep
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **not rechecked (the server refuses first).** The server refuses a body that is already
+  a B-rep; the app's own reaction was not probed.
 - **What:** `Project::add_mesh_recognised` on an extruded B-rep body (not a mesh piece) does not refuse: it rebuilds without errors and adds a second "Recognised body" (10x10x10 extrusion → a new 6-face solid of 1000 mm3 beside the original). The app's Recognise command only offers whole mesh bodies (`qymcad-part/src/start.rs`), so the guard lives in the UI, not in the model API.
 - **Server policy:** `recognise` refuses any body that is not mesh-born ("body N is already a B-rep") before the native call; a consumed mesh is refused the same way.
 - **Evidence:** test: `mesh_import::recognition_refusals_are_atomic_and_undo_restores_mesh` (asserts the refusal text and archive equality); observed: with the refusal disabled during C3 acceptance the call returned Ok with `faces: 6, solids: 1, volume: 999.9999999999998` and two bodies in the rebuild.
@@ -2392,6 +2816,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-128 Suppressing a move of a mesh body fails with "source body not built"
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A Move of a mesh body does not build on 0.2
+  ("A body this operation needs is not built"). The server refuses `move` of a mesh body ("not available in QymCAD
+  0.2"): recognise the mesh first. Test:
+  `golden_stage6c_mesh::recognition_refusals_change_neither_the_document_nor_its_history`.
 - **What:** a `Move` of a mesh-born body rebuilds through the mesh branch of `prep_move` (`qymcad-core/src/model/regen/prep_ops.rs`), which moves the mesh in the document because the kernel holds no B-rep for it. A suppressed modifier instead passes its source through with `kernel.transform_body(body, src, PLACE_IDENTITY)` (`regen/run.rs`, suppressed branch), which bypasses that branch, finds no kernel shape and fails with `SourceBodyNotBuilt`; the stale moved mesh stays in view beside the source. Reproducible in the app alone: import a mesh, move it, suppress the move.
 - **Server policy:** `feature_suppress` refuses a mesh-born Move before mutation (ADR 0046). An unsuppressed move of a mesh rebuilds correctly, also after save/open.
 - **Evidence:** observed in QymCAD.app on `tmp/gui-check-medC/recognised_moved.qcad` (status "Не построено операций: 1. Первая, cube.Перенос: Тело-источник не построено"); the code path read in upstream f25f27d.
@@ -2400,6 +2828,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-129 The app's Recognise takes only a mesh body made directly by the import
 
 - **Version:** v0.1.1-dev.20261026.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (moved meshes do not build).** A moved mesh body does not build
+  on 0.2 (F-128), so the case does not arise.
 - **What:** the Recognise command accepts a click only on a body that is the `body` of a `FeatureKind::MeshPiece` (`qymcad-part/src/aims.rs`); a mesh that was moved is refused with "this tool works with a mesh", although the model (`mesh_born`) and the native recognition accept it and rebuild it correctly.
 - **Server policy:** `recognise` accepts any mesh-born body, as the model does; the result after a move was checked through the engine (6 faces, 1000 mm3, bbox X 20..30, same after save/open) and opens in the app without errors.
 - **Evidence:** observed in QymCAD.app: `mesh_cube.qcad` (import + move) refused, `mesh_cube_plain.qcad` (import only) recognised as 6 planes; `recognised_moved.qcad` opens without errors.
@@ -2407,6 +2837,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-130 Native rename has three independent label stores and interprets localisation keys
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A typed name is shown as typed, never looked up as a localisation key.
+  A sketch and its timeline node have one name (renaming either renames both). A joint cannot be renamed on 0.2; the
+  server refuses. Test: `e1_rename::e1_stdio_duplicates_localisation_and_ambiguous_target`.
 - **What:** a feature rename calls `Project::rename_node(id, name)` and changes only `FeatureNode.name`, without a dirty mark; a missing node returns false. The app's sketch rename writes only `project.sketches[i].name`, even though the sketch timeline node shares its id. A body rename calls `Project::set_mesh_name(mesh_index(id), name)` and changes only `Body.name`; a missing index silently does nothing. These are separate serialized stores. The native setters accept duplicate, blank, whitespace-only, numeric and control-character labels. Tree UI commits trim and ignore blank input, while properties may store blank text; not every native accepted value is necessarily enterable through the single-line GUI field.
 - **Localisation:** `qymcad_i18n::name` interprets recognised keys even when manually typed; there is no literal/manual-name marker. The probe stores `feat-name-shell` and displays `Shell`, while `Плита α # / :` remains literal. Rename does not change named-driver bindings, feature formulas or persistent topology references.
 - **Evidence (source, relative to `.upstream/qymcad-f25f27d/`):** `crates/qymcad-core/src/model/timeline/nodes.rs:82-90`, `crates/qymcad-core/src/model/bodies.rs:181-213`; app paths `crates/qymcad/src/gui/panels_tree/rename.rs:16-64`, `crates/qymcad/src/gui/panels_tree/rows.rs:414-425`; localisation `crates/qymcad-i18n/src/lib.rs:316-347`.
@@ -2416,6 +2849,11 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-131 Native measurement uses support geometry, full circles and acute unsigned angles
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (ruler replaced in part).** Planes and lines still use their
+  support geometry and opposite planes still read 0 degrees; the server names the kind. Circle pairs now read the gap
+  between the rims (`circle_rims`) and cylinder pairs the gap between the walls (`cylinder_walls`), never negative;
+  every pair of points, lines, circles, planes and cylinders has a value. Test:
+  `golden_stage4b_pieces::measure_planes_cylinders_rims_and_points`.
 - **What:** the app resolves 3D picks to the public `qymcad_core::measure::MeasureItem` and calls `measure_one` / `measure_pair`. Point/line and line/line distances use infinite support lines, point/plane and parallel-plane distances use infinite support planes, and point/cylinder uses the infinite cylindrical surface. Nonparallel planes return an angle without distance. A circular arc becomes its full underlying circle, ignoring the trimmed span for pair distances. Parallel circle pairs return Euclidean centre distance, ignoring radii. Parallel cylinder pairs return signed axis gap minus both radii; this is not a general wall minimum and can be negative even for nested cylinders.
 - **Angles and invalid directions:** native angles use `acos(abs(dot(normalized_a, normalized_b)))`, folded to [0°, 90°]; opposite normals give 0°, not 180°. Line/plane angles are the complement of the direction/normal angle. Vectors shorter than 1e-12 normalize to zero; the executed zero-direction point/line probe returned distance 0 instead of refusing. Unsupported parallel primitive pairs fall through to Euclidean anchor distance: a circle centred at (10,0,0) in plane z=0 measured against that plane returns 10, although the circle lies in it. A result named “distance” is therefore insufficient to describe the native meaning.
 - **Source evidence (relative to `.upstream/qymcad-f25f27d/`):** `crates/qymcad-core/src/measure.rs:14-40,55-70,95-109,116-202`; GUI `crates/qymcad/src/gui/measure3d.rs:69-140` maps circular edges to circles, other edges to endpoint chords, faces to cylinders or centroid/normal planes, and applies display placement. `crates/qymcad-ui-state/src/joints.rs:185-189` calls the public measure functions. The app tool is inspection only (`docs/help/en/general/11-measure.md:7-29`). GUI placement uses active-context coordinates; world coordinates are available through `Project::body_world_transform` in `crates/qymcad-core/src/model/components.rs:341-365`.
@@ -2427,6 +2865,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-132 Native visibility belongs to a body, colour belongs to its lineage
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** Colour belongs to the Part
+  (`Colours::parts`); both bodies of a Part show one colour. Names and visibility are kept per `BodyRef`. Test:
+  `golden_stage4b_pieces::appearance_colours_the_part_hides_bodies_and_exports_colour`.
 - **What (source):** the app body checkbox writes only `project.bodies[mesh_index(id)].visible`, outside geometry rebuilding. `set_mesh_color(index, rgb)` and `reset_mesh_color(index)` write/remove `part_colors[lineage_root(body.id)]`; `mesh_color(index)` reads that manual entry or the native palette. Both setters silently no-op on an invalid mesh index. Manual-map membership, rather than RGB inequality with the palette, distinguishes an override. Imported face/triangle colours can override body colour and must remain intact.
 - **Persistence and downstream behavior (source):** bodies serialize their visibility flag and `document.ron` serializes `part_colors`. Updating existing geometry retains that body's visibility. A newly created downstream body defaults visible, even if its consumed source is hidden, while colour follows its consuming lineage. The app's `sketch_hidden: HashSet<Id>` is private GUI session state, absent from Project, Sketch and DocumentFile; the pinned format has no persisted sketch visibility. Suppression is a geometry/history operation, not a replacement.
 - **Source evidence (relative to `.upstream/qymcad-f25f27d/`):** body checkbox `crates/qymcad/src/gui/panels_tree/rows.rs:644-650`; sketch checkbox `:394-412`, private app field `crates/qymcad/src/gui.rs:124-125,708`; body colour/Reset `crates/qymcad/src/gui/panel_bits.rs:404-423`; native colour methods `crates/qymcad-core/src/model/assembly/tree.rs:6-36`; lineage `model/timeline/nodes.rs:30-42`; body/default visibility and overrides `model.rs:29-42,201-219`; geometry replacement `model/features.rs:7-12`; persisted colour map `doc_file.rs:65-73,153,194`; Sketch fields `model/sketch_types.rs:13-98` and document representation `doc_file.rs:37-79`.
@@ -2439,6 +2880,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-133 Native tree writers carry manual, palette and imported colours; the app filters hidden bodies
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** STEP carries the Part colour (`COLOUR_RGB`);
+  an export writes the shown bodies. Established by reading the 0.2 sources. Test:
+  `golden_stage4b_pieces::appearance_colours_the_part_hides_bodies_and_exports_colour`.
 - **Native colour behavior (source):** `Project::export_node` puts `mesh_color(index)` on every accepted body node, so both manual RGB and palette fallback reach tree writers. Its `face_colors` comes from the body's lineage root. The comment at GUI `io_jobs.rs:733` claiming a palette part goes out without colour is stale: the actual node construction at core `assembly/tree.rs:404-407` supplies palette colour too. The app's mesh export maps each imported B-rep face's persistent id onto the fresh tessellation's triangle indices, falling back to body colour elsewhere (`io_jobs.rs:735-747,837-841`). Mesh-born bodies retain `tri_colors[lineage_root]` when its index array length equals the mesh triangle count, resolving palette indices to optional RGB (`:806-814`). Those arrays describe input triangle order; a caller dropping triangles must retain the matching colour entries.
 - **Writer behavior (source):** `qymcad_io::export_3mf_tree` emits exact byte `#RRGGBB` basematerials, object `pid`/`pindex`, and per-triangle material overrides (`crates/qymcad-io/src/threemf.rs:313-327,371-385,420-430`). `export_glb_tree` splits triangles into primitives per optional colour and emits linear-light `baseColorFactor`, alpha 1 and `metallicFactor:0`; each sRGB byte b is first c=b/255, then c/12.92 for c≤0.04045, otherwise ((c+0.055)/1.055)^2.4 (`crates/qymcad-io/src/gltf.rs:376-403,437-491`). `qymcad_kernel::write_step_tree(nodes, &[(body_id,&Shape)], path)` forwards node body/face RGB normalized by 255 and placement arrays; only child occurrences use those placements in the native bridge, and the caller owns the kernel gate (`crates/qymcad-kernel/src/shape/exchange.rs:276-318`; F-069/F-073). The flat 3MF/GLB writers pass no material (`threemf.rs:293-301`, `gltf.rs:352-359`).
 - **Placement behavior (source):** 3MF tree root build items contain only `objectid`; root body placement is not applied (`threemf.rs:340-344`). Child components carry their node transform (`:390-395`). GLB nodes do carry `place` (`gltf.rs:387-390`). STEP similarly applies `places` only in its child-occurrence loop: root nodes skip it (`crates/qymcad-kernel/src/occt_bridge.cpp:1753-1801`, especially `:1796`). Therefore all flat server root nodes use identity placement around world-coordinate geometry: transformed mesh for 3MF/GLB and an independently transformed named Shape for nonidentity STEP placement. The public `Kernel::transform_body` uses `Shape::transformed` (`crates/qymcad-kernel/src/kernel.rs:896-898`); the server copies named B-reps before acquiring the transformation/write gate because `session::copy_shapes` restores through a self-gating public door (F-073).
@@ -2450,6 +2894,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-134 Native suppression preserves modifier output identity; rollback and base suppression remove bodies
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** Suppressing a cut that gave two pieces passes
+  the source through whole, and switching it on gives both pieces back with the same ids and topology; body names and
+  visibility are kept by `BodyRef`.
 - **Suppression and dirtying (source):** `Project::set_feature_suppressed(ti, on)` writes `FeatureNode.suppressed`, marks the node and every later node dirty, and returns the requested boolean. An invalid index is not an error. Regeneration bypasses a suppressed single-source modifier by `kernel.transform_body(output, source, PLACE_IDENTITY)`, retaining its output body id. A suppressed SplitBody instead removes all pieces and restores the whole source. A suppressed base has no source to copy: its bodies and consumers enter the intentional unbuilt cascade, with no native error unless a failure rather than suppression caused the missing input.
 - **Rollback and live cache (source):** the active prefix is `timeline[..rollback_place()]`. Regeneration removes each tail body's document record, faces and edges; native consumption respects the prefix. `set_rollback` normalizes a marker at or beyond timeline length to `None` and dirties the suffix from the earlier old/new position. App rebuild prunes live shapes absent from document bodies, except imported originals retained for cheap restore. Testkit regeneration does not perform that pruning, so a surviving kernel handle alone cannot establish active membership.
 - **Source evidence (relative to `.upstream/qymcad-f25f27d/`):** `crates/qymcad-core/src/model/timeline/order.rs:10-21,88-105`; `model/regen/run.rs:277-341`; `model/regen/apply.rs:173-183`; `model/keys.rs:529-539`; `model/timeline/state.rs:181-223`; `crates/qymcad-ui-state/src/rebuild.rs:6-22`; `crates/qymcad-testkit/src/lib.rs:19-23`. The suppression flag is serialized with default false (`crates/qymcad-core/src/feature/kind.rs:18-32`); rollback is copied through the file representation (`doc_file.rs:119-120,176,217`).
@@ -2462,6 +2909,10 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-135 Native rollback clamps the prefix, inserts at the marker and persists in the archive
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rule replaced).** The rollback marker is per Part and is not
+  set on a sketch or datum; a node made under the marker goes in at it, sketches and datums included (0.1.1: in
+  creation order). The server moves the marker of the active Part. Test:
+  `e7_rollback::e7_stdio_cut_creation_inserts_and_remaps_tail`.
 - **Marker semantics (source):** `Project::rollback` is an optional index into the complete timeline, including sketch and datum nodes. `set_rollback(n)` stores `None` for any `n >= timeline.len()` and marks the suffix dirty from `min(old_place, new_place)`. `rollback_place()` returns the active prefix length. App "Roll back to here" passes `Some(ti + 1)`, so the selected node remains active; clearing passes `None`.
 - **Creation semantics (source):** native `push_timeline` inserts a new node at active marker `r` and advances it to `Some(r + 1)`. If the inserted node consumes source `src` and produces output `out`, the first later node with the same parent and `consumed_body() == Some(src)` is remapped to `out` and dirtied. With no active marker, native creation appends. This is a creation path; an existing-node edit such as Move accumulation does not invoke it.
 - **Body/cache semantics (source):** regeneration drops tail body records, faces and edges. Native consumption/current-body lookup honors the active prefix. App `keep_live_shapes` removes live shapes absent from document bodies except imported originals retained for cheap restore; the headless testkit rebuild does not perform that cleanup itself. A retained live handle is therefore not proof that a body belongs to the active result (see F-134).
@@ -2475,6 +2926,9 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-136 Native rollback/suppression discard per-body names and visibility; lineage colour survives
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Body names and visibility survive rollback and suppression
+  (`lost_body_metadata` is always `[]`). Test:
+  `e8_fixes::e8_stdio_rollback_reports_lost_body_metadata_and_keeps_lineage_colour`.
 - **Observed (E-R3):** `tasks/E-review/history_probe.py metadata` / `metadata suppress`, with retained `history-metadata.log` / `history-metadata-suppress.log`, name moved body 22 `custom-body`, hide it, and set lineage RGB `[12,34,56]`. Rolling back after stock and resuming, or suppressing stock and enabling, removes then recreates body 22: its name becomes `Body 1`, visibility true, while colour stays `[12,34,56]` with source `manual`. The 10 × 20 × 20 stock still has analytic volume 4000 mm³.
 - **Source:** `model/regen/run.rs:277-341` calls `drop_body_from_view` for rollback tails and suppression cascades; `model/regen/apply.rs:173-183` cascades that removal via `model/keys.rs:529-539`; `model/features.rs:6-23` recreates it with a carried/generated name and visible true. Native `body_colors` belongs to the lineage map rather than the removed body record. Paths are relative to `.upstream/qymcad-f25f27d/crates/qymcad-core/src/`.
 - **Server contract:** history rollback and feature suppression report `lost_body_metadata:[{body,body_name,visible}]` for removed records with non-default names or hidden visibility, otherwise `[]`. They retain native behavior and introduce no metadata persistence. E8 engine and real-stdio regressions verify exact loss reports and surviving colour; execution evidence belongs in `tasks/E8-report.md`.
@@ -2482,6 +2936,8 @@ asserts those exact fractional halves before checking away-from-zero output.
 ## F-137 Native source-only sketch-pattern edits leave instances stale
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A source-only parameter edit moves the copies and the body. Upstream
+  #370 can be closed. Test: `golden_stage3_rest_patterns::a_source_only_parameter_moves_the_copies_and_the_body`.
 - **Observed native control:** `tasks/research-medF/f5-native-app.log` records the native load, parameter
   evaluation, solve and regeneration schedule: margin 5→10 moves the hexagon source centre from (8,20) to
   (13,20), but its first linear instance remains (8,30), instead of (13,30). The expected x is
@@ -2504,6 +2960,10 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-138 Native sketch deletion leaves sketch-owned item formulas and names behind
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Deleting a record takes the names of its values in the same edit. A
+  parameter that read such a name would then be broken, so the server refuses `feature_delete` first ("named dimension
+  ... is used by parameter ...; change those first"). Test:
+  `f3_delete_metadata::f3_name_read_by_a_surviving_parameter_refuses_the_delete_until_the_reader_goes`.
 - **Observed native control:** `tasks/research-medF/f3-rustc-app.log`: load a document with sketch 3 (hexagon
   + linear pattern 48 whose count is `repeat_count`) and its extrusion, run native
   `delete_sketch_with_dependents(3)`, `prune_dangling()`, `eval_parameters()` and dirty regeneration. Timeline
@@ -2523,6 +2983,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-139 Native modelling context is the sketch's part, not the saved navigation context
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **not rechecked (needs a 0.1.1 file).** A 0.1.1 file saved with the root assembly active
+  is needed.
 - **Observed:** a file saved by QymCAD.app 0.1.1 with the root assembly active (`active_component: Some(1)`,
   part 2 holds all geometry) loads without errors. Native `add_sketch_node` records the current context as the
   sketch parent, so a sketch created while the assembly is active belongs to the assembly; native isolation then
@@ -2539,6 +3001,11 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-140 Recreating sketch-pattern instances releases projections of their edges
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Live in the app: laying the copies again (cnt
+  3 to 4) releases B's projection of copy 1 ("unknown"). The server refuses such an edit ("projected curves would lose
+  the body edges they follow"), the document unchanged. Test:
+  `findings_sketch::f140_a_count_edit_under_a_projection_of_a_copy`,
+  `round_c::c1_a_count_edit_under_a_projection_of_a_copy_is_refused`.
 - **Observed:** `update_pattern` deletes and recreates every instance (`model/sketch/edit.rs`). Edge names of a body
   built from those instances derive from the entity ids, so a projection of such an edge in a later sketch no longer
   resolves and native rebuilding releases it. The released curves stay as ordinary geometry at the old position, with
@@ -2555,6 +3022,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-141 A reprojected spline whose shape changed leaves the downstream contour at the old shape
 
 - **Version:** v0.1.1-dev.20261026 (pinned source f25f27d).
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The single projection of a spline follows `v` 5 to 8 (200 +- 6 mm3 on
+  the probe). Test: `golden_stage3_rest_projected::a_changed_projected_spline_source_moves_its_copies`.
 - **Observed:** native reprojection replaces a changed projected spline with a new entity and keeps the replaced curve
   as ordinary geometry (`model/projection.rs::apply_curves`). An extrusion of the projected profile, with no pattern
   involved, keeps the old contour: the edit succeeds with no error, stock volume 125.001→200.002, downstream stays
@@ -2567,6 +3036,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-142 Native feature Up/Down uses insertion positions and adjacent chain rewriting
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (reorder is native).** `feature_reorder` runs on the 0.2 native
+  reorder. Established by reading the 0.2 sources. Test:
+  `t_reorder::t_stdio_batch_direction_prevalidation_and_later_failure_restore_all_bytes`.
 - **Source:** relative to `.upstream/qymcad-f25f27d/`, GUI `crates/qymcad/src/gui/panels_tree/rows.rs:534-540,612-636` selects same-parent body neighbours; `gui/panels_tree.rs:205-214` calls Up `(selected,previous)` and Down `(next,selected)`. `crates/qymcad-core/src/model/timeline/order.rs:108-214` validates insertion positions, optionally rewrites an adjacent one-input/one-output body chain, and dirties every node. Native `(0,1)` can return true with unchanged order. It is not a semantic change flag.
 - **Observed:** retained `tasks/research-medT/run-final.log`: 10×10×10 stock, d=2 through hole, two-copy X20 array changes from `2000−20π` to `2000−10π` after exchanging hole/array. Ids stay attached to operations; operands and later consumers follow the new chain. Both native successful branches dirty all rows. Invalid array-before-stock refuses. Independent consumed boolean tool moving among bases keeps `1000−250=750`; boolean before its tool refuses.
 - **Rollback/suppression:** the same executed probe keeps numeric rollback `Some(2)`, changes its active result to `1000−10π`, and drops the tail body. A moved suppressed hole keeps its flag and yields 2000. Reorder itself does not set/clear rollback or suppression. Removal/recreation loses body metadata as separately observed in F-136.
@@ -2576,6 +3048,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-143 Joint readings, specified drives and dragged values are distinct
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **property, unchanged (the server reads both).** A joint reading, a specified drive and
+  a dragged value are still distinct; the server reads the drive and the measurement separately. Test:
+  `golden_stage7_hinge::a_drawer_travels_along_its_reported_axis_and_a_formula_is_held_at_the_limit`, `h3_revolute`.
 - **Source:** `crates/qymcad-core/src/feature/mates.rs:450-468` separates measured `angle/offset/offset2`
   from `drive:[Option<f64>;3]`; `None` is free and `Some(0)` specifies zero. Native
   `asm/bridge.rs:775-801` updates readings after solving and updates an existing numeric drive after dragging.
@@ -2593,6 +3068,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-144 Joint formulas reassert on regeneration; removing a formula does not release its drive
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Joint formulas reassert after regeneration and an app drag;
+  `release: "offset"` clears the formula and the drive. `joint_set` with `release` keeps every Part where the solve
+  left it. Test: `golden_stage7_hinge::a_drawer_travels_along_its_reported_axis_and_a_formula_is_held_at_the_limit`.
 - **Source:** `crates/qymcad-core/src/model/regen/run.rs:729-749` evaluates nonempty native
   `feat_dims[joint][angle|offset|offset2]` into drive slots and solves placements unconditionally, including
   when no body is dirty. An empty/missing formula does not clear the previous drive. Native `set_joint_drive`
@@ -2611,6 +3089,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-145 A planar-face Slider travels in-plane; explicit axis and as-built capture control its pose
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** A planar-face Slider travels in-plane; an explicit `axis` and
+  as-built capture decide its pose. See F-219 for the frame an as-built slider is read in. Test:
+  `golden_stage7_hinge::a_drawer_travels_along_its_reported_axis_and_a_formula_is_held_at_the_limit`.
 - **Source:** `crates/qymcad-core/src/model/assembly/anchors.rs:397-444` gives an explicit connector
   `axis_ref` precedence as Slider travel direction. Otherwise a planar face uses its principal in-plane
   direction, falling back to the frame's in-plane axis; a cylindrical face keeps its cylinder axis. This
@@ -2628,6 +3109,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-146 A native PartInstance copies only the active body of a multi-body Part
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A clone repeats every body of a multi-body Part. Export of such a
+  clone is wrong, see F-210. Test: `findings_recheck::f146_f152_f153_clones`.
 - **Upstream:** QymIs-Tech/QymCAD#376.
 - **Source:** `crates/qymcad-core/src/model/assembly/tree.rs:283-298` makes a new Part and one
   `FeatureKind::PartInstance` output id. `model/regen/prep_bodies.rs:31-40` copies
@@ -2646,6 +3129,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-147 Native feature regeneration can succeed while a joint is faulty
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** An edit after which a joint, mate or relation
+  has a new fault or conflict is refused atomically by the server; whether the 0.2 app regenerates silently in that
+  case was not probed. Test: `round_d1::d1_3_an_edit_that_takes_a_joints_anchor_away_is_refused`.
 - **Source:** `crates/qymcad-core/src/model/regen/run.rs:749` discards the returned `JointReport` from
   `solve_joints`. `model/assembly/drive.rs:362-408` separately records faults in solve errors, conflict and
   violated ids. Feature-error reporting alone does not contain these categories.
@@ -2659,6 +3145,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-148 Draft's ±60° angle range exists only in the app's command bar
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (not probed).** The server validates the draft angle itself; the app's
+  range on 0.2 was not read. Draft only by a positive angle on 0.2 (a negative angle is refused by the server; use
+  `flip`).
 - **Upstream:** QymIs-Tech/QymCAD#377.
 - **App behaviour:** `crates/qymcad-part/src/start.rs:6-19` starts Draft with
   `CmdParam::new("f-angle", "angle", 3.0, -60.0, 60.0).nonzero()`: default 3°, range ±60°, zero forbidden
@@ -2678,6 +3167,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-149 A shrinking Draft that closes a face builds silently
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** The app refuses a draft that closes a face ("cannot
+  be tilted by 45 degrees"). Test: `findings_recheck::f149_a_draft_that_closes_the_top_face`.
 - **Upstream:** QymIs-Tech/QymCAD#378.
 - **Executed native evidence:** research-G §4.2 (`tasks/exp-draft-thicken`): −45° on the four walls of a 20×20×10 box
   about its bottom face (each wall moves in by 10·tan 45° = 10 mm, half the width) gives a pyramid of 1333.33 mm³;
@@ -2693,6 +3184,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-150 Thicken with a negative thickness can build material on the far side of a solid
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (the server refuses first).** The server refuses a negative thickness
+  (`face_edits.rs`) before the app; whether 0.2 still builds on the far side was not probed. Test:
+  `findings_recheck::f150_f151_negative_thicken_and_curved_neutral_are_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#301.
 - **App behaviour:** `crates/qymcad-part/src/start.rs:315-328` offers thickness 2 with range ±100000, negative
   allowed; `apply/solids.rs:341-363` refuses only zero (`msg-zero-thickness`).
@@ -2711,6 +3205,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-151 Draft about a curved neutral face tilts about an averaged plane
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (by code only).** The server refuses a curved neutral face first. By
+  reading the code 0.2 refuses it (`FaceNotFlat`, `qymcad-rebuild/src/translate/finish.rs`); not run. Test:
+  `findings_recheck::f150_f151_negative_thicken_and_curved_neutral_are_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#379.
 - **Source:** the neutral `Ref` resolves through `face_by_ref` to one `{centroid, normal}` (`prep_ops.rs:311`,
   `apply.rs:128-140`); a curved face's mesh normal is not a meaningful plane normal (F-011).
@@ -2724,6 +3221,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-152 A clone made while the history is rolled back is inserted at the bar and misses the source's later features
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A clone made under a rolled-back marker catches up with the source.
+  Test: `findings_recheck::f146_f152_f153_clones`.
 - **Upstream:** QymIs-Tech/QymCAD#380.
 - **Source:** `Project::clone_part` (`model/assembly/tree.rs:283-298`) pushes the PartInstance through `push_timeline`
   (`model/timeline/order.rs:31-45`), which inserts it **at the rollback bar**. `bring_instances_after` (`order.rs:65`)
@@ -2743,6 +3242,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-153 Suppressing a cloned source's base leaves the clone's old body with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Suppressing the base of a cloned source leaves the clone without a
+  body, as the source. Test: `findings_recheck::f146_f152_f153_clones`.
 - **Upstream:** QymIs-Tech/QymCAD#381.
 - **Source:** a suppressed base node cascades its body into `unbuilt` (`regen/run.rs:289-317`), but a PartInstance has
   no `inputs`; `node_reads_any` (`run.rs:25-35`) and `regen_partinstance` use `active_body_before`
@@ -2760,6 +3261,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-154 Deleting a cloned source Part leaves its clones with the old body and no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app deletes the clones too).** 0.2 deletes the clones together with
+  the source. The server goes further and refuses `part_delete` while other Parts build on the Part (round D1), naming
+  them. Test: `g34_instances`, `round_d1::d1_4_part_delete_refuses_what_other_parts_build_on_it`.
 - **Upstream:** QymIs-Tech/QymCAD#383.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** `Project::delete_component` (`model/components.rs:171-252`) removes the source's nodes but does not call
@@ -2779,6 +3283,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-155 Deleting a Part leaves the deleted joints' formulas and the other side's connector
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** Deleting a Part leaves no connectors on the other side (2 to 0) and
+  the marker stays where it was. Test: `findings_recheck::f155_f156_part_delete_with_a_joint_and_under_a_bar`.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** `delete_component` drops joints whose connector is dead (`components.rs:223-226`) without
   `delete_joint`, so the surviving Part's non-standalone connector is not swept, and `feat_dims` of the removed
@@ -2798,6 +3304,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-156 Deleting a Part under an active history rollback slides the bar
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The rollback bar does not slide when a Part goes. Test:
+  `findings_recheck::f155_f156_part_delete_with_a_joint_and_under_a_bar`.
 - **Upstream:** QymIs-Tech/QymCAD#384.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** `rollback: Option<usize>` is a timeline index (`model.rs:366`, `timeline/order.rs:10-22`);
@@ -2814,6 +3322,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-157 Joint limits with min above max send every value to max
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** Crossed limits are refused with the app's words.
+  Test: `h2_joint_limits`.
 - **Upstream:** QymIs-Tech/QymCAD#385.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** `Joint::clamp_slot` (`feature/mates.rs:535-548`) raises a value below `min` to `min`, then lowers a value
@@ -2835,6 +3345,12 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-158 Revolute angles are read wrapped to (−180°, 180°], so limits past ±180 snap a released part back
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (wrapping not traced).** How 0.2 wraps a revolute reading was not
+  traced. The server holds angles to (-180, 180] and refuses a drive or limit formula that leaves that range, at
+  creation and at any later call. Test: `findings_recheck::f158_f164_limits_off_and_wrapped_angles`,
+  `round_d1_joints::d1_11_a_parameter_edit_that_takes_an_angle_out_of_the_turn_is_refused`,
+  `round_d1_joints::d1_11_an_angle_formula_outside_the_turn_is_refused_at_creation`,
+  `round_d1_joints::d1_11_param_set_that_takes_a_hinge_angle_out_of_the_turn_is_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#386.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** `measured_slot` reads a rotation with `atan2` (`asm/bridge.rs:555-563`) and nothing unwraps it. Limits
@@ -2858,6 +3374,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-159 A driven joint whose moving Part is grounded does not move and reports nothing
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Grounding a Part (or any edit) after which the
+  solve cannot hold a joint is refused as a conflict. Test: `h3_revolute`.
 - **Upstream:** QymIs-Tech/QymCAD#263 (existing, same cause).
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** the solver moves B's Part; a grounded B is fixed, so the drive is not reached, but `solve_joints`
@@ -2875,6 +3393,11 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-160 A feature that consumes the anchored body leaves a joint on the consumed body's old edge or face
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A rollback or suppression that takes the
+  anchor body away is refused. After a fillet of the anchor's own edge the joint "holds" while the anchor stays on the
+  old body 61; that was observed and not judged. Test:
+  `findings_recheck::f160_a_fillet_on_the_hinged_leaf_keeps_the_joint`,
+  `round_d1::d1_3_an_edit_that_takes_a_joints_anchor_away_is_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#387.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** a connector keeps the body id it was made on (`AnchorRef::EdgeMid(body, edge)`,
@@ -2911,6 +3434,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-161 A Revolute on planar faces spins the part about the face normal, like a wheel
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no face revolute).** A Revolute is made on two straight edges
+  only; the server offers no face-anchored Revolute.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** the axis of a planar `FaceCenter` anchor is the face normal (`anchors.rs:265-380`); a cylindrical face
   gives its axis, a straight `EdgeMid` its tangent. The app's Joint tool infers the anchor from what is under the
@@ -2927,6 +3452,7 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-162 An as-built Revolute turns about B's edge and ignores A's when the axes are apart
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** No probe of an as-built Revolute with apart axes on 0.2.
 - **Upstream:** not filed (owner files after dedupe).
 - **Source:** observed, not traced: the composition in `asm/bridge.rs` was not read (research §3.8). With A's and B's
   edges on one line the two pivots coincide; apart, the pivot is B's edge.
@@ -2942,6 +3468,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-163 A fresh align Revolute on two straight edges puts the part on the hinge, correctly
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** No probe of an align Revolute on two straight edges on
+  0.2.
 - **Upstream:** none.
 - **What:** the H research (R10) reported that align mode "flips the door into the carcass at 0°". That joint had been
   made as built and its capture cleared afterwards (`clear_joint_as_built`) [inferred: the same cabinet folds in that
@@ -2957,6 +3485,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-164 A ticked-off joint limit keeps its formula dormant
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** The limit tick is a GUI control. The server clears
+  the formula together with the limit. Test: `findings_recheck::f158_f164_limits_off_and_wrapped_angles`.
 - **Upstream:** none; the behaviour the server relies on and mirrors.
 - **Source:** the Limits box's tick (`popup.rs:398-405`) sets the bound to `None` or `Some(0.0)` and leaves
   `feat_dims[joint]["min<slot>"|"max<slot>"]` as it is. `item_value` answers `None` for a bound that is off, so
@@ -2978,6 +3508,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-165 A limit that clamps a numeric drive overwrites the request and reports nothing
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A number past a joint limit is refused with the app's words; a formula
+  past a limit is held at the limit and reported `clamped`. Test:
+  `golden_stage7_hinge::a_drawer_travels_along_its_reported_axis_and_a_formula_is_held_at_the_limit`.
 - **Upstream:** not filed (owner files after dedupe; closely related to the at-limit mark the app does show).
 - **Source:** `Joint::clamp_free` replaces `drive[slot]` with its clamped value on every `solve_joints`
   (`feature/mates.rs:554-566`, `model/assembly/drive.rs:353-356`); the specified value is not kept anywhere.
@@ -2995,6 +3528,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-166 QymCAD.app loses an edge or vertex anchor of a joint after save and reopen
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** 0.2 opens edge and vertex anchors holding; the server's save note is
+  gone. Test: `golden_stage7_hinge`.
 - **Upstream:** QymIs-Tech/QymCAD#388.
 - **Observed in the GUI (run 1 and run 2, `tmp/gui-check-H/REPORT-run1.md` and `REPORT.md` section A):** hinge files written
   by this server open with "Не выполняется связей: 1. Первая, hinge: опора не найдена" (`j-fault-anchor-lost`) and the door
@@ -3018,6 +3553,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 
 ## F-167 The app's Limits section never shows a limit formula
 
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** The Limits section of the 0.2 panel was not looked
+  at; a reading of the 0.2 sources suggests the mechanism is gone.
 - **Source:** the right-hand panel's Limits widget (`joint_slot_limits`) is a pair of `DragValue`s over `limit_min/max`: only
   the number is shown, never `feat_dims` `min<slot>`/`max<slot>` (`ƒ=`). The joint popup at the glyph builds its fields with
   `field_of`, which shows the formula text of the same keys, for bounds that are on. The server uses the same keys
@@ -3027,6 +3564,12 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-168 A construction toggle that makes a profile of a several-profile feature vanish drops it from the feature with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** 0.2 builds from the remaining contours and
+  warns (`ContoursLost`, tone Warning) where 0.1.1 refused. The server refuses an edit that leaves an operation
+  without a contour of its profile (an island made construction, a removed curve) atomically; a document opened with
+  such losses is reported, not refused. Test:
+  `i1_construction::an_island_under_a_feature_is_left_out_with_the_app_warning_and_a_hole_is_followed`,
+  `round_c::c1_removing_a_curve_of_a_profile_is_refused`.
 - **Upstream:** [#390](https://github.com/QymIs-Tech/QymCAD/issues/390).
 - **Source:** `Project::toggle_construction` (`model/sketch/entities.rs:904-919`) checks nothing about consumers. `regen_sketch` builds contours from non-construction curves only, and `replace_contours` finds each loop again by its boundary entities first, by centroid and area after (`model/sketch/contours.rs:12-17`), so a held contour that only changes shape (a hole circle turned construction) stays the same profile for its consumers: that is the legal action the app's help describes (`docs/help/en/sketch/23-construction.md` in the app source). A held contour that no longer exists is another matter: a feature whose only profile it was fails ("The sketch profile was not found"), a feature with several profiles is built from the rest. [read in source]
 - **Executed (`i0_probes::p11_native_*`, app data path, no server involved):** (a) a 20 x 10 plate with a Ø4 hole, extruded 5 (937.17 mm³): the hole circle turned construction, the consumer follows, `errors: []`, volume 1000. (b) a 10 x 10 square and a Ø10 disc in one extrude (two profiles, 892.70 mm³): the disc turned construction gives `errors: []` and volume 500, the island has silently gone from the feature. (c) one profile only (a Ø4 disc): the app errors "profile was not found". The app's text toggle does nothing either (`p12_*`: `toggle_construction` on a text id returns false), so texts are refused.
@@ -3035,6 +3578,12 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-169 A body under a datum point or axis can be suppressed or removed: the datum keeps its last place and nothing turns red
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** A datum on a body that is suppressed keeps its
+  place with the note `rebuild-seat-aside` (not an error), and the native cascade does not reach it because a face or
+  edge datum holds a topological name. The server refuses to suppress such a body and counts the datum as dependent
+  when deleting. Test:
+  `i2_datum_point::a_vertex_point_over_the_registry_follows_dimensions_refuses_dimension_set_and_names_its_owner`,
+  `i3_datum_axis::edge_and_face_axes_over_the_registry_report_unit_directions_and_guard_their_bodies`.
 - **Upstream:** [#391](https://github.com/QymIs-Tech/QymCAD/issues/391).
 - **Source:** `node_required_refs` has no `DatumPoint` branch (`model/keys.rs:455-498`); the missing-source error is raised for `Plane` and `DatumAxis` only when the body is absent from `made` (`run.rs:541-545`); `resolve_point_into` keeps the previous `at` when the edge is gone (`model/regen/refs.rs:224-244`). [read in source]
 - **Executed native evidence (`i0_probes::p2_p3_vertex_points_axis_after_open_and_delete`, app data path, no Session):** two `AtVertex` points and a `TwoPoints` axis on block C; `delete_feature_op(C)` and a dirty rebuild give `errors: []` and the points stay at (35, 5, 0) and (35, 5, 10).
@@ -3043,6 +3592,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-170 A formula typed into a manual datum axis does not move the axis
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** The server reaches a manual axis's values (`ox`..`dz`) as
+  numbers or formulas through `dimension_set`; whether a typed formula moves the axis in the app was not probed.
 - **Upstream:** [#392](https://github.com/QymIs-Tech/QymCAD/issues/392).
 - **Source:** `resolve_axis_into` evaluates `ox..dz` for a `Manual` axis and writes the resolution cache (`refs.rs:283-288`), but `DatumAxis::origin()/dir()` read the definition for `Manual` (`model.rs:466-479`) and every consumer calls those (`prep_profiles.rs:32`, `prep_bodies.rs:537`).
 - **Executed native evidence (`i0_probes::p1_a_formula_on_a_manual_axis`, app data path):** a circular array about a manual axis through (30, 0, 0) with `feat_dims[axis].ox = "px"`; `px` 30 → 20 and a rebuild: the axis origin stays (30, 0, 0) and the array's box stays centred on x = 30 (−3..63).
@@ -3051,6 +3602,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-171 The app's tree shows a datum's pool name, not the timeline node's name
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** The tree of the 0.2 app was not looked at; a reading
+  of the 0.2 sources suggests the mechanism is gone.
 - **Upstream:** not filed.
 - **Source:** the row reads `project.planes/datum_points/datum_axes[..].name` (`gui/panels_tree/rows.rs:257-267`) and the app's rename writes the pool (`gui/panels_tree/rename.rs:27-35`). The server's `set_node_name` wrote only `FeatureNode.name`.
 - **Executed (`i0_probes::p7_the_name_of_a_datum_plane_node_and_pool`):** a plane created with `name:"top_z5"` had node name `top_z5` and pool name `name-plane`; after `rename` the node changed, the pool did not. [the app's display is read from source, the GUI was not run]
@@ -3059,6 +3612,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-172 A two-point datum axis whose points coincide or vanish keeps its last line silently
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app refuses).** The app refuses an axis whose two points coincide or
+  vanish ("could not be placed", "not found"). Test:
+  `golden_stage4a_parts::lost_datum_supports_and_coincident_axis_points_are_refused_atomically`.
 - **Upstream:** covered in [#395](https://github.com/QymIs-Tech/QymCAD/issues/395).
 - **Source:** `resolve_axis_into` for `TwoPoints` sets the cache only when `|b − a| > 1e-9` and both points exist; otherwise it does nothing and registers no error (`refs.rs:260-268`); `delete_datum_point` marks the axis dirty but adds no error (`features.rs:147-161`). [read in source; the native path was not executed]
 - **Server policy (refusal):** every edit is judged on the datum axes (`check_datum_axis_values`): a parameter edit that puts the two points on one spot, or an axis whose point is gone, is refused with nothing changed (`golden_datum_axis::a_two_point_axis_follows_its_points_and_a_collapse_is_refused`). Deleting a point under an axis is refused by the closure.
@@ -3066,6 +3622,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-173 Deleting a datum axis silently turns its consumers about another axis
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs a cascade).** Deleting an axis under a circular array needs a
+  cascade to probe. Test: `findings_recheck::f173_deleting_the_axis_under_a_circular_array`.
 - **Upstream:** not filed (the app records this as a contract: `delete_datum_axis`, `model/features.rs:163-200`).
 - **Source:** a revolve about the deleted axis falls back to the sketch X/Y axis and a circular array to world Z, marked dirty, no error; the source comment measures the part moving silently. [read in source]
 - **Observed on the server path (`i0_probes::p6_deleting_the_axis_under_a_circular_array`):** the server's closure already refuses the delete without `cascade` ("has dependents: Circular pattern"); with `cascade` the consumers go first (`golden_datum_axis::deleting_the_axis_or_the_points_under_a_consumer_is_refused_and_a_cascade_goes_in_order`). Nothing to refuse beyond what existed; recorded because the plan expected `CircularArray.axis` to be missing from the closure and it is not.
@@ -3073,6 +3631,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-174 A coordinate typed on a vertex datum point is written and ignored
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** A datum point at a vertex holds that vertex on 0.2; a
+  typed coordinate on it was not probed. The server refuses `dimension_set` on it.
 - **Upstream:** [#393](https://github.com/QymIs-Tech/QymCAD/issues/393).
 - **Source:** `resolve_point_into` evaluates the `x`, `y`, `z` formulas for a `Manual` point only; an `AtVertex` point takes its place from the edge's end on every rebuild (`model/regen/refs.rs:224-244`). The feature-dimension path stores the typed value anyway. [read in source]
 - **Executed (`i0_probes::p14_native_a_coordinate_typed_on_a_vertex_point_is_ignored`, app data path):** `x` = 123 written on a vertex point, forced rebuild: `errors: []`, the point stays on its vertex.
@@ -3081,6 +3641,7 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-175 The app's Part copy leaves a vertex datum point on the source body
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** Part copy with a vertex datum point was not probed.
 - **Upstream:** [#394](https://github.com/QymIs-Tech/QymCAD/issues/394).
 - **Source:** `clone_subtree_into` copies a datum point as `DatumPoint { id: map[&point], ..dp }`: the new id is mapped but the body and edge of an `AtVertex` definition are not (`model/timeline/clone.rs:166-171`), while axes get their `body`, `edge`, `face` and point ids remapped. The copy's point therefore resolves on the SOURCE body, and a cascade deleting the source body deletes the copy's point or leaves it dangling. [read in source]
 - **Executed (`i0_probes::p15_native_a_part_copy_leaves_a_vertex_point_on_the_source_body`, app data path):** after `clone_component` both the source's and the copy's vertex point name the same body.
@@ -3089,6 +3650,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-176 An edit that removes the edge or face under a datum, while the body stays, leaves the datum at its old place with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** 0.2 rebuilds and moves the axis to the
+  neighbouring face with only a warning ("taken by its place"; the direction can reverse). The server refuses the edit
+  atomically. Test: `golden_stage4a_parts::lost_datum_supports_and_coincident_axis_points_are_refused_atomically`.
 - **Upstream:** [#395](https://github.com/QymIs-Tech/QymCAD/issues/395).
 - **Source:** `resolve_point_into` (`AtVertex`) and `resolve_axis_into` (`FromEdge`, `FromFace`) update the datum only when the edge or the face axis is found on the body and otherwise keep the previous value, registering nothing (`model/regen/refs.rs:224-279`). [read in source]
 - **Executed (`i0_probes::p13_native_an_edge_that_vanishes_under_datums_leaves_them_in_place_without_an_error`, app data path):** a hexagonal prism with a vertex point and an edge axis on one vertical edge; the side count parameter 6 -> 4 removes that edge while the body stays: `errors: []`, the point and the axis keep their last place.
@@ -3097,6 +3661,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-177 Removing or reshaping a curve (`sketch_remove`, `sketch_edit` ops) drops one profile of a several-profile feature with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** As F-168: 0.2 builds from the remaining
+  contours with a warning; the server refuses the edit. Test: `round_c::c1_removing_a_curve_of_a_profile_is_refused`.
 - **Upstream:** covered in [#390](https://github.com/QymIs-Tech/QymCAD/issues/390). Found as a side note of the package I review ("a circle under an extrude passes, volume unchanged, errors []"); the same mechanism as F-168 through another door.
 - **Source:** any edit that makes a held contour disappear takes the same path as the construction toggle: `regen_sketch` rebuilds the contours, `replace_contours` no longer finds the held one (`model/sketch/contours.rs:12-17`), a feature with one profile fails and a feature with several is built from the rest. [read in source; the native drop-out itself is observed in F-168, `i0_probes::p11_native_a_vanished_island_drops_out_silently`]
 - **Executed on the server path (`i0_probes::p16_sketch_remove_of_a_curve_under_an_extrude`):** (A) a hole circle removed from a plate extrude: volume 937.17 -> 1000, `errors: []` (the consumer follows its held outer contour: legal). (B) the disc of a square + disc two-profile extrude removed: observed before the guard: 892.70 -> 500, `errors: []`; now refused. (C) the only profile removed: "profile was not found", rolled back. The reviewer's "volume unchanged" is not reproduced: the volume follows the geometry.
@@ -3107,6 +3673,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-178 The properties panel shows an edge or face datum axis as "Manual" and a vertex datum point as plain coordinates
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** The properties panel of 0.2 was not looked at; a
+  reading of the 0.2 sources suggests the mechanism is gone.
 - **Upstream:** [#396](https://github.com/QymIs-Tech/QymCAD/issues/396).
 - **Observed in QymCAD.app (GUI check I, 2026-11-13, `tmp/gui-check-I/REPORT.md` item 1.3):** in the right-hand panel, axes `A_edge` (`FromEdge`) and `A_face` (`FromFace`) read «Тип: Ручная». The point `P_vertex` (`AtVertex`) shows the same «Координаты» block as a manual point. The links are live: `A_edge` and `P_vertex` follow a change of the body width `w`, and «Пересобрать всё» keeps them. A two-point axis shows «Через 2 точки» with A and B correctly.
 - **Source:** the panel offers only the manual/two-points switch and shows the Manual editor for `FromEdge`/`FromFace` (`gui/panels_props.rs:956-1060`). The point panel edits `at` and does not change `def` (`gui/panel_bits.rs:315-340`). [read in source]
@@ -3115,6 +3683,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-179 Editing a datum point's coordinate in the properties panel is outside undo, and a revolve about an axis through that point does not follow later changes
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** Undo of a datum point edit in the panel and a revolve
+  about an axis through the point were not probed; a reading of the 0.2 sources suggests the mechanism is gone.
 - **Upstream:** [#397](https://github.com/QymIs-Tech/QymCAD/issues/397).
 - **Observed in QymCAD.app (GUI check I, 2026-11-13, item 2.5):**
   - Q2.x was changed from −40 to −45 in the panel, under a `TwoPoints` axis `A_rev` that a 360° revolve `ring` uses. The axis tilted to [−0.45, 0.89, 0] and the ring rebuilt once, to a box of 16.6 × 28.9 × 30.0 that fits neither −40 nor −45.
@@ -3127,6 +3697,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-180 A primitive thinner than about 1e-5 mm builds silently wrong: a third of the volume, two faces, no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2 (the app limits it).** Primitive sizes are limited by the app (0.1..10000
+  mm lengths, radius from 0.05, torus tube under the ring, 3..64 sides). Test:
+  `golden_stage4a_parts::the_02_limits_refuse_at_creation_and_on_edits`.
 - **Upstream:** QymIs-Tech/QymCAD#398.
 - **Source:** the core checks only `size > 1e-9` (`above_zero`, `model/regen.rs:289`) and builds a box and a prism as an extrusion (`named_prism_job`) and a cylinder through the kernel; the fields of the app stop at 0.1 (0.05 for a radius), the properties panel and `dimension_set` have no minimum (`panels_props.rs:759-770`). [read in source]
 - **Executed (`j0_probes::p1_sizes_below_the_field_minimum`, app data path):** exact volumes from 0.01 down to 1e-5 mm (box `dx` 1e-5, cylinder `h` 1e-5, prism `h` 1e-5, cylinder `r` 1e-4, torus `minor` 1e-5, sphere `r` 1e-3). At 1e-6 a box `dx`, a cylinder `h` and a prism `h` build with exactly 1/3 of the volume and 2 faces, `errors: []`; a prism `r` of 1e-5 has 0.72 of the volume and 6 faces, `errors: []`. Smaller still the app reports `OpFailed(ExtrudeContour)` or `EmptyResult`.
@@ -3135,6 +3708,10 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-181 A prism's side count is rounded and clamped without a word, and has no upper limit
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (warning).** A side count from a formula is still rounded
+  by the app without a word in its report (2.5 gives a triangle, 3.5 a square; 2, 65, 0 and -4 are refused). The
+  server compares the formula number with the one built and warns. Test:
+  `golden_stage4a_parts::a_prism_side_count_from_a_parameter_is_rounded_with_a_warning`.
 - **Upstream:** QymIs-Tech/QymCAD#399.
 - **Source:** `prep_prism` takes `n = round(dim("n")).max(3)` (`model/regen/prep_ops.rs`); the app's field is whole-number 3..64, the properties panel is a free expression. [read in source]
 - **Executed (`j0_probes::p3_prism_side_count_is_rounded_clamped_and_unbounded`):** `n` = 2, 2.5, 3.4, 0 and -4 build a triangle; 3.5 a square; 5.5 a hexagon; 65 and 1000 build an n-gon with n + 2 faces; `errors: []` throughout.
@@ -3143,6 +3720,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-182 A cone with equal radii fails with a bare `OpFailed(Cone)`
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** A cone with equal radii builds (pi*100*10 = 3141.59). Test:
+  `golden_stage4a_parts::sizes_keep_formulas_and_follow_parameters_and_dimension_set`.
 - **Upstream:** QymIs-Tech/QymCAD#400.
 - **Executed (`j0_probes::p5_cone_radii`, `p5b_cone_equal_radii_threshold`):** `r1 == r2` (10/10, 4/4, and 1e-7 apart) gives no body and `OpFailed(Cone)`; `10` against `10 - d` fails at d = 1e-7 and builds at d = 1.01e-7, so the core's threshold is 1e-7 (the server's `CONE_EQUAL`, equal to it, refuses exactly what the core fails on). The threshold is inferred from ONE radius pair (10 against 10 - d; the literal `10 - 1e-7` evaluates to a difference of 9.99999994e-8): the core's rule may be relative to the radius, which was not probed for other radii; 1e-5 apart builds with the exact volume. `r1` = 0 and 1e-6 build an apex cone (2 faces, exact volume); both radii 0 give `PrimitiveSizeNotAboveZero`. The app's fields allow every one of these, the failure shows only after the rebuild. Not silent.
 - **Server policy:** a clear refusal before the rebuild when the radii differ by 1e-7 or less ("use a cylinder"), at creation and on every edit; the rest is left to the core (`golden_primitives::the_apps_field_limits_refuse_at_creation_with_the_document_unchanged`).
@@ -3150,6 +3729,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-183 Suppressing a primitive that was united into the Part's body hides the Part's body
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (not probed).** A primitive is one native node with
+  `Combine::Add(Target::PartBody)` on 0.2; suppression of it was not probed; a reading of the 0.2 sources suggests the
+  mechanism is gone. See F-185.
 - **Upstream:** not filed.
 - **Executed (`golden_primitives::delete_suppress_reorder_and_rollback_with_a_united_primitive`):** a box, then a sphere united into it (with or without the placement Move). Suppressing the sphere also unbuilds the union (`unbuilt: [sphere, union]` in the reply) and the box was consumed by that union, so the Part has no current body until the sphere is unsuppressed. The suppression itself is not silent (the reply names the nodes), and it is what the app's tree does with a `BodyBoolean` whose input is suppressed. Accepted, described in the tool. That the app's tree behaves so is inferred from the code (`BodyBoolean` with a suppressed input is not built), not run in the GUI. What follows when a NEW primitive is made on top of such an unbuilt union is no longer silent here: it is refused (F-185).
 - **Related, also accepted:** `feature_delete` of the second primitive needs `cascade` (the union depends on it) and leaves the first; deleting the first primitive with `cascade` takes the union and leaves the second primitive as the Part's body.
@@ -3157,6 +3739,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-184 With several bodies in a Part the app unites a new primitive with the last one only
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **property, unchanged.** `Target::PartBody` is still the last non-mesh body of the Part.
+  A primitive that does not touch it becomes slot 1 of its node (0.1.1: one body of two pieces). Test:
+  `golden_stage4a_parts::a_second_primitive_unites_and_a_placement_is_a_pure_translation`.
 - **Upstream:** not filed.
 - **Source:** `finish_base_body` takes the LAST unconsumed non-sheet body of the same Part as `prior` (`model/timeline/state.rs:246-250`); the app's Part holds one body, but the server's `extrude op:"new_body"` can make several. [read in source]
 - **Executed (`golden_primitives::in_a_part_with_several_bodies_the_primitive_unites_with_the_last_current_one_only`):** two blocks as two bodies, then a box primitive: united with the second block; the first stays untouched. Not refused: it is the app's own rule; the tool says so. A mesh piece as the last body: the app's own error `Body A was not built` (see F-185); an imported body: not tried here.
@@ -3164,6 +3749,10 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-185 A primitive united with a suppressed prior body gives an empty result without an error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced on 0.2: a primitive made while the
+  last body of the Part is suppressed is "successful", with no body and no error (`Unbuilt{InputSuppressed}` is not an
+  error). The server refuses a new node left unbuilt by a suppression. Test:
+  `e56_suppress::e56_stdio_primitive_over_a_suppressed_body_is_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#401.
 - **Source:** `finish_base_body` takes the Part's last unconsumed non-sheet body above the rollback bar as `prior` whether or not it is built (`model/timeline/state.rs:246-250`); a suppressed base feature, or a union cascaded out by a suppressed input (F-183), leaves such a body with no mesh. A mesh piece has no B-rep, and there the app reports an error. [read in source]
 - **Executed (`j0_probes::p14_a_primitive_over_an_unbuilt_prior_is_empty_without_an_error`, app data path):** a box, suppressed, then a sphere united with it: the union has no shape and no volume, `errors: []`; the new primitive is gone from the model without a word. The same over a suppressed united primitive (the F-183 chain) was reported by the independent review's run on the server path; it was not re-run without the guard here.
@@ -3172,6 +3761,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-186 A file saved with a Part active opens in the app as unsaved ("*")
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (needs the GUI).** Whether a file saved with a Part active opens as
+  unsaved was not checked.
 - **Upstream:** already reported as QymIs-Tech/QymCAD#311.
 - **Source:** the unsaved-work key hashes `active_component` (`qymcad-core/src/model/keys.rs:195`). On open the GUI takes the saved key first, and then the next command sync sets `active_component` from the window's context path, which an open leaves at the root (`qymcad/src/gui/commands.rs:65`, `io_jobs.rs:169`). [read in source]
 - **Observed (GUI check J, 2026-11-13):** both server files (`active_component` = the last Part made) show "*" on the first frame after opening. The same document saved again by the app (its `active_component` is the root) opens clean. The only other differences in `document.ron` are `created` and `saved_by`.
@@ -3180,6 +3771,11 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-187 A split plane 1e-6..1e-5 mm from a face, or through a torus's axis, builds green without splitting; near a face it also damages the body
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced: a plane at 9.999999 on a 40 x 30 x
+  10 block builds green with 6 faces before and after and an area 1e-4 mm2 smaller; split faces use `ChangesFaces`,
+  which always passes. The server refuses after the edit (health check). Test:
+  `golden_stage6b_surfaces::split_face_cuts_every_face_and_refuses_what_0_2_builds_wrong`,
+  `k1_split_face::refusals_are_tool_errors_that_say_what_to_do_and_leave_the_document`.
 - **Upstream:** QymIs-Tech/QymCAD#403.
 - **Source:** `qym_shape_split_faces` (`occt_io.cpp:2171-2220`) sections the body with an infinite plane and refuses only when `added == 0` or `IsDone()` is false; the app's pre-check `ask::splits_faces` is the same question and answers "divides" in the gap. [read in source]
 - **Executed (`k0_probes::p3a..p3d`, `p5`, app data path):** on a 40 x 30 x 10 block, a plane at z = 10 - d for d between 1e-6 and 1e-5 (and at z = 1e-6 above the bottom, and by a 45-degree cube's edge) leaves the node GREEN with 6 faces before and after; the body is damaged: the tolerance grows (bbox +6e-7 .. +5e-6), the volume falls by 8e-4 (d = 1e-6) .. 8e-3 (d = 1e-5). At d <= 5e-7 the app fails visibly (`OpFailed(SplitFaces)`), at d >= 1e-4 it splits normally (6 -> 10). A torus cut through its axis (y = 0, or its own face as the plane) gives 1 face -> 1 face, green; a sphere through a meridian fails visibly. The plane 1e-5 above the bottom face splits normally (`golden_split_face`).
@@ -3188,6 +3784,12 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-188 An edit that changes which faces a Split faces node cuts moves the ids of its pieces onto other pieces
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced: on a U-shaped block a cut XZ at y
+  10 gives 8 new ids; an edit y to 2 builds green and hands 4 of the same ids to other pieces. The server refuses an
+  edit that changes the set of new ids, and remembers cuts a suppression or a rollback leaves out for the session (a
+  document saved with the split suppressed opens without that memory). Test:
+  `golden_stage6b_surfaces::an_edit_that_changes_which_faces_a_split_cuts_is_refused_f188`,
+  `round_d2::d2_3_a_suppressed_split_does_not_forget_what_it_cut`.
 - **Upstream:** QymIs-Tech/QymCAD#404.
 - **Source:** the first piece of a cut face keeps the face's id and the rest get fresh ids in OCCT's order; the app has no check on edit (Split body counts its pieces, `update.rs:388-396`; Split faces does not). [read in source]
 - **Executed (`k0_probes::p2`, `p2b`, `p2c`):** a U body (a 40 x 30 x 20 block less a slot 20 wide and 10 deep from the top) cut at z = 5, then the offset edited to 15: the cut walls go from 4 to 6 faces and the body from 14 to 18; all 14 old ids stay, four new ones appear, but id 837 (a wall piece of 400 mm2) now stands on a tower of 50 mm2: a push_face on that id moves 50 mm3 instead of 400, without an error. An L body, 5 -> 15: the id of the x = 20 piece vanishes and the consumer "found by place" takes the whole wall (+300 against +150). A simple edit within one topology (offset 5 -> 3 -> 7, the body's height) never swaps ids (`p1a..p1g`): the lower piece keeps the old id for XY z and XZ y, the higher for YZ x.
@@ -3196,6 +3798,10 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-189 A second split that crosses the first, or runs parallel on the wrong side, repeats face ids
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced: a second Split faces below the
+  first (XY 6 then XY 3) gives 14 faces and 10 distinct ids; the app only warns "Several faces share a persistent id".
+  The server refuses. Test: `golden_stage6b_surfaces::split_face_cuts_every_face_and_refuses_what_0_2_builds_wrong`,
+  `k1_split_face`.
 - **Upstream:** QymIs-Tech/QymCAD#405.
 - **Executed (`k0_probes::p14`, `p14b`, `p14c`):** on the block, a second split BELOW the first along z (3 after 6, 6 after 8, 3 after 5, 2 after 9) gives 14 faces with 10 distinct ids; the same with the first above is clean (6 after 3, 7 after 5, 9 after 2). Every CROSSING pair (XY then XZ or YZ, XZ then XY, YZ then XZ) gives 16 faces with 14 distinct ids. Parallel planes along y repeat ids when the second is lower (5 after 0 repeats, 0 then 5 is clean); along x the order is the other way (0 then -7 is clean), the side whose piece keeps the id. The volume, the validity and `Rebuild` are fine; `Rebuild.warnings` is empty; the repeats survive save and open; only `topology.warnings` shows them, with a text about a "revolved cone" that misleads here. Which pairs are clean was measured on the block only.
 - **Parallel splits in a row (`k0_probes::p14d`, a block, offsets across its extent):** clean splits before the first repeat: along z and y rising 2, falling 1; along x falling 4, rising 1. So a body takes only a few `split_face` cuts in a row, whatever the order, and the next one repeats ids.
@@ -3204,6 +3810,10 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-190 A plane taken from a face stays at its creation place when the face has gone
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Changed: with `w` 30 the app builds and the
+  pieces get other names (not the 0.1.1 stale plane); the F-188 check catches it. A question for the authors (#406). A
+  first probe saw the app refuse ("Split faces 1: Input Primitive 2 was not built"); the test `f190_...` shows it
+  building, and the test is the one followed. Test: `findings_recheck::f190_a_plane_face_that_disappears`.
 - **Upstream:** QymIs-Tech/QymCAD#406.
 - **Source:** `resolve_face` returns the centre and normal stored at creation when the face's id is no longer on the body (`refs.rs:266-281`); `rebind_lost_face_refs` handles sketches only and `SplitFace.face` is not in it. [read in source]
 - **Executed (`k0_probes::p8`):** the plane is the top of the lower of two boxes (offset -5); the upper box is lowered until the union eats that face: the node stays GREEN, the plane stays at z = 5 from creation while the body's top is now z = 16. While the id is alive the plane follows the face (height 10 -> 14: plane 5 -> 9).
@@ -3212,6 +3822,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-191 A curved face used as the cutting plane gives an unpredictable plane
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (by code only).** By reading the code 0.2 refuses a curved cutting face
+  (`FaceNotFlat`); the server refuses earlier (`split.rs`). Not run.
 - **Upstream:** QymIs-Tech/QymCAD#407.
 - **Source:** the app takes any face under the cursor and builds the plane from its centre and a normal averaged over the face (`face_under_cursor`, `FaceKey.normal`). [read in source]
 - **Executed (`k0_probes::p6`):** no error: a cylinder gives a plane x = 0 through its axis (normal (-1,0,0)), a sphere x = 0 (4188.771 against 4188.790, -4.5e-6 volume), a cone an inclined plane (3 -> 7 faces), a torus a no-op; each reads as a reasonable cut and none is the surface.
@@ -3220,6 +3832,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-192 Suppressing a Split faces node gives its consumers the whole face
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** Suppressing a Split faces node and what its consumers see
+  was not probed on 0.2.
 - **Upstream:** not filed.
 - **Executed (`k0_probes::p11`, `golden_split_face::suppressing_the_split_gives_a_consumer_the_whole_face_f192_and_unsuppressing_returns_the_pieces`):** a push_face on the upper piece of the x = 20 wall moves 150 mm2 of it; with the Split faces node suppressed the consumer stays green, "found by place", and moves the whole wall (300 mm2); unsuppressing returns the pieces. The consumer's id is gone from the unsplit body, and the app looks the face up by its place.
 - **Server policy:** accepted, not refused; the tool description says it, and `feature_suppress` of a Split faces node adds a note to its reply (`suppressing_a_split_warns_that_its_consumers_will_take_the_whole_face`). The pieces the node cut stay remembered while it is suppressed: unsuppressing after an edit that would move them is refused (F-188).
@@ -3227,6 +3841,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-193 A fillet on the edge of one piece rounds the whole chain of that edge
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no probe).** No separate probe; the mechanism is F-064 (an explicit
+  reach option).
 - **Upstream:** not filed.
 - **Executed (`k0_probes::p15`, `p15b`, `golden_split_face::a_fillet_on_the_edge_of_one_piece_rounds_the_whole_edge_f193`):** a fillet picked on the upper 5 mm piece of a corner edge removes the volume of the whole 10 mm corner; the seam edge itself between the pieces gives a visible `AllEdgesSmooth`. The pieces of a straight edge are one chain to the fillet.
 - **Server policy:** accepted; the tool description says it.
@@ -3234,6 +3850,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-194 The app's pre-check of a Split faces plane measures in the world frame; the build cuts in the body's local frame
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **fixed in 0.2.** The pre-check and the build use the body's local frame (6 to 10 faces,
+  z = 5 on a Part placed at 100). Test: `findings_recheck::f194_split_face_on_a_placed_part_cuts_at_the_local_offset`.
 - **Upstream:** QymIs-Tech/QymCAD#408.
 - **Source:** `apply_split_face_cmd` converts the plane from world to the body's local frame for `ask::splits_faces` (`apply/faces.rs:134-148`), while `prep_splitface` takes the stored plane as it is (`prep_ops.rs:272-289`, no transform). [read in source]
 - **Emulated (`k0_probes::p10`; the GUI was not run):** a Part placed +100 in z with a base XY plane at offset 5 cuts at the LOCAL z = 5 (edges at z 0 / 5 / 10, 10 faces); an emulated pre-check in world coordinates says "splits nothing" for world z = 5 and "divides" for world z = 105, where the build with offset 105 cuts beside the body (red).
@@ -3241,6 +3859,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-195 ron 0.12.2 scans the rest of the input for ".." on every number it skips
 
 - **Version:** ron 0.12.2 (dependency of the server, not of the app).
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (no RON parser here).** The server parses no RON of its own; the
+  `ron` of the QymCAD crates is 0.12.3 in `Cargo.lock`, which bounds the scan.
 - **Upstream:** not filed.
 - **Source:** `Parser::next_bytes_is_float` runs `self.src()[skip..].find("..")` over the whole remaining input for every number (`ron-0.12.2/src/parse.rs:1040`). A deserialize that skips most of a large document through `IgnoredAny` is quadratic in its size. [read in source]
 - **Observed (external review, 2026-11-15, `sample` profile of `doc_open`):** a 1.96 MB `document.ron` with 44 884 numbers spent 5618 of 6150 ms in this search, inside the server's check for QymCAD 0.1.0 spline records (F-075); the app's own typed load of the same file took 43 ms.
@@ -3249,6 +3869,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-196 Shell of a sheet builds a smaller sheet with the open face's neighbours cut back, with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (the server refuses first).** The server refuses a shell of a sheet
+  (`native_finish.rs`); what the 0.2 app does with it was not probed. Test:
+  `findings_recheck::f196_f197_f201_f205_sheet_tools`.
 - **Upstream:** not filed; not reproducible in the GUI (the GUI has no shell of a sheet).
 - **Source:** `shell_op` refuses a shell that "hollowed nothing" only when the source has volume (`vol_was > 1e-9`, `qymcad-kernel/src/ops/shell.rs:53`); a sheet has volume 0, so that check is skipped and the kernel's result is taken as it comes. Core refuses Fillet and PushFace on a sheet (`NeedsSolidNotSheet`, `PushFaceOnSheet`) but not Shell. [read in source]
 - **Executed (`t0_probes::the_app_shells_a_sheet_into_a_smaller_sheet_without_an_error_f196`, core API only; the refusal is `sheet_bodies::shell_of_a_sheet_is_refused_with_the_document_unchanged_f196`):** a ruled `loft surface:true op:new_body` between a 20 x 16 rectangle on XY and the same rectangle at z = 10 gives a tube of four planar faces (720 mm2, volume 0, open at both ends). `shell` with the +x wall (160 mm2) as the open face, thickness 1, inward: green node, body still a sheet with volume 0, area 520 (not 720 - 160 = 560): the two neighbouring walls are cut back by 2 mm, bbox x -10..8 instead of -10..10. The -y, +y and -x walls as the open face give 480, 480 and 520 in the same way. Centred: area 540, x up to 9. Outward: native refusal "The result is an empty body". A solid block shelled the same way gives the wall (20 x 16 x 10, top open, 1 mm: 932 mm3).
@@ -3258,6 +3881,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-197 Chamfer picked together with the boundary edges of a sheet leaves those edges unchamfered, with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (the server refuses first).** The server refuses a chamfer of the
+  boundary of a sheet (`native_finish.rs`); what the 0.2 app does was not probed. Test:
+  `findings_recheck::f196_f197_f201_f205_sheet_tools`.
 - **Upstream:** not filed; not reproducible in the GUI (sheet edges cannot be picked there).
 - **Source:** the public edge-face pair API omits one-sided sheet boundaries (the existing `chamfer_adjacency` note); the kernel chamfer has nothing to bevel on a free edge. [read in source, inferred for the kernel part]
 - **Executed (`t0_probes::the_app_chamfers_only_the_shared_edges_of_a_sheet_and_says_nothing_f197`, core API only; the refusal is `sheet_bodies::chamfer_on_a_sheet_takes_shared_edges_and_refuses_boundary_edges_f197`):** on the tube of F-196 (4 edges shared by two faces, 8 one-sided boundary edges) a symmetric chamfer 1 on all 12 line edges is green and gives area 696.569 = 720 - 4 x 10 x (2 - sqrt 2): only the four shared edges were bevelled, the eight boundary edges were left as they were. A boundary edge alone fails natively as "chamfer 1.00 too big" (a misleading reason). A chamfer on one shared edge is right (area 714.142 = 720 - 10 x (2 - sqrt 2)). The asymmetric case was already refused (`sheet_boundary_cannot_silently_become_symmetric`).
@@ -3267,6 +3893,15 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-198 Stitch with a tolerance wider than the gap between two sheets builds a "solid" that encloses nothing, with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced: two parallel 60 x 40 sheets 5 mm
+  apart with tolerance 5.1 stitch to a green SOLID with kernel volume 4000 and area 4800, while the display mesh
+  encloses nothing (at 4.9 the app refuses: "Nothing was stitched"). The server refuses when the kernel volume and the
+  mesh volume differ by more than 5 percent, also after a `param_set` that turns a stitch into a false solid or a
+  later operation absorbs it; `doc_open` warns about a false stitch. Test:
+  `golden_stage6b_surfaces::stitch_joins_sheets_into_a_sheet_or_a_solid_and_refuses_a_false_solid_f198`,
+  `round_d2::d2_2_a_document_holding_a_false_solid_opens_with_a_warning`,
+  `round_d2::d2_2_a_false_solid_consumed_by_a_later_operation_is_refused_too`,
+  `round_d2::d2_2_an_edit_that_makes_a_stitch_a_false_solid_is_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#410.
 - **Source:** `qym_shape_stitch` sews with `BRepBuilderAPI_Sewing` and makes a solid when no free edge is left (`occt_helical.cpp:1071`); the Stitch field allows a tolerance up to 10 mm (`start_stitch_cmd`). [read in source, inferred for the sewing part]
 - **Executed (`t2_probes::the_app_sews_parallel_sheets_into_a_solid_that_encloses_nothing_f198`, core API only; the refusal is `surface_replace_stitch::a_tolerance_wider_than_the_gap_is_refused_f198`):** a 60 x 40 plate's top copied (z 12) and the top lifted by 5 (z 17), stitched. Tol 4.9 and below: native "surfaces share no edges - nothing to stitch". Tol 5.1, 6 and 10: green node, `sheet` false, kernel volume 4000 mm3, the body's mesh volume 0 (the mesh is flat). Gap 1 / tol 2 and gap 0.5 / tol 1 behave the same (volumes 800 and 400, mesh 0). A real stitched solid agrees with its mesh (plate 28800, cylinder pi r^2 h).
@@ -3277,6 +3912,11 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-199 Patch over edges that make more than one boundary builds the surface over one of them and drops the rest, with no error
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** The app's pre-check lets two rings pass.
+  Without the server's check the patch spans 1200 mm2 over the outer ring only. The server refuses (the stored edges
+  make more than one chain). What 0.2 builds for two rings is not known beyond that probe. Test:
+  `findings_recheck::f199_a_patch_over_two_rims_is_refused`,
+  `golden_stage6b_surfaces::patch_spans_one_rim_and_refuses_two_f199`.
 - **Upstream:** QymIs-Tech/QymCAD#411.
 - **Source:** the app's `patch_boundary` (`apply/faces.rs:67-90`) only asks that every end of the picked edges meets one other end (and that rings close on themselves), so two closed loops, or a loop and a ring, pass; the kernel's `qym_shape_patch` fills one wire (`occt_helical.cpp:1163`) and prints "WireFromList: can't find the next edge. The wire is not complete, some edges are lost." [read in source, inferred for the filling part]
 - **Executed (`t4_probes::the_app_spans_one_boundary_and_drops_the_other_edges_f199`, core API only; the refusal is `patch::outer_and_inner_rim_are_different_boundaries_and_not_both_f199` and `a_chain_and_a_ring_are_two_boundaries_f199`):** the four outline edges of a 40 x 30 x 10 block's top and the ring of a hole 20 across in it: the node is green, the surface is ONE face of area 1200 with FOUR edges (the outline; the ring is not on it). The outer and the inner outline of a shelled 40 x 30 x 20 opening together: the same, area 1200, four edges. The top and the bottom ring of a hole: native "The result is an empty body" (no silent result). One ring alone is a disc, one chain alone is its face (1200), the inner outline alone 936.
@@ -3285,6 +3925,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-200 The GUI takes a sheet as the object of only some tools; the core API takes it in more
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d, QymCAD.app 0.1.1 (GUI check 2026-11-16, tester session, hands through the GUI, nothing saved).
+- **On v0.2.0-dev.20261211:** **not rechecked (the app's own rule not rechecked).** The server still refuses a sheet
+  as the object of `hole`, `chamfer`, `shell`, `draft`, `remove_face`, `mirror`, `split`, `split_face` and as A of
+  `body_boolean`. Which of these the 0.2 app itself accepts was not probed. Test: `golden_stage6a_faces`, `t0_sheets`.
 - **Upstream:** not filed; this is a limit of the GUI, not a defect.
 - **Observed in the GUI** (fixtures: A, a Part holding only a loft-surface tube; B, the same tube plus a solid block, a loft «Поверхность» 20×16×10 and an extrude 40×30×10): in A every solid tool (fillet, chamfer, shell, hole, draft, push face, remove face, split, split faces, mirror, both arrays, boolean) says «В детали нет тела — сначала построй тело» (the boolean: «Сначала выберите тело A…», the sheet cannot be A). In B the tools open, and a click on the tube's face or edge is rejected «Здесь ничего нет» by fillet, chamfer (edge), shell, hole, draft, push face and remove face. Split body, split faces and mirror take the tube's face only as a PLANE and act on the block (the tube itself is not cut or mirrored: «Плоскость выбрана, но тела не режет», «Эта плоскость не делит грани»). Boolean with the tube as B: cut and intersect fail «Булева не получилась…» / «У тел нет общего объёма…», union is accepted and the node then fails «Булева тел не удалась». Accepted as the object: thicken, linear array, circular array (copies stay sheets by the body count), stitch, trim, recognise, measure.
 - **Executed (core API, with no GUI guard; the server's own tests of the old behaviour):** hole cut round openings in the walls of the tube, draft tilted a wall, mirror (keep or not) gave the image sheet, a sheet cut by a solid in `body_boolean` gave 720 - 2 x 12 x 6 = 576 mm2; remove_face, split, fillet and push_face were refused natively. The numbers stay in ADR 0059 (table, column "Core API"); the tests that produced them are replaced by the refusals below.
@@ -3295,6 +3938,9 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-201 Thicken of a sheet goes along the sheet's own face normal, which for a loft depends on the order of its sections
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d, QymCAD.app 0.1.1 (GUI check 2026-11-16).
+- **On v0.2.0-dev.20261211:** **property, unchanged.** Thicken of a sheet goes along the sheet's own face normal (+2
+  gives 24 x 20, -2 gives 20 x 16). 0.2 keeps the sheet and welds the plate onto the solid body of the Part (F-216).
+  Test: `findings_recheck::f196_f197_f201_f205_sheet_tools`.
 - **Upstream:** not filed; not a defect.
 - **Source:** `apply_thicken_cmd` (`qymcad-part/src/apply/solids.rs`) refuses only |t| < 1e-9 and passes `t` to `add_thicken` as typed; `prep_thicken` (`qymcad-core/.../prep_ops.rs`) gives the evaluated value to `thicken_face`; for a sheet (`qym_shape_kind == 2`) `qym_shape_thicken_face_join` (`occt_io.cpp`) runs `BRepOffset_MakeOffset` on the whole shape with the signed `thickness`. No negation or side choice on the way. [read in source]
 - **Executed (`sheet_bodies::a_sheets_thicken_follows_its_own_face_normal_and_takes_the_whole_sheet`):** the 20 x 16 x 10 tube lofted low section first has the -x wall (x = -10) with the normal [-1, 0, 0]; thicken +2 gives the outer box 24 x 20 x 10 and -2 gives 20 x 16 x 10. The same tube lofted top section first has [1, 0, 0] there; +2 gives 20 x 16 x 10, the outer box the GUI tester saw for his +2 on a wall with the normal [1, 0, 0]. Picking any of the four faces gives the same solid (the whole sheet is offset). [executed]
@@ -3303,6 +3949,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-202 A parameter edit leaves a derived datum and what turns or mirrors about it on the old geometry
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not applicable in 0.2 (rebuild is by recipe key).** A parameter edit rebuilds a
+  derived datum and what reads it. Established by reading the 0.2 sources.
 - **Upstream:** not filed; not reproducible in the GUI. Checked 2026-11-17 by the tester on the installed QymCAD 0.1.1 (binary of 2026-10-23; whether it matches f25f27d was not checked): a plane at offset 0 from the +X face of a block of width `w` went from x=10 to x=20 when `w` went from 10 to 20, and a mirror of the block about it from 20x10x10 to 40x10x10, with no full rebuild. The server-only path (ADR 0017 removed) is what showed the defect.
 - **Source:** the GUI marks after a parameter edit only what mentions the changed names (`mark_changed_params_dirty`, qymcad-ui-state `lib.rs:426-435`), and the rebuild plan follows `FeatureKind::inputs` (`qymcad-core/src/feature/kind.rs:895`). `inputs` give a circular array its axis and a mirror or split its datum, but a `DatumAxis` node has no inputs (its `TwoPoints` points, `FromEdge`/`FromFace` body), nor a `DatumPoint` `AtVertex` (its body), nor a `Plane` with `OffsetFace` (its body) or `OffsetPlane` (its parent); `Revolve` omits `axis_datum`. A parameter that moves the source therefore leaves the datum and its consumers unbuilt. [read in source; the GUI outcome predicted from it was disproved by the GUI check above, the cause there not traced]
 - **Executed (core API, server path without the blanket dirtying of ADR 0017):** `golden_datum_axis::an_edge_axis_follows_the_edge_when_the_block_changes` (the array stayed about the old edge: -35 instead of -40), `a_two_point_axis_follows_its_points_and_a_collapse_is_refused` (-35 instead of -25), `golden_param_propagation::a_mirror_about_a_face_derived_datum_follows_the_face_on_a_parameter_edit` (the mirrored block at 23 instead of 43), `an_axis_through_vertex_points_follows_the_vertices_on_a_parameter_edit`.
@@ -3311,6 +3959,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-203 A component pattern about an assembly datum axis stays where it was when a parameter moves the axis
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no sample).** The server makes no component patterns; by reading the
+  code the axis is read from the live body at each rebuild (`qymcad-rebuild/src/assembly.rs`). Upstream #412.
 - **Upstream:** QymIs-Tech/QymCAD#412.
 - **Executed (GUI, 2026-11-17, by the tester on the installed QymCAD 0.1.1, binary of 2026-10-23):** an assembly axis on the vertical edge x=`w` of a Part's block, and a circular component pattern of another Part about it. Changing `w` moved the axis at once (origin [30,0,5] to [20,0,5]), but the pattern copies stayed at (15,-25.98) and (45,-25.98) instead of (10,-17.32) and (30,-17.32), after two full rebuilds and a re-entered count as well.
 - **Source:** not traced. `regen/run.rs` resolves the patterns before the node pass (line 202) and again after it (line 745, "the copies of a pattern turned about a datum axis follow the axis this pass resolved"), so the order of the passes is not the cause. [read in source]
@@ -3319,6 +3969,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-204 The copies of a component pattern are drawn at the origin, though their placements are right
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **not rechecked (no sample).** The server makes no component patterns, so the copies
+  could not be drawn to check. Upstream #413.
 - **Upstream:** QymIs-Tech/QymCAD#413.
 - **Executed (GUI, 2026-11-17, tester session, installed QymCAD.app 0.1.1-dev.20261026):** Part 1 a block 36×18×10, Part 2 a cylinder R10 H20 at the origin, a circular component pattern of Part 2 about an axis on the block's vertical edge at (36, 0), 6 copies over 360°. Nothing is drawn round the edge; with the original hidden a cylinder is still drawn at (0, 0). Copy (2) shows «Размещение в сборке» X 18, Y −31.1769 (the right turn of (0, 0) about (36, 0) by 60°) and its gizmo there, with no body. The same after save, reopen and «Пересобрать всё». No parameter was changed.
 - **In the saved file** (`document.ron`, read by the tester): the copies' component transforms are right (copy (4): a 180° turn and a shift of (72, 0)); their meshes are in the source's local frame, as the original's; `ComponentPattern(src:19, Circular(origin:(0,0,0), dir:(0,0,1), angle:360, count:6, axis:21), copies:[23..31], bodies:[24..32])`. [inferred, not traced: the drawing of the copies' bodies does not apply their component transform]
@@ -3327,6 +3979,11 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-205 A cut with a sheet as A whose B misses reports success and B is gone
 
 - **Version:** v0.1.1-dev.20261026, source f25f27d.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).** Reproduced: a cut with a sheet as A that B
+  misses leaves the sheet, makes the block disappear and gives no error. The server refuses a sheet as the operand and
+  an edit that turns the base of a boolean into a sheet. Upstream #414. Test:
+  `findings_recheck::f196_f197_f201_f205_sheet_tools`,
+  `round_d2::d2_5_an_edit_that_makes_the_base_of_a_boolean_a_sheet_is_refused`.
 - **Upstream:** QymIs-Tech/QymCAD#414.
 - **Executed (GUI, 2026-11-17, tester session):** a sheet from «Смещение поверхности» 5 mm above a 20×10×10 block as A (picked through its tree node), the block as B, «Вырез A-B»: «Булева тел создана», no error, the block disappears from the tree and only the sheet is left. With a solid A the same miss is the error «Вырез не снял ничего…» and A stays (F-200 entry).
 - **Server policy:** a sheet as A of `body_boolean` is refused (F-200), so the server cannot reach this.
@@ -3334,6 +3991,8 @@ The same gap applies to a pattern whose source is a projection: the source moves
 ## F-206 QymCAD 0.2 session boundaries and staged saves
 
 - **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **property, unchanged (this entry is about 0.2).** This entry describes 0.2 and holds as
+  written.
 - A whole current revision can contain faults. An accepted width change to `-10` on a 20×20×10 box commits a
   failed revision. `take_back` restores its original authored key, native history, body and six face names.
   An associative outline adds a second native step when the box's height changes. A grouped undo/redo restores
@@ -3358,3 +4017,393 @@ The same gap applies to a pattern whose source is a projection: the source moves
   The notice history is bounded. An unwind on a second automatic step that leaves the first step in place
   remains unverified on a real kernel panic. Sources: `crates/qymcad-session/src/rollback.rs`
   (`take_back_unbuilt`), `crates/qymcad-session/src/tick.rs`, `crates/qymcad-notice/src/board.rs`.
+
+## F-207 A sketch pattern's copies are laid again, with new contour ids, when its count or step changes
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server rebinds the profiles).**
+- **What:** a change of a sketch pattern's count or of its step (a `param_set`, a `dimension_set` or a `sketch_pattern` update: both paths of the app) deletes every copy curve and draws new ones (`relay_pattern`, `drop_laid` in `crates/qymcad-ops/src/sketch/counts.rs`). The contour pass finds no curve the new copies share with the old ones and gives them new contour ids (`crates/qymcad-ops/src/sketch/contours.rs`, `match_ids`; the single exception is exactly one new and one old contour). An operation that stores contour ids keeps the old ones, which wait and are lost; the rebuild builds from the source contour alone and warns `ContoursLost` ("2 of the 3 contours of this operation lost their curves ... Open it and pick the regions again."). A shrinking count does the same (count 3 to 2 reports "2 of the 3 lost"). An edit that only moves the source does not lay the copies again. 0.2 has no carrying of the profile to the new copies: an explicit rebinding exists only as `TimelineOp::SetFill`, which the GUI does not send. 0.1.1 did the same for the count (F-123); the step is new.
+- **Reproduce** (server tools, no workaround): `doc_new`; `param_set step=15`; `param_set n=3`; `sketch_create` XY; `sketch_add` rect (cx 30, cy 10, w 60, h 20); `extrude` h 5 `new_body`; `sketch_create` XY; `sketch_add` circle (cx 10, cy 10, d 6); `sketch_pattern` the circle, linear, `count "n"`, `dx "step"`, `dy 0`; `extrude` the holes, h 5, `cut`. `doc_info` volume 5575.885 (6000 - 3*45*pi). Then, as the app does it without the server's repair: `param_set step=16` gives 5858.628 (6000 - 45*pi) and "2 of the 3 contours lost"; `undo` returns 5575.885; `param_set n=4` gives 5858.628. With the repair: step 16 gives 5575.885 and n 4 gives 5434.513, as 0.1.1 did. On a real part the chain is longer: a width edit changes a step through a formula, the copies are laid again, and 5 of 7 contours are lost (volume +5.08 percent against +0.30 percent with the repair).
+- **How we handle it:** after an edit the server takes each profile of an operation up again by pattern instance, in the same call and in the same undo step (`crates/engine/src/profile_rebind.rs`). An operation that held every contour of the pattern holds every contour of the new count; a picked copy follows its instance; a copy of a grid follows its row and column; an extrude made without `profiles` takes the rings a pattern gains or loses; losses are compared by contour id, not by count; a kept id that now names a region of other copies is refused. What cannot be rebound (a picked copy the new count no longer has, a removed curve of a profile, an island made construction, a vanished grid cell) is refused atomically with the reason and a way out, the document unchanged. A projection of an edge of a copy that would lose its edge is refused too (F-140). A document opened with such losses is reported with a warning, not refused. 0.1.1 had the same rebinding (`rebind_pattern_profiles`).
+- **Evidence:** test: `round_c::c1_*`, `findings_sketch::f123_*` and `f140_*`, `round_d3::d3_1_*` to `d3_4_*` (MCP), `round_d3::d3_3_*` (engine; with the fixture `crates/engine/tests/fixtures/pattern_copy_0.1.1.qcad` the old file follows its copy after a step edit, green also without the repair); source: `crates/qymcad-doc/src/records/sketch.rs` says the copies are "laid again with new ids when a count or a source changes".
+- **Upstream:** not filed. Question for the authors: keep the contour ids of the copies by (array, instance), or carry the ids of contours by instance in `relay_pattern`.
+
+## F-208 A tilted datum plane of a 0.1.1 file opens shifted: 0.2 composes the tilts differently
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (no warning of the shift).**
+- **What:** 0.2 tilts a datum plane about the base plane's X for Tilt X, then about the plane's own Y as Tilt X left it for Tilt Y, and applies Turn last (`crates/qymcad-ops/src/feature/datum_frame.rs`). 0.1.1 tilted about the world axes: n = Ry(tilt_y) * Rx(tilt_x) * Z. With one nonzero tilt the two rules agree. A child datum is laid on its parent's frame including the parent's Turn (`crates/qymcad-rebuild/src/datum.rs`, `place_plane`); 0.1.1 did not carry the parent's Turn to the child. A 0.1.1 file keeps its numbers on conversion (`crates/qymcad-compat/src/v2/to_v3/datum.rs`, `offset_def`) and is laid by the 0.2 rule, so the plane and every body built on it move. The only notice is the general "brought to format 3 ... formulas of numbers that have no place now" line. The doc comment of `PlaneTilt` ("both axes of the plane before the tilt") disagrees with the code.
+- **Reproduce** (server tools): `plane_offset` on XY, offset 7, tilt_x 30, tilt_y 20, turn 15: the normal is (0.2962, -0.5, 0.8138) on 0.1.1 and (0.3420, -0.4698, 0.8138) on 0.2. A parent with turn 90 and a child with tilt_x 30: the child normal is (0, -0.5, 0.866) on 0.1.1 and (0.5, 0, 0.866) on 0.2. Open `crates/engine/tests/fixtures/tilted_xy_plane_0.1.1.qcad` (written by the 0.1.1 server): the body on the plane has the box [-3.8011, -9.8491, 2.1998, 8.3606, 2.1525, 10.3272] on 0.1.1 and [-3.3197, -8.8793, 2.1735, 8.5844, 1.6469, 10.3534] on 0.2.
+- **How we handle it:** `plane_offset` follows the 0.2 rule (CHANGELOG, Incompatible). The server does not warn when it opens a 0.1.1 file with two nonzero tilts or a tilted child of a turned parent; the opened file is as 0.2 lays it.
+- **Evidence:** test: `stage_a2::a_0_1_1_file_with_two_tilts_opens_on_the_0_2_rule`, `stage_a2::a_datum_parents_turn_carries_to_the_childs_tilt`. The 0.1.1 normals were taken with a 0.1.1 server.
+- **Upstream:** not filed. Question for the authors: warn when a converted plane moves, or convert the numbers so that the plane stays.
+
+## F-209 A datum axis made from a body's face in an assembly loses its body when a 0.1.1 file is brought to 0.2
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, not guarded (the app's error reaches the caller).**
+- **What:** the converter turns a 0.1.1 axis `FromFace{body, face}` into `DatumBody::OfPart` and drops the body id (`crates/qymcad-compat/src/v2/to_v3/datum.rs`). `OfPart` means "the body of the Part this axis stands in", and an assembly has no body, so the rebuild stops with `NoPartBody` (`crates/qymcad-rebuild/src/datum.rs`, `ctx.rs`). In 0.1.1 the axis named the body by its global id. Found in a 0.1.1 document whose root assembly held a datum axis taken from a face of an imported body inside a child Part (the axis node last in the history, so it is not an ordering problem); a document of the same project without that axis opens whole.
+- **Reproduce:** found by reading the file and the converter, not by a fixture in this repository: open a 0.1.1 file with an assembly-level `FromFace` axis on a body of a child Part; the axis node shows the `NoPartBody` failure.
+- **How we handle it:** nothing. The error of the app reaches the caller; the way out is to make the axis again inside the Part, or to delete it.
+- **Evidence:** observed (file inspection and the converter source named above); no test.
+- **Upstream:** not filed. Question for the authors: assembly axes on the body of a child Part need `DatumBody::Of(BodyRef)`.
+
+## F-210 Export writes every body of a clone of a several-body Part as the source's first body
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** the app's export lays repeated Parts through `repeated()` in `crates/qymcad-session/src/export.rs`, which writes each body of a clone of a Part with several bodies as the first body of its source. The clone's file looks fine and holds the wrong bodies.
+- **Reproduce** (server tools): `doc_new`; a Part "A" with two different bodies (a 10 x 10 x 10 block centred at the origin and a 40 x 20 x 5 block centred at x 50); `part_instance` source "A", name "A2", translation [0, 100, 0]; `export` 3mf of everything: the second body of "A2" comes out as a second copy of the small block.
+- **How we handle it:** an export that holds a clone of a several-body Part together with its source is refused ("Part X is a clone of Part Y, which has several bodies, and both are in this export: ... nothing was written ..."), with the way out: make the copy with `part_copy`. The clone alone and the source alone are written right. Checked for 3mf, obj, glb, stl and step.
+- **Evidence:** test: `round_d1::d1_1_a_clone_of_a_several_body_part_is_not_written_as_its_first_body`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-211 A STEP file with external references is read by the app itself, past the checked path
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** a STEP file whose product structure names other files (the entities `APPLIED_DOCUMENT_REFERENCE` and `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`) makes the app's reader open those files itself, including absolute paths outside the folder, after the server has checked and staged the one file it was given. The same happens when `doc_open` rebuilds a document from its embedded STEP (a file written without a cache, as when it comes from another build); a second open in the same process uses the cache and does not read again.
+- **Reproduce:** write a STEP assembly with OCCT's DRAWEXE (`WriteStep D main.stp a part`), put an absolute path to another STEP file into its file reference, and `import` it: two bodies of 24000 mm3 arrive from the other file. The fixture is `crates/engine/tests/fixtures/external-reference-assembly.stp`.
+- **How we handle it:** `import` and `doc_open` refuse such a file ("... holds external references (APDCRF ...); external references are not read: QymCAD 0.2 would open the files they name itself ..."), the document and its history unchanged. Only these two entity types are refused, because they are the ones OCCT follows; `DOCUMENT_FILE` and `EXTERNAL_SOURCE` are left so that a file that only names an external font still opens. IGES was not touched (reading the OCCT source shows no nested file opens in an IGES transfer). Not closed: `doc_open` reads the external references with an ordinary read after `ordinary_file`, without no-follow.
+- **Evidence:** test: `round_d2::d2_1_a_step_with_external_references_is_refused_before_the_app_reads_it` and `d2_1_a_document_embedding_a_step_with_external_references_is_refused_before_the_app_reads_it` (engine level only; no MCP test).
+- **Upstream:** not filed. Question for the authors: a native switch for external references.
+
+## F-212 The vertices of nested 3MF instances are not counted when the reader expands them
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal, partial).**
+- **What:** the app's 3MF reader spends its triangle budget per placement but lays each placement's vertices first and counts none of them (it also does not spend the placement limit). A small file can therefore ask for a very large vertex array.
+- **Reproduce:** a 3MF object of 100 vertices nested 16 levels deep with 2 components per level: a file of 1.3 KB was read as 6 553 600 vertices at 65 536 triangles. The fixture `crates/engine/tests/fixtures/instanced-vertices.3mf` (an object of 1000 vertices and 1 triangle placed 2^10 times by nested components) reads as 1024 triangles over 1 024 000 vertices.
+- **How we handle it:** after a first read the server refuses a file whose vertices exceed three times the larger of 200 000 and the triangle count ("mesh input reads as T triangles over V vertices, more than three a triangle ..."), before the app's own import builds it a second time. Not closed: the first read has no limit; closing it needs a zip parser of our own and `Cargo.toml` may not take one.
+- **Evidence:** test: `round_d2::d2_7_vertices_multiplied_by_instances_are_refused_before_the_import`.
+- **Upstream:** not filed. Question for the authors: count the vertices in the instance expansion and spend the placement limit.
+
+## F-213 `facing` is judged by a face's mean mesh normal, so curved faces can land in it
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server stores planar picks).**
+- **What:** the app's `Oriented` query (`crates/qymcad-rebuild/src/resolve.rs`) compares the direction with `MeshFace::normal()`, the area-weighted mean of the triangle normals (`crates/qymcad-mesh/src/faces.rs`; see F-011). A face of revolution about Z gets exactly +-Z; a full cylinder gets a sign set by mesh noise. So a rounded rim (a torus face with mean normal +z), a full cylinder and a torus can be taken as facing +z, even at a tolerance of 0.001 degrees on a real part. 0.1.1 took the analytic normal at the middle of the surface, which is horizontal for a cylinder, so no curved face came in.
+- **Reproduce** (server tools): `primitive` cylinder r 10, h 10; `fillet` r 2 on the top edge; `topology` shows the rim as a non-plane face; the app's own query may take that rim into `facing +z` (the round C test was red without the planar filter). On a real part a full cylinder face (219.14 mm2) and a torus face (124.76 mm2) came into `+z` at a tolerance of 0.001 degrees on 0.2; none came in on 0.1.1 even at 89.9 degrees. The server's `select` with `facing` returns the planar faces only: one cap at +z (and one at -z) at 5 and at 89 degrees, and no face for a torus.
+- **How we handle it:** `facing` is always stored as the planar faces it found (picks), never as the app's query. A stored `facing` therefore does not take a curved face later when the part changes (a case where the stored query took a dome rim later built 12237.47 mm3 instead of 12232.14). `docs/TOOLS.md` says "planar faces whose outward normal ...".
+- **Evidence:** test: `round_c::c10_facing_selects_planar_faces_only`, `round_d3::d3_9_a_stored_facing_selection_does_not_take_a_curved_face_later`.
+- **Upstream:** not filed. Candidate question for the authors: a native planarity predicate for `facing`, or a documented mean-normal rule.
+
+## F-214 `DeleteJoint` does not keep the pose the solve reached
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (the server writes the pose).**
+- **What:** deleting a relation keeps the Parts where the solve put them (`stay_where_solved`); deleting a joint does not, so a Part that a drive had moved goes back to its stored placement.
+- **Reproduce** (server tools): two bodies in two Parts; `joint_create` a Revolute on two straight edges with a drive of -90; `joint_delete` it: in the app the door jumps back.
+- **How we handle it:** `joint_delete`, and `part_delete` of an end of a joint, write the poses the solve reached for the remaining Parts in the same call (the app's Pull, one undo step), so a door driven to -90 stays turned and a drawer driven to 100 stays out; the same when the fixed Part goes. One undo brings the joint back with the Part still turned.
+- **Evidence:** test: `round_d1_joints::d1_5_a_deleted_hinge_leaves_the_door_where_the_drive_turned_it`, `d1_5_a_deleted_slider_leaves_the_drawer_where_the_drive_put_it`, `d1_5_deleting_the_fixed_part_leaves_the_door_where_the_drive_turned_it`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-215 A profile cut that misses a sheet reports success and leaves the sheet as it was
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** an `extrude` with op `cut` whose profile lies beside a sheet is reported as a success while the sheet is unchanged (with `add` and `intersect` the app refuses by itself: "The operation produced nothing" and "The bodies share no volume"). A cut that hits works: a 60 x 40 lid with a 10 x 10 hole is 2300 mm2. The boolean variant, a cut with a sheet as A, is F-205.
+- **Reproduce** (server tools): a plate, `face_copy` of its top (a 60 x 40 sheet, 2400 mm2), a sketch with a 10 x 10 rectangle at cx 100 (beside the sheet), `extrude` height 30 op `cut` on the sheet: success, area still 2400. With cx 5 the area is 2300.
+- **How we handle it:** the server refuses an operation that has exactly one sheet in and one body out with the same face and edge counts and a display-mesh area that differs by at most 1e-9 ("the operation does not touch the sheet it targets: QymCAD 0.2 reports success and leaves the sheet as it was ..."), at creation and after an edit that moves a made hole off the sheet. An honest hole passes, survives save and open, and follows an edit of its place.
+- **Evidence:** test: `round_d2::d2_5_a_profile_cut_on_a_sheet_passes_when_it_cuts_and_is_refused_when_it_misses`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-216 A thicken welded into a solid can add no material or leave two separate lumps, green
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** thickening a sheet welds the plate into the solid body of the Part (F-201). If the plate lies inside the solid the result is the solid unchanged; if it lies apart the result is one body of two separate solids. Both are built green.
+- **Reproduce** (server tools): a plate of 28800 mm3 and a sheet from `offset_surface` 4 mm below its top: `thicken` 2 gives the same 28800 mm3 and no error. The sheet 8 mm above the plate: `thicken` gives one body whose box spans the gap.
+- **How we handle it:** `thicken` and an edit that leads to either case are refused ("the plate adds no material to the solid it is welded into ...", "the plate does not touch the solid ... one body of N separate solids ..."); an edit that brings a good thicken back passes.
+- **Evidence:** test: `round_d2::d2_11_a_thicken_that_adds_no_material_is_refused`, `d2_11_a_thicken_that_leaves_two_lumps_is_refused`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-217 A stored selection that must keep every element narrows silently when the edit removes some
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** the app builds a face copy, a patch or a sweep path from the elements it stored, and when an edit removes some of them it builds from the rest without a word.
+- **Reproduce** (server tools): a plate with its top edges filleted, `face_copy` of the top and the four fillet faces (5 faces), then `feature_suppress` of the fillet: the copy is the top alone (2547.19 to 2400 mm2). A `patch` over the 5 edges of a rim with a chamfered corner, then the chamfer suppressed: the patch spans the 4 edges left (1195.5 to 1200 mm2). A sweep whose path loses edges narrows the same way.
+- **How we handle it:** the edit is refused ("the edit leaves 1 of the 5 faces this face_copy stored", "the n stored edges of this patch make L chains (F-199)", "K of the N edges of the sweep path would be gone"), checked after the edit for `face_copy`, `offset_surface`, `surface_replace` and `patch`, and at the call boundary for a sweep path. A `repick` on what is left passes. A patch whose stored edges no longer close is refused (a patch spanning the 4 edges left after the chamfer is removed is a correct surface, and is still refused: the way out is `repick`).
+- **Evidence:** test: `round_d2::d2_4_an_edit_that_leaves_a_face_copy_fewer_faces_is_refused`, `d2_4_an_edit_that_leaves_a_patch_fewer_edges_is_refused`, `round_d3::d3_10_an_edit_that_takes_an_edge_off_a_sweep_path_is_refused`.
+- **Upstream:** not filed. Candidate questions for the authors: strict cardinality for these selections.
+
+## F-218 The edges on the cut face of a through-cut piece cannot be picked
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** after a cut that gives several pieces (`split`, a through cut, a boolean cut), `topology` lists the edges of every piece, but a pick of an edge on the cut face resolves to nothing, and `edges_of` the cut face finds none. On the second piece the four side edges do not resolve either. The names exist on the mesh but not in the name table of the derived data, so neither a pick nor a stored query reaches them; a click in the app stores the same pick, so the app loses the edge too. [guess: the name comes from history and is not entered when the table does not know it, `crates/qymcad-occt/src/naming/edges.rs`, `is_none_or`.]
+- **Reproduce** (server tools): `primitive` box 20 x 20 x 20 from the origin; `split` along XY at offset 10; `topology` of each piece (12 edges); `select` each edge by id: the 4 edges on the cut face resolve on neither piece, and the 4 side edges of the second piece do not either. The outline of the cap (the other end) resolves, 4 edges; the outline of the cut face, 0.
+- **How we handle it:** a pick of such an edge is refused ("... cannot be held by their persistent ids ...") and a batch that asks for one is rolled back whole. `edges_of {facing: ...}` of the cap reaches the edges that have names (a chamfer of the three top edges of a piece works).
+- **Evidence:** test: `golden_stage4b_pieces::split_cut_face_edges_do_not_pick_by_id_on_either_piece`, `body_boolean::a_cut_face_edge_of_a_piece_is_refused_by_id_and_rolls_back_the_batch`, `stage2_fixes::a_second_body_slot_is_an_object_on_input_and_output`.
+- **Upstream:** not filed. Question for the authors: enter the names of the cut-face edges into the name table.
+
+## F-219 An as-built Slider is read in B's frame, while the app's handle drags along A
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal or reversal).**
+- **What:** for a Slider held as built the app measures the offset in the frame of B's connector, while the drag handle of the GUI pulls along A. So the promised axis and the travel can differ. Not probed in the GUI (from the round D1 report).
+- **Reproduce** (server tools): A's face normal +Z, B's face normal +X, Slider as built: an offset of +10 moves the Part along X, not along the axis of A.
+- **How we handle it:** the reported axis is the one the solve measures (`signed_world_axis`, B's connector with the joint's side). When the promised sense would be reversed the server stores the connector with its normal reversed, or refuses before writing when it cannot give the promised sense (a turn of X).
+- **Evidence:** test: `round_d1_joints::d1_7_an_as_built_slider_on_crossed_faces_travels_along_the_promised_axis`, `d1_7_an_as_built_slider_against_its_normal_reverses_the_connector_and_travels_the_promised_way`, `d1_7_an_as_built_slider_that_cannot_travel_the_promised_way_is_refused`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-220 Pasting a Part copies its operations and ignores the rollback marker
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (refusal).**
+- **What:** the app's paste of a Part copies all its operations, also those the rollback marker puts aside, and builds them in the copy (the marker is not copied). The copy is not the source as it stands, and the pairing of the bodies would be wrong.
+- **Reproduce** (server tools): a Part "A" with a block and a chamfer of its top; `history_rollback` after the block; `part_copy` source "A": the copy carries the chamfer.
+- **How we handle it:** `part_copy` of a Part whose rollback marker puts operations aside is refused ("... rollback ... unchanged"; `history_rollback` with position "end" first); with the marker at the end the copy has the same volume and the body map pairs the bodies.
+- **Evidence:** test: `round_d1::d1_9_a_copy_of_a_part_with_its_rollback_marker_moved_is_refused`, `d1_9_a_copy_keeps_the_body_names_and_the_hidden_flag`.
+- **Upstream:** not filed. Candidate question for the authors.
+
+## F-221 A sketch coordinate or distance formula cannot be zero on 0.2
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (follows the refusal of the app).**
+- **What:** 0.2 has no zero distance dimension. A coordinate formula that is 0 at creation is refused ("A dimension must be greater than zero"); a parameter edit that takes a formula size to 0 is refused by the rebuild ("zero is no value here"). 0.1.1 accepted both (a `distance_x` of value 0). A change of sign is refused by both versions (F-045; on 0.2 "past the limits: from 0 to 10000"). A 0.1.1 file with a formula dimension equal to 0 opens on 0.2 without that dimension, with the warning "sketch dimensions of zero size or past their range: 1": the parameter no longer drives that point. The unreachable value of a sketch dimension is refused by the app itself ("The sketch cannot reach this value ...") and the document is unchanged.
+- **Reproduce** (server tools): `sketch_add` with a coordinate formula that evaluates to 0, or `param_set` that takes such a formula to 0.
+- **How we handle it:** the server refuses the same, atomically, and names the formula; pass the number 0 instead. The opening warning is the app's.
+- **Evidence:** test: `stage2_fixes::a_formula_coordinate_cannot_be_zero_or_cross_zero`.
+- **Upstream:** not filed. Question for the authors: whether a formula distance of zero should be allowed again.
+
+## F-222 One edit can add many native history steps: the undo history is capped
+
+- **Version:** v0.2.0-dev.20261211, source 7db3d8d2.
+- **On v0.2.0-dev.20261211:** **live in 0.2, server guards (a reserve and a refusal).**
+- **What:** the app keeps a fixed number of undo steps. After every step of an edit it lays again the projections of every sketch that has them, one native step per such sketch, in one tick that cannot be stopped half way (`crates/qymcad-session/src/lay.rs`). An edit can therefore push the history past its cap and evict its own rollback boundary. One edit was observed to add 1 + P native steps (P sketches with projections). There is no public counter for steps committed and withdrawn inside a tick (F-206). The overflow itself was not reproduced: it needs more than 510 sketches with projections in one tick near the cap.
+- **How we handle it:** the server stops before the cap can evict anything: it keeps a reserve of max(512, P + 2) steps and refuses an edit that would use it ("native history step budget exhausted ...: nothing was changed; save the document and open it again to start a fresh history, or split the edit into smaller calls").
+- **Evidence:** test: `history::the_step_reserve_covers_the_projection_steps_of_one_edit` (unit test in `crates/engine/src/history.rs`); `review_tests` in the same crate use a lowered limit.
+- **Upstream:** not filed. Candidate question for the authors: a history cap inside one tick's automatic steps.
+
+## Summary on QymCAD 0.2
+
+Status of every entry on v0.2.0-dev.20261211 (222 numbers; F-123 has two entries under one number). The status words are the ones defined at the top of this file; the entry has the detail, the basis and the test.
+
+Tally: fixed in 0.2 56; live in 0.2, server guards 53; live in 0.2, not guarded 6; property, unchanged 25; not applicable in 0.2 44; not rechecked 38.
+
+| F | Entry | Status on 0.2 | Upstream |
+|---|---|---|---|
+| F-001 | Uppercase parameter names never trigger a rebuild in the GUI | not applicable in 0.2 |  |
+| F-002 | Parameter edits need `eval_parameters()` before regenerate | not applicable in 0.2 |  |
+| F-003 | A cut's direction is `Extent.reach`, not `down` | not applicable in 0.2 |  |
+| F-004 | Base-plane normals: XZ points to −Y | property, unchanged |  |
+| F-005 | A datum plane created through the API is unresolved until the first regenerate | not applicable in 0.2 |  |
+| F-006 | `contour_ids` order is not geometric; pick profiles by nesting | not rechecked |  |
+| F-007 | Headless regenerate does not fill `Body.faces`; save needs them | not applicable in 0.2 |  |
+| F-008 | Failed modifiers pass their source through | not applicable in 0.2 |  |
+| F-009 | Feature ids: node id == body id; features consume their source | not applicable in 0.2 |  |
+| F-010 | Edge and face ids are persistent names, not positions | not applicable in 0.2 |  |
+| F-011 | `MeshFace.normal` is an area-weighted average | property, unchanged |  |
+| F-012 | No format-version check on load | fixed in 0.2 |  |
+| F-013 | macOS packaging: `.qcad` is not a registered document type | not rechecked |  |
+| F-014 | Build: git dependency works; OCCT dylibs use absolute install names | not rechecked |  |
+| F-015 | GUI automation (for manual checks only) | not rechecked |  |
+| F-016 | Native `Shape::bbox()` is inflated by tolerances and geometric enclosures | fixed in 0.2 |  |
+| F-017 | Parallel preparation can capture a datum sketch's old placement | not applicable in 0.2 |  |
+| F-018 | The app bundle does not carry the release tag in Info.plist | not rechecked |  |
+| F-019 | OpenCASCADE prints to stdout on every STEP write | fixed in 0.2 |  |
+| F-020 | Export placement, mesh units and native colour writers | fixed in 0.2 |  |
+| F-021 | Mesh quality presets do not change small holes: the kernel's angular deflection (0.3 rad) decides | live in 0.2, server guards |  |
+| F-022 | The app's isometric view is `Cam3::default()`: yaw −0.7, pitch 0.6 | not rechecked |  |
+| F-023 | A reopened document has no edges (and, without the app's restore, no faces) until bodies rebuild | not applicable in 0.2 |  |
+| F-024 | A stored edge *query* rounds every edge after the document is reopened | fixed in 0.2 |  |
+| F-025 | An empty edge list means "every edge" | not rechecked |  |
+| F-026 | Revolve: axis and direction | property, unchanged |  |
+| F-027 | Arrays copy the whole body; circular step is 360/count or angle/count | not applicable in 0.2 |  |
+| F-028 | Hole tool details | fixed in 0.2 |  |
+| F-029 | Seam edges and planar normals | live in 0.2, server guards |  |
+| F-030 | `Largest` ranks edges by chord, not length | fixed in 0.2 |  |
+| F-031 | The expression evaluator has no recursion limit | fixed in 0.2 |  |
+| F-032 | A deep query ladder makes the document unsaveable | fixed in 0.2 |  |
+| F-033 | Arrays have no size limit upstream | fixed in 0.2 |  |
+| F-034 | Rollback must preserve the original project and B-rep representation | not applicable in 0.2 |  |
+| F-035 | There is no closed (hollow, unopened) shell | live in 0.2, server guards |  |
+| F-036 | A two-distance chamfer puts `dist` on a face QymCAD chooses | fixed in 0.2 |  |
+| F-037 | A hole has no through-all; the app's dialog caps the depth at 10000 mm | live in 0.2, server guards |  |
+| F-038 | An outward shell rounds bottom corners with the offset thickness as radius | fixed in 0.2 |  |
+| F-039 | The constants `pi`, `tau`, `e` shadow parameters of the same name | fixed in 0.2 |  |
+| F-040 | One sketch solve stops short when an angle dimension's arm must change length | fixed in 0.2 |  |
+| F-041 | A tangency at its own contact point is invisible to the rank analysis (QymCAD's slot reports 4 + 4) | live in 0.2, server guards |  |
+| F-042 | Entity adders and the points they share | property, unchanged |  |
+| F-043 | Signs and units of dimension values | not applicable in 0.2 |  |
+| F-044 | A sketch edit does not rebuild the features built from it | not applicable in 0.2 |  |
+| F-045 | Dimensions keep their side: a coordinate expression cannot change sign; arc length is directed | property, unchanged |  |
+| F-046 | Deleting an entity drops spline control points and free dimension helpers | fixed in 0.2 |  |
+| F-047 | Reference radius/diameter dimensions are refreshed from circles only | fixed in 0.2 |  |
+| F-048 | Reference (driven) dimensions take no part in solving or counting | property, unchanged |  |
+| F-049 | Independence is the rank of a numeric Jacobian at the current geometry | property, unchanged |  |
+| F-050 | Native deletion relinks consumers; its dependency graph omits some structural references | not rechecked |  |
+| F-051 | Native shell counts expose sealed cavities and disconnected solids | live in 0.2, server guards |  |
+| F-052 | Stored B-reps can disagree with the recipe without a rebuild error | not rechecked |  |
+| F-053 | Signed corners, including curved junctions, require local face geometry | fixed in 0.2 |  |
+| F-054 | Native face sketch origins are projected coordinate origins | not applicable in 0.2 |  |
+| F-055 | A cylinder's underlying axis origin is not centred on its trimmed face | not rechecked |  |
+| F-056 | Native undo restoration preserves handed-out ids and immutable source bytes | not applicable in 0.2 |  |
+| F-057 | Stored Project body pools can be inspected without rebuilding geometry | fixed in 0.2 |  |
+| F-058 | Reported face and sketch contour areas come from tessellation | property, unchanged |  |
+| F-059 | A native cone's generator can be recovered from its own vertices | not applicable in 0.2 |  |
+| F-060 | Few curved triangles do not establish native planarity | not applicable in 0.2 |  |
+| F-061 | One-sided native cuts include a 0.001 mm entry seam | property, unchanged |  |
+| F-062 | Native selections have binary intersections and no kind query | not applicable in 0.2 |  |
+| F-063 | Native mesh rounding depends on world coordinates, including small chamfer cones | not applicable in 0.2 |  |
+| F-064 | Fillet and chamfer contours propagate beyond the selected edge ids | fixed in 0.2 |  |
+| F-065 | Upstream sphere fits can accept a flat rounded pocket floor | not applicable in 0.2 |  |
+| F-066 | Unmeshed torus bounds explain the shelf's open-time inflation | fixed in 0.2 |  |
+| F-067 | Revolved cone parameterization can defeat a later mouth chamfer (upstream candidate) | live in 0.2, not guarded |  |
+| F-068 | Seam repair can duplicate blend face names and hide conical surface identity | fixed in 0.2 |  |
+| F-069 | The kernel gate is a non-reentrant mutex with no ownership query | not applicable in 0.2 |  |
+| F-070 | Stored names and error texts are Fluent keys; the English words come from `qymcad-i18n` | fixed in 0.2 |  |
+| F-071 | Named feature dimensions evaluate against globals only | not applicable in 0.2 |  |
+| F-072 | Missing import B-reps need source restoration; unavailable embedded sources must warn | fixed in 0.2 |  |
+| F-073 | Release public doors own different kernel-gate scopes | not applicable in 0.2 |  |
+| F-074 | A fillet too big for neighbouring edges is built from overlapping blends, without an error | fixed in 0.2 |  |
+| F-075 | QymCAD 0.1.1 drops the splines of a 0.1.0 document on load | live in 0.2, server guards | #323 |
+| F-076 | Circular offsets need CurveDistance for an evaluated formula | fixed in 0.2 | #341 |
+| F-077 | Native splines retain interpolation nodes and automatic handles | property, unchanged |  |
+| F-078 | Ellipse arcs and rotated rectangle figures need explicit branch dimensions | fixed in 0.2 |  |
+| F-079 | Generic curve relations must retain drawn spans and every native tangency row | property, unchanged |  |
+| F-080 | Native dimension targets omit the coordinate axis from sketch identity | fixed in 0.2 |  |
+| F-081 | Item formulas conflict with full definition; named item edits can leave stale solids | not applicable in 0.2 |  |
+| F-082 | Tangent-circle construction has no driving radius and chooses tied branches silently | live in 0.2, not guarded |  |
+| F-083 | Native trim and extend tie new ends only for lines and round curves | live in 0.2, not guarded |  |
+| F-084 | Native extend keeps a dimension-held end | property, unchanged |  |
+| F-085 | Sketch corner sizes are separate native dimensions per mode | property, unchanged |  |
+| F-086 | The native point mirror leaves the copy free; the server ties it to its source | fixed in 0.2 |  |
+| F-087 | A hole's shift counts from the face's area centroid as the face stands | property, unchanged |  |
+| F-088 | A sweep keeps its profile where it is drawn when the path starts on the profile's plane | property, unchanged |  |
+| F-089 | Loft sections must be closed contours | live in 0.2, server guards |  |
+| F-090 | A sketch fillet's centre is laid on any point already standing there | live in 0.2, server guards | #342 |
+| F-091 | The app holds a broken line's split point on it only for a horizontal or vertical | live in 0.2, not guarded | #343 |
+| F-092 | A sketch item's values are addressed by its centre point, and the first item about it answers | not applicable in 0.2 | #344 |
+| F-093 | A body's export mesh repeats every point once per face | live in 0.2, server guards |  |
+| F-094 | Native threads use material-side detection and may retain a stock skin at large print fits | not applicable in 0.2 |  |
+| F-095 | Split output count and every output body's identity belong to the native recipe | fixed in 0.2 |  |
+| F-096 | Native text stores baked glyphs and literal placement; counters are separate contours | live in 0.2, server guards |  |
+| F-097 | App text-height edits can exchange glyph and counter contour identities | fixed in 0.2 | #347 |
+| F-098 | App SetDriver on a named text height changes metadata without dirtying its sketch | fixed in 0.2 |  |
+| F-099 | ISO internal thread prep can bury a groove behind an undersized bore wall | fixed in 0.2 |  |
+| F-100 | Native split ordering can exchange same-side pieces without changing their count | live in 0.2, server guards | #350 |
+| F-101 | Custom thread angles at or below one degree silently become sixty degrees | fixed in 0.2 |  |
+| F-102 | A text id exposes only numeric height and is not a constraint selector | property, unchanged |  |
+| F-103 | Native thread geometry silently replaces several accepted inputs | live in 0.2, server guards |  |
+| F-104 | A plain number set on a feature keeps only 4 decimals natively | not applicable in 0.2 |  |
+| F-105 | Native thread cutter diameters are not always the side-specific basic reference diameters | not rechecked |  |
+| F-106 | Source-restored imports must be named before topology is exposed | not applicable in 0.2 |  |
+| F-107 | Sketch projections rebuild consumers outside the native dependency plan | not applicable in 0.2 |  |
+| F-108 | Body booleans have dynamic outputs and both recipe inputs | live in 0.2, server guards |  |
+| F-109 | Server projection selections and attached/detached inspection | live in 0.2, server guards |  |
+| F-110 | Exact imports must keep tree/source semantics and use safe parsing | not applicable in 0.2 |  |
+| F-111 | Native extrude down takes abs, drops tiny values and is ignored in symmetric/through modes | fixed in 0.2 |  |
+| F-112 | Native sketch Point eligibility, reuse and coordinate dimension ambiguity | fixed in 0.2 |  |
+| F-113 | Native ancestor tilt changes can leave a child datum sketch's solid stale | not applicable in 0.2 |  |
+| F-114 | Native DistAngle chamfer accepts periodic angle aliases without warnings | fixed in 0.2 |  |
+| F-115 | Native asymmetric chamfer silently falls back when its reference face is unrelated | live in 0.2, server guards |  |
+| F-116 | Native accumulated rotation cannot preserve parameter-driven Move shifts | live in 0.2, server guards |  |
+| F-117 | Native Move accumulation rounds formula deltas and can discard a microshift | live in 0.2, server guards |  |
+| F-118 | Native sketch holes omit their sketch from dependency scheduling | not applicable in 0.2 |  |
+| F-119 | Native sketch-hole aggregate success does not establish every bore site | live in 0.2, server guards |  |
+| F-120 | Native feature scope can precede refreshed named reference measurements | not applicable in 0.2 |  |
+| F-121 | Native sketch transforms are one-shot curve edits | property, unchanged |  |
+| F-122 | Native sketch patterns retain source linkage and use a sector-specific circular step | property, unchanged |  |
+| F-123 | Native pattern count edits leave profile consumers stale (two entries) | live in 0.2, server guards |  |
+| F-124 | Native drawing import reports and curve semantics | property, unchanged |  |
+| F-125 | Native RemoveFace accepts a partial face set of a hole and rebuilds a different shape | fixed in 0.2 |  |
+| F-126 | Native mesh readers follow paths inside the file and inflate ZIP parts without a limit | live in 0.2, server guards |  |
+| F-127 | Native mesh recognition accepts a body that is already a B-rep | not rechecked |  |
+| F-128 | Suppressing a move of a mesh body fails with "source body not built" | live in 0.2, server guards |  |
+| F-129 | The app's Recognise takes only a mesh body made directly by the import | not applicable in 0.2 |  |
+| F-130 | Native rename has three independent label stores and interprets localisation keys | fixed in 0.2 |  |
+| F-131 | Native measurement uses support geometry, full circles and acute unsigned angles | not applicable in 0.2 |  |
+| F-132 | Native visibility belongs to a body, colour belongs to its lineage | not applicable in 0.2 |  |
+| F-133 | Native tree writers carry manual, palette and imported colours; the app filters hidden bodies | not applicable in 0.2 |  |
+| F-134 | Native suppression preserves modifier output identity; rollback and base suppression remove bodies | not applicable in 0.2 |  |
+| F-135 | Native rollback clamps the prefix, inserts at the marker and persists in the archive | not applicable in 0.2 |  |
+| F-136 | Native rollback/suppression discard per-body names and visibility; lineage colour survives | fixed in 0.2 |  |
+| F-137 | Native source-only sketch-pattern edits leave instances stale | fixed in 0.2 | #370 |
+| F-138 | Native sketch deletion leaves sketch-owned item formulas and names behind | fixed in 0.2 |  |
+| F-139 | Native modelling context is the sketch's part, not the saved navigation context | not rechecked |  |
+| F-140 | Recreating sketch-pattern instances releases projections of their edges | live in 0.2, server guards |  |
+| F-141 | A reprojected spline whose shape changed leaves the downstream contour at the old shape | fixed in 0.2 |  |
+| F-142 | Native feature Up/Down uses insertion positions and adjacent chain rewriting | not applicable in 0.2 |  |
+| F-143 | Joint readings, specified drives and dragged values are distinct | property, unchanged |  |
+| F-144 | Joint formulas reassert on regeneration; removing a formula does not release its drive | property, unchanged |  |
+| F-145 | A planar-face Slider travels in-plane; explicit axis and as-built capture control its pose | property, unchanged |  |
+| F-146 | A native PartInstance copies only the active body of a multi-body Part | fixed in 0.2 | #376 |
+| F-147 | Native feature regeneration can succeed while a joint is faulty | live in 0.2, server guards |  |
+| F-148 | Draft's ±60° angle range exists only in the app's command bar | not rechecked | #377 |
+| F-149 | A shrinking Draft that closes a face builds silently | fixed in 0.2 | #378 |
+| F-150 | Thicken with a negative thickness can build material on the far side of a solid | not rechecked | #301 |
+| F-151 | Draft about a curved neutral face tilts about an averaged plane | not rechecked | #379 |
+| F-152 | A clone made while the history is rolled back is inserted at the bar and misses the source's later features | fixed in 0.2 | #380 |
+| F-153 | Suppressing a cloned source's base leaves the clone's old body with no error | fixed in 0.2 | #381 |
+| F-154 | Deleting a cloned source Part leaves its clones with the old body and no error | fixed in 0.2 | #383 |
+| F-155 | Deleting a Part leaves the deleted joints' formulas and the other side's connector | fixed in 0.2 |  |
+| F-156 | Deleting a Part under an active history rollback slides the bar | fixed in 0.2 | #384 |
+| F-157 | Joint limits with min above max send every value to max | fixed in 0.2 | #385 |
+| F-158 | Revolute angles are read wrapped to (−180°, 180°], so limits past ±180 snap a released part back | not rechecked | #386 |
+| F-159 | A driven joint whose moving Part is grounded does not move and reports nothing | live in 0.2, server guards | #263 |
+| F-160 | A feature that consumes the anchored body leaves a joint on the consumed body's old edge or face | live in 0.2, server guards | #387 |
+| F-161 | A Revolute on planar faces spins the part about the face normal, like a wheel | not applicable in 0.2 |  |
+| F-162 | An as-built Revolute turns about B's edge and ignores A's when the axes are apart | not rechecked |  |
+| F-163 | A fresh align Revolute on two straight edges puts the part on the hinge, correctly | not rechecked |  |
+| F-164 | A ticked-off joint limit keeps its formula dormant | not rechecked |  |
+| F-165 | A limit that clamps a numeric drive overwrites the request and reports nothing | fixed in 0.2 |  |
+| F-166 | QymCAD.app loses an edge or vertex anchor of a joint after save and reopen | fixed in 0.2 | #388 |
+| F-167 | The app's Limits section never shows a limit formula | not rechecked |  |
+| F-168 | A construction toggle that makes a profile of a several-profile feature vanish drops it from the feature with no error | live in 0.2, server guards | #390 |
+| F-169 | A body under a datum point or axis can be suppressed or removed: the datum keeps its last place and nothing turns red | live in 0.2, server guards | #391 |
+| F-170 | A formula typed into a manual datum axis does not move the axis | not rechecked | #392 |
+| F-171 | The app's tree shows a datum's pool name, not the timeline node's name | not rechecked |  |
+| F-172 | A two-point datum axis whose points coincide or vanish keeps its last line silently | fixed in 0.2 | #395 |
+| F-173 | Deleting a datum axis silently turns its consumers about another axis | not rechecked |  |
+| F-174 | A coordinate typed on a vertex datum point is written and ignored | not rechecked | #393 |
+| F-175 | The app's Part copy leaves a vertex datum point on the source body | not rechecked | #394 |
+| F-176 | An edit that removes the edge or face under a datum, while the body stays, leaves the datum at its old place with no error | live in 0.2, server guards | #395 |
+| F-177 | Removing or reshaping a curve (`sketch_remove`, `sketch_edit` ops) drops one profile of a several-profile feature with no error | live in 0.2, server guards | #390 |
+| F-178 | The properties panel shows an edge or face datum axis as "Manual" and a vertex datum point as plain coordinates | not rechecked | #396 |
+| F-179 | Editing a datum point's coordinate in the properties panel is outside undo, and a revolve about an axis through that point does not follow later changes | not rechecked | #397 |
+| F-180 | A primitive thinner than about 1e-5 mm builds silently wrong: a third of the volume, two faces, no error | fixed in 0.2 | #398 |
+| F-181 | A prism's side count is rounded and clamped without a word, and has no upper limit | live in 0.2, server guards | #399 |
+| F-182 | A cone with equal radii fails with a bare `OpFailed(Cone)` | fixed in 0.2 | #400 |
+| F-183 | Suppressing a primitive that was united into the Part's body hides the Part's body | not rechecked |  |
+| F-184 | With several bodies in a Part the app unites a new primitive with the last one only | property, unchanged |  |
+| F-185 | A primitive united with a suppressed prior body gives an empty result without an error | live in 0.2, server guards | #401 |
+| F-186 | A file saved with a Part active opens in the app as unsaved ("*") | not rechecked | #311 |
+| F-187 | A split plane 1e-6..1e-5 mm from a face, or through a torus's axis, builds green without splitting; near a face it also damages the body | live in 0.2, server guards | #403 |
+| F-188 | An edit that changes which faces a Split faces node cuts moves the ids of its pieces onto other pieces | live in 0.2, server guards | #404 |
+| F-189 | A second split that crosses the first, or runs parallel on the wrong side, repeats face ids | live in 0.2, server guards | #405 |
+| F-190 | A plane taken from a face stays at its creation place when the face has gone | live in 0.2, server guards | #406 |
+| F-191 | A curved face used as the cutting plane gives an unpredictable plane | not rechecked | #407 |
+| F-192 | Suppressing a Split faces node gives its consumers the whole face | not rechecked |  |
+| F-193 | A fillet on the edge of one piece rounds the whole chain of that edge | not rechecked |  |
+| F-194 | The app's pre-check of a Split faces plane measures in the world frame; the build cuts in the body's local frame | fixed in 0.2 | #408 |
+| F-195 | ron 0.12.2 scans the rest of the input for ".." on every number it skips | not applicable in 0.2 |  |
+| F-196 | Shell of a sheet builds a smaller sheet with the open face's neighbours cut back, with no error | not rechecked |  |
+| F-197 | Chamfer picked together with the boundary edges of a sheet leaves those edges unchamfered, with no error | not rechecked |  |
+| F-198 | Stitch with a tolerance wider than the gap between two sheets builds a "solid" that encloses nothing, with no error | live in 0.2, server guards | #410 |
+| F-199 | Patch over edges that make more than one boundary builds the surface over one of them and drops the rest, with no error | live in 0.2, server guards | #411 |
+| F-200 | The GUI takes a sheet as the object of only some tools; the core API takes it in more | not rechecked |  |
+| F-201 | Thicken of a sheet goes along the sheet's own face normal, which for a loft depends on the order of its sections | property, unchanged |  |
+| F-202 | A parameter edit leaves a derived datum and what turns or mirrors about it on the old geometry | not applicable in 0.2 |  |
+| F-203 | A component pattern about an assembly datum axis stays where it was when a parameter moves the axis | not rechecked | #412 |
+| F-204 | The copies of a component pattern are drawn at the origin, though their placements are right | not rechecked | #413 |
+| F-205 | A cut with a sheet as A whose B misses reports success and B is gone | live in 0.2, server guards | #414 |
+| F-206 | QymCAD 0.2 session boundaries and staged saves | property, unchanged |  |
+| F-207 | A sketch pattern's copies are laid again, with new contour ids, when its count or step changes | live in 0.2, server guards |  |
+| F-208 | A tilted datum plane of a 0.1.1 file opens shifted: 0.2 composes the tilts differently | live in 0.2, not guarded |  |
+| F-209 | A datum axis made from a body's face in an assembly loses its body when a 0.1.1 file is brought to 0.2 | live in 0.2, not guarded |  |
+| F-210 | Export writes every body of a clone of a several-body Part as the source's first body | live in 0.2, server guards |  |
+| F-211 | A STEP file with external references is read by the app itself, past the checked path | live in 0.2, server guards |  |
+| F-212 | The vertices of nested 3MF instances are not counted when the reader expands them | live in 0.2, server guards |  |
+| F-213 | `facing` is judged by a face's mean mesh normal, so curved faces can land in it | live in 0.2, server guards |  |
+| F-214 | `DeleteJoint` does not keep the pose the solve reached | live in 0.2, server guards |  |
+| F-215 | A profile cut that misses a sheet reports success and leaves the sheet as it was | live in 0.2, server guards |  |
+| F-216 | A thicken welded into a solid can add no material or leave two separate lumps, green | live in 0.2, server guards |  |
+| F-217 | A stored selection that must keep every element narrows silently when the edit removes some | live in 0.2, server guards |  |
+| F-218 | The edges on the cut face of a through-cut piece cannot be picked | live in 0.2, server guards |  |
+| F-219 | An as-built Slider is read in B's frame, while the app's handle drags along A | live in 0.2, server guards |  |
+| F-220 | Pasting a Part copies its operations and ignores the rollback marker | live in 0.2, server guards |  |
+| F-221 | A sketch coordinate or distance formula cannot be zero on 0.2 | live in 0.2, server guards |  |
+| F-222 | One edit can add many native history steps: the undo history is capped | live in 0.2, server guards |  |
