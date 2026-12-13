@@ -42,6 +42,32 @@ fn chain_bbox(r: &mut Registry, degrees: f64) {
         assert!((actual.as_f64().unwrap() - expected).abs() < 1e-4, "{b}, expected {expected}");
     }
 }
+/// `v` turned by `deg` about the unit axis `k` (Rodrigues).
+fn turned(k: [f64; 3], deg: f64, v: [f64; 3]) -> [f64; 3] {
+    let (s, c) = deg.to_radians().sin_cos();
+    let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    let kxv = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+    std::array::from_fn(|i| v[i] * c + kxv[i] * s + k[i] * kv * (1.0 - c))
+}
+/// The bbox of the 10x6x4 prism drawn centred on a plane `dist` over XY with [tilt_x, tilt_y, turn], by the
+/// QymCAD 0.2 rule (qymcad-ops/src/feature/datum_frame.rs offset_plane): y1 = Rx(tilt_x)*Y; x2 = x turned by
+/// tilt_y about y1 (the Y axis as the first tilt left it, not the world Y of 0.1.1); n = x2 x y1; the drawing axes
+/// are x2, y1 turned by `turn` about n. The sketch origin is world zero projected onto the plane: (dist*n.z)*n.
+fn tilted_prism_bbox(dist: f64, [tilt_x, tilt_y, turn]: [f64; 3]) -> [f64; 6] {
+    let y1 = turned([1.0, 0.0, 0.0], tilt_x, [0.0, 1.0, 0.0]);
+    let x2 = turned(y1, tilt_y, [1.0, 0.0, 0.0]);
+    let n = [x2[1] * y1[2] - x2[2] * y1[1], x2[2] * y1[0] - x2[0] * y1[2], x2[0] * y1[1] - x2[1] * y1[0]];
+    let (x, y) = (turned(n, turn, x2), turned(n, turn, y1));
+    let mut b = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+    for (u, v, w) in [-5.0, 5.0].into_iter().flat_map(|u| [-3.0, 3.0].into_iter().flat_map(move |v| [(u, v, 0.0), (u, v, 4.0)])) {
+        for i in 0..3 {
+            let p = dist * n[2] * n[i] + u * x[i] + v * y[i] + w * n[i];
+            b[i] = b[i].min(p);
+            b[i + 3] = b[i + 3].max(p);
+        }
+    }
+    b
+}
 fn archive(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
     call(r, "doc_save", json!({"path":path}));
     crate::archive::entries(path)
@@ -72,12 +98,11 @@ fn a2_schema_strict_fields_and_json_string_leniency() {
     call(&mut r, "sketch_add", json!({"sketch":"mixed","entities":[{"type":"rect","w":10,"h":6}]}));
     call(&mut r, "extrude", json!({"sketch":"mixed","height":4}));
     volume(&mut r, 240.0);
-    // Eight prism corners using n=(sin20*cos30,-sin30,cos20*cos30),
-    // origin=(7*n.z)*n and drawing axes rotated 15 degrees around n.
+    // 0.1.1 tilted about the world axes (n=(sin20*cos30,-sin30,cos20*cos30)) and gave
+    // [-3.8011,-9.8491,2.1998,8.3606,2.1525,10.3272]. QymCAD 0.2 tilts about the plane's own axes
+    // (qymcad-ops/src/feature/datum_frame.rs offset_plane); see tilted_prism_bbox for the derivation.
     let mixed = call(&mut r, "doc_info", json!({}))["bodies"][0]["bbox"].clone();
-    for (actual, expected) in
-        mixed.as_array().unwrap().iter().zip([-3.80113256, -9.84909845, 2.19976691, 8.36056004, 2.15251468, 10.32715714])
-    {
+    for (actual, expected) in mixed.as_array().unwrap().iter().zip(tilted_prism_bbox(7.0, [30.0, 20.0, 15.0])) {
         assert!((actual.as_f64().unwrap() - expected).abs() < 1e-4, "{mixed}");
     }
     assert!(r.call("plane_offset", json!({"base":"XY","dist":0,"tilt_z":30})).unwrap().unwrap_err().contains("unknown field"));
@@ -88,6 +113,44 @@ fn a2_schema_strict_fields_and_json_string_leniency() {
         .unwrap()
         .unwrap_err()
         .contains("unknown field"));
+}
+
+/// QymCAD 0.2 tilts a child about its datum parent's frame as laid, Turn included (qymcad-rebuild/src/datum.rs
+/// place_plane: `OffsetFrom::Frame(ctx.plane(parent))`, the parent's turned frame). A parent turned 90 degrees has
+/// its X along world +Y, so the child's Tilt X of 30 turns +Z about +Y: n = (sin30, 0, cos30). 0.1.1 did not carry
+/// the parent's Turn and gave (0, -sin30, cos30) (observed with the 0.1.1 server).
+#[test]
+fn a_datum_parents_turn_carries_to_the_childs_tilt() {
+    let mut r = fresh();
+    call(&mut r, "plane_offset", json!({"base":"XY","dist":0,"turn":90,"name":"parent"}));
+    call(&mut r, "plane_offset", json!({"base":{"plane":"parent"},"dist":0,"tilt_x":30,"name":"child"}));
+    call(&mut r, "sketch_create", json!({"plane":{"plane":"child"},"name":"on_child"}));
+    let normal = call(&mut r, "sketch_info", json!({"sketch":"on_child"}))["world_frame"]["normal"].clone();
+    let (s, c) = 30_f64.to_radians().sin_cos();
+    for (actual, expected) in normal.as_array().unwrap().iter().zip([s, 0.0, c]) {
+        assert!((actual.as_f64().unwrap() - expected).abs() < 1e-4, "{normal}");
+    }
+}
+
+/// A 0.1.1 file (made by the 0.1.1 server: plane_offset XY dist 7, tilt_x 30, tilt_y 20, turn 15, the 10x6 rect,
+/// extrude 4; 0.1.1 showed bbox [-3.8011,-9.8491,2.1998,8.3606,2.1525,10.3272], normal (0.2962,-0.5,0.8138)).
+/// QymCAD 0.2 upgrades the tilt numbers as they are (qymcad-compat/src/v2/to_v3/datum.rs offset_def) and lays them
+/// by its own rule, so the plane and the body move: this pins the 0.2 behaviour and that it is not the 0.1.1 one.
+#[test]
+fn a_0_1_1_file_with_two_tilts_opens_on_the_0_2_rule() {
+    let path = crate::scratch::path("a2-tilted-0.1.1.qcad");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/fixtures/tilted_xy_plane_0.1.1.qcad"), &path).unwrap();
+    let mut r = Registry::new();
+    call(&mut r, "doc_open", json!({"path":path}));
+    volume(&mut r, 240.0);
+    let info = call(&mut r, "doc_info", json!({}));
+    let bbox: Vec<f64> = info["bodies"][0]["bbox"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    for (actual, expected) in bbox.iter().zip(tilted_prism_bbox(7.0, [30.0, 20.0, 15.0])) {
+        assert!((actual - expected).abs() < 1e-4, "{bbox:?}");
+    }
+    assert!((bbox[0] - -3.8011).abs() > 0.1, "the 0.1.1 plane would have been kept: {bbox:?}");
+    assert!(info["warnings"].to_string().contains("earlier version"), "{info}");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

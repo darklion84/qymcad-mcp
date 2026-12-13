@@ -18,15 +18,15 @@ use serde_json::json;
 pub struct PlaneOffsetArgs {
     /// A base plane ("XY", "XZ", "YZ") or {"plane": <datum plane>}.
     pub base: PlaneArg,
-    /// Offset distance, mm (number or expression), finite within ±100000: toward +Z from XY, +Y from XZ, +X from YZ, or along a datum base's current (tilted) normal. Applied before this plane's own tilt. Later evaluated edits retain this limit.
+    /// Offset distance, mm (number or expression), finite within ±100000: toward +Z from XY, +Y from XZ, +X from YZ, or along a datum base's current (tilted) normal. Applied before this plane's own tilt.
     pub dist: Num,
-    /// Native Tilt X in degrees (number or expression), finite within ±360. Default 0; no angle normalization. Also checked on later evaluated edits.
+    /// Native Tilt X in degrees (number or expression), finite within ±360. Default 0; no angle normalization.
     #[serde(default = "zero")]
     pub tilt_x: Num,
-    /// Native Tilt Y in degrees (number or expression), finite within ±360. Default 0; applied after Tilt X around the original plane axes.
+    /// Native Tilt Y in degrees (number or expression), finite within ±360. Default 0; about the Y axis as Tilt X left it.
     #[serde(default = "zero")]
     pub tilt_y: Num,
-    /// Native Turn about the tilted normal in degrees (number or expression), finite within ±360. Default 0. A child datum inherits its parent's normal, without inheriting Turn.
+    /// Native Turn about the tilted normal in degrees (number or expression), finite within ±360. Default 0. A child datum is laid on its parent's turned frame.
     #[serde(default = "zero")]
     pub turn: Num,
     /// Name for the new datum plane (timeline node), usable instead of its id later. Default: QymCAD's generic name. Names interpreted as numeric ids are refused.
@@ -746,7 +746,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "plane_offset",
-            "Create a datum plane offset from a base or datum plane, with optional native Tilt X, Tilt Y and Turn angles (degrees, default 0). Distance must be within ±100000 mm and angles within ±360° when created and when set by dimension_set; values outside are refused (QymCAD 0.2 takes other values from parameter edits, as the app does). Formulas and named dimensions remain editable. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Order as in the app: offset first, then tilt about the offset origin. A base plane offsets toward +Z (XY), +Y (XZ, whose sketch normal is -Y) or +X (YZ); a datum base offsets along its current normal; this plane's own tilt never rotates its offset. Tilt X then Tilt Y use the reference plane's axes before its own Turn: a datum parent's Turn rotates only that parent's sketch axes and is not inherited; Turn is about the final normal. To offset along a tilted normal, make a tilted datum with dist 0 and offset a child from it. A sketch's world_frame.origin is the projection of world zero onto the plane, not the tilt pivot. Returns plane/rebuild; sketch on it with {\"plane\": id}.",
+            "Create a datum plane offset from a base or datum plane, with optional native Tilt X, Tilt Y and Turn angles (degrees, default 0). Distance must be within ±100000 mm and angles within ±360° when created and when set by dimension_set; values outside are refused (QymCAD 0.2 takes other values from parameter edits, as the app does). Formulas and named dimensions remain editable. A formula reading a reference measurement updates in the engine; the app may need a second regeneration. Order as in the app: offset first, then tilt about the offset origin. A base plane offsets toward +Z (XY), +Y (XZ, whose sketch normal is -Y) or +X (YZ); a datum base offsets along its current normal; this plane's own tilt never rotates its offset. Tilt X is about the reference plane's X axis (a datum parent's Turn included), Tilt Y about the Y axis Tilt X left, Turn about the final normal. To offset along a tilted normal, make a tilted datum with dist 0 and offset a child from it. A sketch's world_frame.origin is the projection of world zero onto the plane, not the tilt pivot. Returns plane/rebuild; sketch on it with {\"plane\": id}.",
             |st, a: PlaneOffsetArgs| {
                 let s = st.doc()?;
                 let base = a.base.resolve(s)?;

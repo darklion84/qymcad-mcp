@@ -116,22 +116,16 @@ fn corner_descriptions_state_remaining_degree_thresholds() {
     }
 }
 
+/// Was: a 0.9-degree countersink rim (depth2 0.063 mm, refused by 0.2's 0.1 mm hole limit and a smooth junction at
+/// any larger size) reported as "omitted 1 uncertain edge". Now: the edges 0.2 cannot judge, the free edges of a
+/// sheet (`crate::backlog_review::skin`), reported in the preview of either corner filter, and kept out of its rows.
 #[test]
 fn uncertain_corner_previews_report_omitted_edges() {
-    let mut r = Registry::new();
-    call(&mut r, "doc_new", json!({}));
-    call(&mut r, "sketch_create", json!({"plane":"XY", "name":"profile"}));
-    call(&mut r, "sketch_add", json!({"sketch":"profile", "entities":[{"type":"rect", "w":32, "h":32}]}));
-    call(&mut r, "extrude", json!({"sketch":"profile", "height":12, "name":"stock"}));
-    // Cone depth follows tan(slope) = depth/(R-r), with R=6, r=2 and slope 0.9°.
-    call(
-        &mut r,
-        "hole",
-        json!({"face":{"facing":"+z"}, "diameter":4, "depth":6, "kind":"countersink", "dia2":12, "depth2":4.0*0.9_f64.to_radians().tan()}),
-    );
-    for kind in ["concave", "convex"] {
-        let picked = call(&mut r, "select", json!({"edges":{kind:true}}));
-        assert_eq!(picked["note"], "omitted 1 uncertain edge", "uncertain shallow rim must be reported for {kind}: {picked}");
+    let mut r = crate::backlog_review::skin();
+    for (kind, count) in [("concave", 0), ("convex", 2)] {
+        let picked = call(&mut r, "select", json!({"body":"skin", "edges":{kind:true}}));
+        assert_eq!(picked["note"], crate::backlog_review::SKIN_NOTE, "uncertain free edges must be reported for {kind}: {picked}");
+        assert_eq!(picked["count"], count, "{picked}");
     }
 }
 

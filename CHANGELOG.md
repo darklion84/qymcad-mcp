@@ -197,6 +197,10 @@ All notable changes to this project are documented here. The format follows
 - `rename {feature: name}` looks the name up among timeline nodes only (a body's label no longer stands for its
   feature). `rename`, `appearance`, `measure` and `render` take a body as `{node, slot}`; `rename.duplicates` lists a
   piece by its full address.
+- **Incompatible:** `plane_offset` tilts by the QymCAD 0.2 rule (`qymcad-ops/src/feature/datum_frame.rs`): Tilt Y
+  turns about the plane's Y axis as Tilt X left it (0.1.1: about the original Y), and a child datum is laid on its
+  parent's frame with the parent's Turn (0.1.1 did not carry it). The same numbers give another plane when both
+  tilts are nonzero or a tilted child has a turned parent; a 0.1.1 file opens with its numbers kept, laid the 0.2 way.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.
