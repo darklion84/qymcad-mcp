@@ -143,6 +143,38 @@ impl Session {
         })
     }
 
+    /// The sites of built sketch-point holes whose bore is gone: a point no output body of its hole has a non-zero-area
+    /// bore face for. QymCAD 0.2 drills a point moved off the body silently (a bore in the air, no warning); the old
+    /// server refused every edit that left such a site (0.1.1 `hole_site_refusals`), and so does [`Self::check_health`].
+    pub(crate) fn boreless_hole_sites(&self) -> BTreeSet<(qymcad_doc::Id<qymcad_doc::Node>, u64)> {
+        let read = self.native.read();
+        let (doc, derived) = (read.doc(), read.derived());
+        let mut sites = BTreeSet::new();
+        for node in doc.timeline().nodes().iter() {
+            let FeatureKind::Hole(HoleFeature { place: HolePlace::SketchPoints { sketch, .. }, .. }) = &node.kind else { continue };
+            let Some(built) = derived.nodes().get(&node.id).filter(|n| n.outcome == qymcad_rebuild::NodeOutcome::Built) else {
+                continue;
+            };
+            let Some(rec) = doc.sketch(*sketch) else { continue };
+            for point in rec.lone_points() {
+                let bore = built.outputs.iter().filter_map(|key| derived.body(*key)).any(|body| {
+                    body.built.faces().iter().any(|face| {
+                        derived.names().face_name(face.name).is_some_and(|name| {
+                            name.node == node.id.key()
+                                && name.role == TopoRole::Hole
+                                && name.source == (NameSource::Entity { entity: point.id.key() })
+                                && face.face.area() > 0.0
+                        })
+                    })
+                });
+                if !bore {
+                    sites.insert((node.id, point.id.raw()));
+                }
+            }
+        }
+        sites
+    }
+
     fn hole_source(&self, body: Option<BodyId>) -> Result<BodyKey> {
         let source = self.modifier_source(body)?;
         if self.is_native_sheet(source) {

@@ -46,6 +46,28 @@ use qymcad_ops::DatumShape;
 use qymcad_rebuild::{BodyKey, DatumPlace};
 use serde_json::json;
 
+/// The edge or face a datum axis stands on, as it resolves now.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AxisSource {
+    kind: &'static str,
+    body: BodyId,
+    element: TopoId,
+}
+
+impl AxisSource {
+    /// The refusal of an edit after which the axis would stand on `now` instead.
+    pub(crate) fn moved_to(&self, axis: Id, now: &AxisSource) -> String {
+        format!(
+            "datum axis {axis} follows {} {} of body {}, which this edit removes while the body stays; QymCAD 0.2 would move the axis to {} {} (F-176)",
+            self.kind,
+            self.element.0,
+            serde_json::to_string(&self.body).unwrap_or_default(),
+            now.kind,
+            now.element.0
+        )
+    }
+}
+
 pub(crate) fn manual_axis(origin: [f64; 3], dir: [f64; 3]) -> Result<AxisDef> {
     for (key, value) in ["ox", "oy", "oz", "dx", "dy", "dz"].into_iter().zip(origin.into_iter().chain(dir)) {
         check_coordinate(key, value)?;
@@ -133,6 +155,29 @@ impl Session {
             let (id, report) = s.make_datum(part, DatumShape::Axis(def), name, "datum_axis")?;
             Ok((s.datum_axis_info(id)?, report))
         })
+    }
+
+    /// The element each datum axis on an edge or a face resolves to now, by node. An edit after which it resolves to
+    /// another element is refused by [`Self::check_health`]: QymCAD 0.2 takes the lost face's neighbour by its place
+    /// with only a warning, and the axis moves or turns (F-176).
+    pub(crate) fn axis_sources(&self) -> std::collections::BTreeMap<NativeId<qymcad_doc::Node>, AxisSource> {
+        let read = self.native.read();
+        let doc = read.doc();
+        doc.timeline()
+            .nodes()
+            .iter()
+            .filter_map(|node| {
+                let FeatureKind::Axis(axis) = node.kind else { return None };
+                let (kind, body, reference) = match &doc.axis(axis)?.def {
+                    AxisDef::FromEdge { edge, body } => ("edge", *body, edge),
+                    AxisDef::FromFace { face, body } => ("face", *body, face),
+                    _ => return None,
+                };
+                let body = self.datum_source(node, body)?;
+                let found = read.derived().resolve(reference, body).ok()?;
+                Some((node.id, AxisSource { kind, body: BodyId::from(body), element: TopoId(found.first()?.bits()) }))
+            })
+            .collect()
     }
 
     pub(crate) fn datum_axis_info(&self, id: Id) -> Result<DatumAxisInfo> {

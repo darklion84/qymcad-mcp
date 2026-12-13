@@ -175,7 +175,8 @@ fn angle_and_reference_refusals_restore_exact_archive_and_history() {
         ),
     ] {
         assert!(r.call(tool, args.clone()).unwrap().is_err(), "accepted {tool} {args}");
-        same_archive(&archive(&mut r, &path), &before);
+        // A refused rebuild rebuilds the chamfer again on rollback: OCCT writes it in another order (item 5).
+        crate::archive::same_after_rollback(&archive(&mut r, &path), &before);
     }
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "chamfer");
     std::fs::remove_file(path).unwrap();
@@ -263,4 +264,30 @@ fn stage_a2_real_stdio_batch_results_errors_and_undo() {
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// STAGE4A-FIXES item 5: OCCT writes the same chamfer in another order in fresh builds of one document, with no
+/// rollback at all; [`crate::archive::brep::same_shape`] takes these as one shape and still tells a changed chamfer.
+#[test]
+fn fresh_builds_of_one_chamfer_hold_one_shape_and_a_changed_angle_does_not() {
+    let build = |angle: f64, name: &str| {
+        let mut r = fresh();
+        stock(&mut r);
+        call(&mut r, "param_set", json!({"name":"angle_driver","value":angle}));
+        call(&mut r, "chamfer", json!({"edges":edge(),"dist":2,"angle":"angle_driver","reference_face":{"facing":"+x"},"name":"bevel"}));
+        let path = crate::scratch::path(name);
+        let entries = archive(&mut r, &path);
+        std::fs::remove_file(path).unwrap();
+        entries.into_iter().filter(|(name, _)| name.starts_with("cache/brep/")).collect::<BTreeMap<_, _>>()
+    };
+    let builds: Vec<_> = (0..4).map(|i| build(30.0, &format!("a2-fresh-{i}.qcad"))).collect();
+    for other in &builds[1..] {
+        assert_eq!(other.keys().collect::<Vec<_>>(), builds[0].keys().collect::<Vec<_>>());
+        for (name, bytes) in &builds[0] {
+            crate::archive::brep::same_shape(&other[name], bytes).unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
+    }
+    let changed = build(31.0, "a2-fresh-31.qcad");
+    let differs = builds[0].iter().any(|(name, bytes)| crate::archive::brep::same_shape(&changed[name], bytes).is_err());
+    assert!(differs, "a chamfer of 31 degrees is another shape");
 }

@@ -55,11 +55,20 @@ fn a_primitive_reports_its_node_sizes_and_union_and_is_named_dimensioned_and_und
     assert!(a.get("joined").is_none() && a.get("placed_at").is_none());
     assert!(a["rebuild"].get("errors").is_none() && a["rebuild"]["bodies"].as_array().unwrap().len() == 1);
     let b = call(&mut r, "primitive", json!({"kind":"cylinder","r":5,"h":40,"name":"post"}));
-    assert_ne!(b["feature"], b["body"]);
+    // QymCAD 0.2: one node holds the primitive and its union with the Part's body, and carries that body.
+    assert_eq!(b["feature"], b["body"]);
     assert_eq!(b["joined"], json!({"prior":a["body"],"union":b["body"]}));
     let info = call(&mut r, "doc_info", json!({}));
     let kinds: Vec<&str> = info["timeline"].as_array().unwrap().iter().map(|n| n["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["box3", "cylinder", "bodyboolean"]);
+    assert_eq!(kinds, ["box3", "cylinder"]);
+    let bodies = info["bodies"].as_array().unwrap();
+    assert_eq!((bodies.len(), &bodies[0]["id"]), (1, &b["body"]));
+    let united = 30.0 * 20.0 * 10.0 + std::f64::consts::PI * 25.0 * 30.0;
+    assert!((volume(&mut r) - united).abs() < 1e-3, "{} vs {united}", volume(&mut r));
+    assert_eq!(bodies[0]["bbox"], json!([-15.0, -10.0, 0.0, 15.0, 10.0, 40.0]));
+    // Faces: the box's six, the post's wall and top; the box top is cut by the post into a face with a hole.
+    let faces = call(&mut r, "topology", json!({"body":b["body"]}))["faces"].as_array().unwrap().len();
+    assert_eq!(faces, 8);
     // dimension_set takes the size name as the key and the node as the feature.
     call(&mut r, "dimension_set", json!({"target":{"feature":b["feature"],"key":"h"},"value":50}));
     call(&mut r, "dimension_set", json!({"target":{"feature":a["feature"],"key":"dz"},"value":"w/3"}));
@@ -76,6 +85,12 @@ fn a_primitive_reports_its_node_sizes_and_union_and_is_named_dimensioned_and_und
     let undone = call(&mut r, "undo", json!({}));
     assert_eq!((undone["undone"]["tool"].as_str(), undone["undone"]["label"].as_str()), (Some("primitive"), Some("post")), "{undone}");
     assert_eq!(call(&mut r, "doc_info", json!({}))["timeline"].as_array().unwrap().len(), 1, "one step took the primitive and its union");
+    assert!((volume(&mut r) - 30.0 * 20.0 * 10.0).abs() < 1e-3);
+    // Deleting the box takes it out of the Part; undo brings it back.
+    call(&mut r, "feature_delete", json!({"feature":a["feature"]}));
+    assert!(call(&mut r, "doc_info", json!({}))["bodies"].as_array().unwrap().is_empty());
+    call(&mut r, "undo", json!({}));
+    assert!((volume(&mut r) - 30.0 * 20.0 * 10.0).abs() < 1e-3);
 }
 
 #[test]
@@ -86,6 +101,15 @@ fn place_by_a_datum_point_name_and_json_string_leniency() {
     call(&mut r, "datum_point", json!({"at":[100,0,0],"name":"far"}));
     let s = call(&mut r, "primitive", json!({"kind":"sphere","r":5,"place":{"point":"far"}}));
     assert_eq!(s["placed_at"], json!([100.0, 0.0, 0.0]));
+    // Far from the box, the sphere is a second piece of its node: slot 1, bbox at the point, the sphere's volume.
+    let ball = 4.0 / 3.0 * std::f64::consts::PI * 125.0;
+    let piece = |info: &Value, id: &Value| info["bodies"].as_array().unwrap().iter().find(|b| &b["id"] == id).cloned().unwrap();
+    let info = call(&mut r, "doc_info", json!({}));
+    let far = piece(&info, &json!({"node":s["feature"],"slot":1}));
+    assert_eq!(far["bbox"], json!([95.0, -5.0, -5.0, 105.0, 5.0, 5.0]));
+    assert!((far["volume_mm3"].as_f64().unwrap() - ball).abs() < 1e-3);
+    assert!((piece(&info, &s["body"])["volume_mm3"].as_f64().unwrap() - 8000.0).abs() < 1e-3);
+    assert_eq!(call(&mut r, "topology", json!({"body":far["id"]}))["faces"].as_array().unwrap().len(), 1);
     let c = call(&mut r, "primitive", json!({"kind":"sphere","r":5,"place":"{\"point\":\"far\"}"}));
     assert_eq!(c["placed_at"], json!([100.0, 0.0, 0.0]), "a structured value sent as a string is accepted like everywhere");
     let kinds: Vec<String> = call(&mut r, "doc_info", json!({}))["timeline"]
@@ -94,7 +118,7 @@ fn place_by_a_datum_point_name_and_json_string_leniency() {
         .iter()
         .map(|n| n["kind"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(kinds, ["box3", "datumpoint", "sphere", "move", "bodyboolean", "sphere", "move", "bodyboolean"]);
+    assert_eq!(kinds, ["box3", "datumpoint", "sphere", "sphere"]);
 }
 
 #[test]
@@ -102,9 +126,10 @@ fn refusals_come_as_tool_errors_and_a_batch_with_a_bad_second_step_changes_nothi
     let mut r = Registry::new();
     call(&mut r, "doc_new", json!({}));
     for (bad, word) in [
-        (json!({"kind":"box","dx":0.05,"dy":1,"dz":1}), "box dx must be within 0.1..=100000"),
+        (json!({"kind":"box","dx":0.05,"dy":1,"dz":1}), "box dx must be within 0.1..=10000"),
         (json!({"kind":"prism","r":5,"h":5,"n":2.5}), "prism n must be a whole number"),
-        (json!({"kind":"cone","r1":4,"r2":4,"h":5}), "cone r1 and r2 are equal"),
+        // QymCAD 0.2 builds a cone with equal radii (0.1.1 refused it, F-182); its r1 keeps the field's floor.
+        (json!({"kind":"cone","r1":0.001,"r2":4,"h":5}), "cone r1 must be within 0.01"),
         (json!({"kind":"torus","major":5,"minor":5}), "torus minor must be within"),
     ] {
         let e = fail(&mut r, "primitive", bad.clone());
@@ -135,13 +160,13 @@ fn the_assembly_root_is_refused_and_a_part_works() {
 }
 
 #[test]
-fn the_first_placed_primitive_is_its_move_and_survives_undo_save_and_open() {
+fn the_first_placed_primitive_is_its_own_body_and_survives_undo_save_and_open() {
     let mut r = Registry::new();
     call(&mut r, "doc_new", json!({}));
     call(&mut r, "datum_point", json!({"at":[10,0,0],"name":"p"}));
     let s = call(&mut r, "primitive", json!({"kind":"sphere","r":5,"place":{"point":"p"}}));
-    // `body` is the Move node, not the primitive: three variants (primitive; Move when placed into an empty Part; union).
-    assert_ne!(s["feature"], s["body"]);
+    // QymCAD 0.2 holds the placement on the primitive's own node, which is the body.
+    assert_eq!(s["feature"], s["body"]);
     assert!(s.get("joined").is_none(), "{s}");
     let info = call(&mut r, "doc_info", json!({}));
     assert_eq!(info["bodies"][0]["id"], s["body"]);
@@ -150,17 +175,19 @@ fn the_first_placed_primitive_is_its_move_and_survives_undo_save_and_open() {
     let kinds = |r: &mut Registry| -> Vec<String> {
         call(r, "doc_info", json!({}))["timeline"].as_array().unwrap().iter().map(|n| n["kind"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(kinds(&mut r), ["datumpoint", "sphere", "move"]);
+    assert_eq!(kinds(&mut r), ["datumpoint", "sphere"]);
+    assert_eq!(info["bodies"][0]["bbox"], json!([5.0, -5.0, -5.0, 15.0, 5.0, 5.0]));
     let dir = crate::scratch::path("qymcad-mcp-j1");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("placed.qcad").to_str().unwrap().to_string();
     call(&mut r, "doc_save", json!({"path":path}));
-    // One undo takes the primitive and its Move together.
+    // One undo takes the primitive and its placement.
     call(&mut r, "undo", json!({}));
     assert_eq!(kinds(&mut r), ["datumpoint"]);
     // Open keeps the same body.
     call(&mut r, "doc_open", json!({"path":path}));
-    assert_eq!(kinds(&mut r), ["datumpoint", "sphere", "move"]);
+    assert_eq!(kinds(&mut r), ["datumpoint", "sphere"]);
+    assert_eq!(call(&mut r, "doc_info", json!({}))["bodies"][0]["bbox"], json!([5.0, -5.0, -5.0, 15.0, 5.0, 5.0]));
     assert!((volume(&mut r) - expected).abs() < 1e-3);
     assert_eq!(call(&mut r, "doc_info", json!({}))["bodies"][0]["id"], s["body"]);
 }

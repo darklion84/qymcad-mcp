@@ -139,12 +139,14 @@ fn hole_sketch_missing_site_and_batch_failure_restore_exact_archive() {
         .unwrap()
         .unwrap_err();
     assert!(error.contains("step 2") && error.contains(&ids[0].to_string()), "{error}");
-    same_archive(&archive(&mut r, &path), &before);
+    // The batch made the hole node and took it back: the names it gave and the id it took stay (STAGE4A-FIXES item 5).
+    crate::archive::same_after_rollback(&archive(&mut r, &path), &before);
     call(&mut r, "hole", json!({"sketch":"markers","diameter":4,"through":true,"name":"drilled"}));
     let before = archive(&mut r, &path);
     for args in [json!({"name":"pitch","value":50}), json!({"name":"pitch","value":-8})] {
-        assert!(r.call("param_set", args).unwrap().is_err());
-        same_archive(&archive(&mut r, &path), &before);
+        let error = r.call("param_set", args).unwrap().unwrap_err();
+        assert!(error.contains("produced no non-zero-area bore face") || error.contains("did not rebuild"), "{error}");
+        crate::archive::same_after_rollback(&archive(&mut r, &path), &before);
     }
     assert_eq!(call(&mut r, "undo", json!({}))["undone"]["tool"], "hole");
     volume(&mut r, 12000.);

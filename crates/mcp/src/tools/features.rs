@@ -275,8 +275,9 @@ pub struct HoleArgs {
     #[serde(default)]
     pub flip: Option<bool>,
     /// Hole centre in WORLD coordinates [x, y, z], mm; projected onto the face along its normal, so only the
-    /// in-plane position matters. Default: the face centroid. Plain numbers (QymCAD does not store a hole's
-    /// position parametrically; use sketch points for parametric positions). Face placement only.
+    /// in-plane position matters. Default: the face centroid. Plain numbers, kept as a shift from the face centre:
+    /// the hole moves with that centre when the face changes size (use sketch points for a fixed or parametric
+    /// position). Face placement only.
     #[serde(default)]
     pub at: Option<[f64; 3]>,
     /// Hole centre as a shift [u, v] from the face's area centroid (as the face stands: other cut-outs in it move

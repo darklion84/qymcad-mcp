@@ -118,6 +118,38 @@ fn revolve_tube_axes_direction_and_angle_driver() {
     lifecycle(&mut s, id, &before);
 }
 
+/// A reversed revolve's angle is QymCAD's signed number, as a reversed extrude's height: a reverse 90° reads -90 in the
+/// named dimension and in dimension_set's answer, -120 turns 120° the same way, a sign flip turns back the other way,
+/// and |angle| outside (0, 360] is refused atomically.
+#[test]
+fn a_reversed_revolve_reads_and_takes_a_signed_angle() {
+    let tube = PI * 300. * 30.;
+    let mut s = Session::new_part().unwrap();
+    let sk = rect(&mut s, &xy(), 15., 15., 10., 30.);
+    let (id, _) = s.revolve(&revolve(sk, AxisRef::SketchY, Direction::Reverse, Op::NewBody, 90.)).unwrap();
+    volume(&s, tube / 4.);
+    let angle = DimensionTarget::Feature { feature: id, key: "angle".into() };
+    let named = s.dimension_set(&angle, None, Some("turn")).unwrap();
+    assert_eq!(named.dimension.value, Some(-90.));
+    let listed = s.named_dimensions().into_iter().find(|d| d.name == "turn").unwrap();
+    assert_eq!((listed.target, listed.value), (Some(angle.clone()), Some(-90.)));
+    // Reverse about sketch y on XY sweeps towards +z (`revolve_tube_axes_direction_and_angle_driver`).
+    let set = s.dimension_set(&angle, Some(&n(-120.)), None).unwrap();
+    assert_eq!(set.dimension.value, Some(-120.));
+    volume(&s, tube / 3.);
+    assert!(s.result_bodies()[0].bbox[5] > 19.9, "{:?}", s.result_bodies()[0].bbox);
+    // A positive number turns it back the normal way, towards -z.
+    s.dimension_set(&angle, Some(&n(120.)), None).unwrap();
+    volume(&s, tube / 3.);
+    assert!(s.result_bodies()[0].bbox[2] < -19.9 && s.result_bodies()[0].bbox[5] < 1e-6, "{:?}", s.result_bodies()[0].bbox);
+    s.undo().unwrap();
+    for bad in [400., -400., 0.] {
+        refused(&mut s, "angle must be in (0, 360]", |s| s.dimension_set(&angle, Some(&n(bad)), None));
+        s.redo().unwrap();
+    }
+    assert_eq!(s.named_dimensions()[0].value, Some(-120.));
+}
+
 #[test]
 fn revolve_cut_groove_and_intersect_keep_legacy_volumes() {
     let mut s = Session::new_part().unwrap();

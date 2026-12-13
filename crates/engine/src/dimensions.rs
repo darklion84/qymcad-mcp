@@ -228,9 +228,24 @@ impl Session {
                         .into_iter()
                         .map(|(name, axis)| (name.into(), datum.key(DatumNumber::At(axis))))
                         .collect(),
+                    // A manual axis holds its point and direction as QymCAD 0.2 values (`DatumNumber::At`,
+                    // `DatumNumber::Direction`); an axis on points, an edge or a face holds no numbers.
+                    Some(datum @ DatumRec::Axis(axis))
+                        if doc.axis(axis).is_some_and(|rec| matches!(rec.def, qymcad_doc::AxisDef::Manual { .. })) =>
+                    {
+                        [("x", Axis3::X), ("y", Axis3::Y), ("z", Axis3::Z)]
+                            .into_iter()
+                            .flat_map(|(name, axis)| {
+                                [
+                                    (format!("o{name}"), datum.key(DatumNumber::At(axis))),
+                                    (format!("d{name}"), datum.key(DatumNumber::Direction(axis))),
+                                ]
+                            })
+                            .collect()
+                    }
                     Some(DatumRec::Axis(_)) => {
                         return Err(Error::Invalid(format!(
-                            "dimension_set does not reach the numbers of a datum axis (feature {raw}): make a new axis, or an axis through two datum points whose x, y, z are formulas"
+                            "datum axis {raw} follows two datum points, an edge or a face and holds no numbers of its own: edit the datum points' x, y, z, or make a new axis"
                         )));
                     }
                     _ => {
@@ -284,7 +299,27 @@ impl Session {
                 self.check_pattern_count(key, label, evaluated)?;
             }
             ValueKey::Datum(datum) => match datum.record() {
-                DatumRec::Point(_) => crate::datum_point::check_coordinate(label, evaluated)?,
+                DatumRec::Point(_) | DatumRec::Axis(_) => {
+                    crate::datum_point::check_coordinate(label, evaluated)?;
+                    if let qymcad_doc::DatumValue::Axis { datum, field: DatumNumber::Direction(edited) } = *datum {
+                        // As at creation: the other two components as they evaluate now, with the new one.
+                        let read = self.native.read();
+                        let length: f64 = [Axis3::X, Axis3::Y, Axis3::Z]
+                            .into_iter()
+                            .map(|axis| {
+                                let key = DatumRec::Axis(datum).key(DatumNumber::Direction(axis));
+                                if axis == edited {
+                                    evaluated.abs()
+                                } else {
+                                    read.head().evaluation.number(&key).map_or(0.0, f64::abs)
+                                }
+                            })
+                            .sum();
+                        if length < 1e-9 {
+                            return Err(Error::Invalid("axis direction has no length".into()));
+                        }
+                    }
+                }
                 _ => crate::native_features::check_datum_value(label, evaluated)?,
             },
             ValueKey::Feature(value) => self.check_feature_input(value, evaluated, label)?,
