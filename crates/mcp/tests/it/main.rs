@@ -44,6 +44,7 @@ mod print_text;
 mod print_thread;
 mod projection_order;
 mod protocol;
+mod review2_b;
 mod review_fixes;
 mod review_r3;
 mod round_i;

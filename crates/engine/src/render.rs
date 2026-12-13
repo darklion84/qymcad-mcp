@@ -107,34 +107,24 @@ impl Session {
             }
         }
         let chosen = self.output_bodies(bodies, visible_only, "rendering")?;
-        let read = self.native.read();
-        let drawn: Vec<BodyRef> = chosen.drawn.iter().map(|b| BodyRef::from(b.key)).collect();
-        // The other bodies are put aside by view-state ticks, as the tree's eye does without touching the document.
-        let hand: Vec<HandShown> = read
-            .derived()
-            .bodies()
-            .keys()
-            .map(|key| BodyRef::from(*key))
-            .filter(|body| !drawn.contains(body))
-            .map(|body| HandShown { item: ItemRef::Body(body), visibility: Visibility::Hidden })
-            .collect();
         let palette = qymcad_scheme::light();
-        let curves = DocCurves::new(read.derived());
-        let context = ContextPath::root();
-        let input = SceneInput {
-            doc: read.state(),
-            derived: read.derived(),
-            context: &context,
-            editing: Editing::Nothing,
-            section: None,
-            tool_looks: &[],
-            show: ShowRules { sketches: Outlines::OnlyInHand, datums: Outlines::OnlyInHand, ..ShowRules::default() },
-            hand: &hand,
-            palette: &palette,
-            curves: &curves,
-            carried: &[],
+        let wanted: Vec<BodyRef> = chosen.drawn.iter().map(|b| BodyRef::from(b.key)).collect();
+        // The other bodies are put aside by view-state ticks, as the tree's eye does without touching the document.
+        let hand: Vec<HandShown> = {
+            let read = self.native.read();
+            let all: Vec<BodyRef> = read.derived().bodies().keys().map(|key| BodyRef::from(*key)).collect();
+            all.into_iter()
+                .filter(|body| !wanted.contains(body))
+                .map(|body| HandShown { item: ItemRef::Body(body), visibility: Visibility::Hidden })
+                .collect()
         };
-        let scene = qymcad_scene::scene_of(&input, &mut SceneCache::default());
+        let scene = self.with_scene_input(&hand, &palette, |input| qymcad_scene::scene_of(input, &mut SceneCache::default()));
+        // The caption names what the scene holds, not what was asked for.
+        let drawn: Vec<&crate::output_bodies::Chosen> =
+            chosen.drawn.iter().filter(|b| scene.items().iter().any(|item| item.item() == ItemRef::Body(b.key.into()))).collect();
+        if let Some(missing) = chosen.drawn.iter().find(|b| !drawn.iter().any(|d| d.key == b.key)) {
+            return Err(Error::Internal(format!("QymCAD did not draw body {}", missing.id)));
+        }
         let whole = qymcad_raster::whole_scene(&scene).ok_or_else(|| Error::Invalid("the selected bodies have no display mesh".into()))?;
         let size = PixelSize { width, height };
         let start = Camera {
@@ -169,20 +159,40 @@ impl Session {
         let picture = qymcad_raster::picture_of_view(&mut renderer, &frame, size).map_err(refused)?;
         let png = picture.png().map_err(refused)?;
         let mut bbox = [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-        for b in &chosen.drawn {
+        for b in &drawn {
             for k in 0..3 {
                 bbox[k] = bbox[k].min(b.bbox_world[k]);
                 bbox[k + 3] = bbox[k + 3].max(b.bbox_world[k + 3]);
             }
         }
-        Ok(Rendered {
-            png,
-            width,
-            height,
-            view,
-            bodies: chosen.drawn.iter().map(|b| b.id).collect(),
-            skipped_hidden: chosen.skipped_hidden,
-            bbox,
-        })
+        let bodies = drawn.iter().map(|b| b.id).collect();
+        Ok(Rendered { png, width, height, view, bodies, skipped_hidden: chosen.skipped_hidden, bbox })
+    }
+
+    /// The app's scene input for the whole document seen from the root, with `hand` ticks: what `render` draws and the
+    /// visibility rule it judges bodies by (`qymcad_scene::shown`: the body's tick, its Part and the Parts above it).
+    pub(crate) fn with_scene_input<T>(
+        &self,
+        hand: &[HandShown],
+        palette: &qymcad_scheme::Palette,
+        f: impl FnOnce(&SceneInput<'_>) -> T,
+    ) -> T {
+        let read = self.native.read();
+        let curves = DocCurves::new(read.derived());
+        let context = ContextPath::root();
+        let input = SceneInput {
+            doc: read.state(),
+            derived: read.derived(),
+            context: &context,
+            editing: Editing::Nothing,
+            section: None,
+            tool_looks: &[],
+            show: ShowRules { sketches: Outlines::OnlyInHand, datums: Outlines::OnlyInHand, ..ShowRules::default() },
+            hand,
+            palette,
+            curves: &curves,
+            carried: &[],
+        };
+        f(&input)
     }
 }

@@ -17,8 +17,8 @@ use qymcad_doc::{
 };
 use qymcad_math::{Frame3, Vec3};
 use qymcad_ops::{
-    as_built_hold, slot_frees, slot_motion, AnchorAsk, AssemblyOp, ConnectorPick, DerivedFacts, NewConnector, NewJoint, OpRequest,
-    SetValue, ValueOp, WorldFrames,
+    as_built_hold, slot_frees, slot_motion, AnchorAsk, AssemblyOp, Batch, BatchStep, ConnectorPick, DerivedFacts, NewConnector, NewJoint,
+    OpRequest, SetValue, StepDoes, ValueOp, WorldFrames,
 };
 use qymcad_rebuild::BodyKey;
 use serde_json::{json, Value};
@@ -330,34 +330,30 @@ impl Session {
         self.edit_group("joint_set", args, |s| {
             match value {
                 Some(value) => s.set_joint_value(id, native, SlotRole::Drive, value)?,
-                None => {
-                    s.keep_reached_pose(&record)?;
-                    s.clear_joint_value(id, native, SlotRole::Drive)?;
-                }
+                None => s.release_drive(id, native)?,
             }
             Ok(result(s, true))
         })
     }
 
-    /// The pose a drive reached written as the moving Part's placement before the drive goes, as the app writes the
-    /// poses a drag reached (`AssemblyOp::Pull`): with no drive the solve starts from the stored placement, so the Part
-    /// would go back to where it was placed.
-    fn keep_reached_pose(&mut self, joint: &JointRec) -> Result<()> {
-        let (part, placement) = {
+    /// A drive let go as the app's joint card lets its lock go (`qymcad-assembly/src/joint_card.rs:46-66`): the drive
+    /// cleared and every Part written where the last solve left it (`stay_where_solved`, `AssemblyOp::Pull`) in one
+    /// step; with no drive the solve starts from the stored placements, so a Part not written would go back there.
+    fn release_drive(&mut self, joint: NativeId<JointRec>, slot: qymcad_doc::JointSlot) -> Result<()> {
+        let request = {
             let read = self.native.read();
-            let doc = read.doc();
-            let Some(part) = doc.connector(joint.second).map(|c| c.owner) else { return Ok(()) };
-            let Some(record) = doc.components().get(part) else { return Ok(()) };
-            if record.grounding == qymcad_doc::Grounding::Grounded {
-                return Ok(());
+            let clear = OpRequest::Value(ValueOp::ClearValue(joint_key(joint, slot, SlotRole::Drive)));
+            match qymcad_ops::stay_where_solved(read.doc(), &read.facts()) {
+                Some(pull) => OpRequest::Batch(Batch {
+                    steps: vec![
+                        BatchStep { at: None, does: StepDoes::Request(clear) },
+                        BatchStep { at: None, does: StepDoes::Request(OpRequest::Assembly(AssemblyOp::Pull(pull))) },
+                    ],
+                }),
+                None => clear,
             }
-            let reached = qymcad_doc::Placements::placement_of(read.derived().assembly(), record);
-            if reached.same_as(record.placement, qymcad_math::Length::mm(1e-9)) {
-                return Ok(());
-            }
-            (part, reached)
         };
-        self.assembly_run(&OpRequest::Assembly(AssemblyOp::Place(qymcad_ops::PlaceComponent { component: part, placement }))).map(drop)
+        self.assembly_run(&request).map(drop)
     }
 
     /// The Limits section of the joint box: each bound kept, taken off (value and formula, `ValueOp::ClearValue`), or

@@ -1,6 +1,6 @@
 //! Output tools: export to exchange files, render a picture.
 
-use super::common::{checked_path, err, round, BodyArg, ObjRef};
+use super::common::{checked_path, err, round, BodyArg};
 use super::{tool, tool_content, Tool};
 use qymcad_engine::{BodyId, ExportFormat, Quality, Session, View};
 use schemars::JsonSchema;
@@ -42,7 +42,7 @@ pub struct RenderArgs {
     pub height: u32,
     /// Bodies to draw (ids or names). Default: every current result body.
     #[serde(default)]
-    pub bodies: Option<Vec<ObjRef>>,
+    pub bodies: Option<Vec<BodyArg>>,
     /// Skip hidden current bodies (default false: refused while any is hidden). Omitted bodies selects all visible results and reports skipped_hidden; a listed hidden body is refused.
     #[serde(default)]
     pub visible_only: bool,
@@ -56,8 +56,8 @@ fn default_height() -> u32 {
     384
 }
 
-fn resolve_bodies(s: &Session, bodies: &Option<Vec<ObjRef>>) -> Result<Option<Vec<BodyId>>, String> {
-    bodies.as_ref().map(|v| v.iter().map(|b| b.resolve_body(s)).collect()).transpose()
+fn resolve_bodies(s: &Session, bodies: &Option<Vec<BodyArg>>) -> Result<Option<Vec<BodyId>>, String> {
+    bodies.as_ref().map(|v| v.iter().map(|b| b.resolve(s)).collect()).transpose()
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -75,7 +75,7 @@ pub fn tools() -> Vec<Tool> {
             |st, a: ExportArgs| {
                 let path = checked_path(&a.path, a.format.extensions())?;
                 let s = st.doc()?;
-                let ids = a.bodies.map(|bodies| bodies.iter().map(|body| body.resolve(s)).collect::<Result<Vec<_>, _>>()).transpose()?;
+                let ids = resolve_bodies(s, &a.bodies)?;
                 let r = s.export_bodies(a.format, &path, a.quality, ids.as_deref(), a.visible_only).map_err(err)?;
                 let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
                 v["warnings"] = json!(s.warnings());

@@ -31,7 +31,8 @@ pub struct RenameResult {
     pub name: String,
     pub display_name: String,
     pub changed: bool,
-    pub duplicates: Vec<Id>,
+    /// Other objects reading as the same label, each by its full address (a piece as `{node, slot}`).
+    pub duplicates: Vec<BodyId>,
 }
 
 impl Session {
@@ -61,10 +62,26 @@ impl Session {
         }
         let display_name = self.item_name(item);
         let mut duplicates = self.same_name(kind, &display_name);
-        duplicates.retain(|other| BodyId::from(*other) != id && Some(*other) != self.sketch_record_raw(item));
-        duplicates.sort_unstable();
+        duplicates.retain(|other| *other != id && Some(*other) != self.sketch_record_raw(item).map(BodyId::from));
+        duplicates.sort_unstable_by_key(address);
         duplicates.dedup();
         Ok(RenameResult { target: RenamedTarget { kind, id }, previous_name, name: name.into(), display_name, changed, duplicates })
+    }
+
+    /// A timeline node by id, or by a name only timeline nodes are looked up by: a body's label naming another feature's
+    /// body does not stand for a feature.
+    pub fn resolve_feature(&self, reference: &str) -> Result<Id> {
+        let reference = reference.trim();
+        if let Ok(id) = reference.parse::<Id>() {
+            return Ok(id);
+        }
+        let nodes = self.native.read().doc().timeline().nodes().ids().collect::<Vec<_>>();
+        let found: Vec<Id> = nodes.into_iter().filter(|node| self.native_node_name(*node) == reference).map(|node| node.raw()).collect();
+        match found.as_slice() {
+            [id] => Ok(*id),
+            [] => Err(Error::NotFound(format!("no feature named `{reference}`"))),
+            _ => Err(Error::Invalid(format!("several objects are named `{reference}` ({found:?}); use the id"))),
+        }
     }
 
     fn rename_item(&self, target: RenameTarget) -> Result<(&'static str, BodyId, ItemRef)> {
@@ -126,7 +143,7 @@ impl Session {
     }
 
     /// Other objects of the kind's namespace that read as `name`: Parts for a Part; nodes, sketches and bodies otherwise.
-    fn same_name(&self, kind: &str, name: &str) -> Vec<Id> {
+    fn same_name(&self, kind: &str, name: &str) -> Vec<BodyId> {
         let read = self.native.read();
         let doc = read.doc();
         if kind == "part" {
@@ -135,19 +152,28 @@ impl Session {
                 .store()
                 .iter()
                 .filter(|c| c.kind == ComponentKind::Part && words().name(&qymcad_doc::display_name(&doc, AnyId::Component(c.id))) == name)
-                .map(|c| c.id.raw())
+                .map(|c| BodyId::from(c.id.raw()))
                 .collect();
         }
-        let mut ids: Vec<Id> = doc.timeline().nodes().ids().filter(|n| self.native_node_name(*n) == name).map(|n| n.raw()).collect();
+        let mut ids: Vec<BodyId> =
+            doc.timeline().nodes().ids().filter(|n| self.native_node_name(*n) == name).map(|n| BodyId::from(n.raw())).collect();
         ids.extend(
             read.derived()
                 .bodies()
                 .iter()
                 .filter(|(key, body)| body.consumed_by.is_none() && self.body_name(**key) == name)
-                .map(|(key, _)| key.node.raw()),
+                .map(|(key, _)| BodyId::from(*key)),
         );
-        ids.sort_unstable();
+        ids.sort_unstable_by_key(address);
         ids.dedup();
         ids
+    }
+}
+
+/// The order of body addresses: by node, then slot.
+fn address(id: &BodyId) -> (Id, u32) {
+    match *id {
+        BodyId::Node(node) => (node, 0),
+        BodyId::Piece { node, slot } => (node, slot),
     }
 }

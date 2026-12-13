@@ -187,10 +187,16 @@ All notable changes to this project are documented here. The format follows
 - **Incompatible:** a Part name a sibling Part already shows is refused (the app's rename door).
 - **Incompatible:** `part_copy` without `translation_mm` stands beside its source, as the app pastes
   (`qymcad-ops/src/paste/mod.rs:4-5`); `part_instance` accepts a multi-body source (its clone repeats every body).
-- `joint_set` with `release` keeps the pose the drive reached (written as the moving Part's placement).
+- `joint_set` with `release` keeps every Part where the solve left it, in the step that clears the drive, as the
+  app's joint card does (`qymcad-assembly/src/joint_card.rs:46-66`); before, only the joint's second Part was written.
   `signed_world_axis` is the axis the solve measures the slot along, with the joint's side.
 - The save note about edge anchors lost on open (F-166) is gone: QymCAD 0.2 opens them holding.
 - `datum_point` with the root selected is refused with the 0.1.1 words, not "there is no active part".
+- `render` judges a body shown by the app's scene rule (its own tick, its Part and the Parts above it): a body of a
+  hidden Part is refused by default and skipped with `visible_only`; the caption lists only bodies the scene drew.
+- `rename {feature: name}` looks the name up among timeline nodes only (a body's label no longer stands for its
+  feature). `rename`, `appearance`, `measure` and `render` take a body as `{node, slot}`; `rename.duplicates` lists a
+  piece by its full address.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.
