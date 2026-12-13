@@ -38,6 +38,9 @@ here and are brought to format 3 (see the first section). The server and the Qym
   with a split suppressed opens without that memory.
 
 ### Sketches
+- `sketch_info`, and the sketch `sketch_edit` returns, show `expr` only where a formula drives: QymCAD writes the
+  dimension of a pattern copy as a number and an edit of it lands on the source, so a copy no longer shows the formula
+  the source had when the copy was laid. A reference dimension still shows the formula it keeps.
 - A sketch has one id and one name: the id of its timeline node (in `sketch_*`, `doc_info`, `feature_delete`, history
   and `batch.created`). A name given at creation goes to both; renaming either renames both (see Rename, colour and
   measure). `sketch_create` refuses a name with leading or trailing whitespace.
@@ -150,7 +153,7 @@ here and are brought to format 3 (see the first section). The server and the Qym
 - **Incompatible:** `thread` no longer lowers the default fit 0.2 to keep the groove open, and an explicit fit above
   the old relief limit is accepted: QymCAD 0.2 moves the groove radially by the clearance the pitch has no room for
   (`radial_relief`). `fit_reason` says "App default 0.2 mm" or "Explicit fit". A depth formula on a standard thread is
-  refused. A custom flank angle must be above 1 degree and at most 2.6 rad (about 149 degrees); runouts and rounding
+  refused. A custom flank angle runs from 5 degrees (QymCAD's limit) to 2.6 rad (about 149 degrees); runouts and rounding
   radii are checked by QymCAD itself.
 - **Incompatible:** `remove_face` of only the bottom of a blind hole heals it into a through hole (0.1.1 refused the
   re-pick).
