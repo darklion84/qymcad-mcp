@@ -450,6 +450,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdeflate"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
+dependencies = [
+ "simd-adler32",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -462,7 +471,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
 
@@ -789,6 +798,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits 0.2.19",
+ "png",
 ]
 
 [[package]]
@@ -943,6 +953,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+ "simd-adler32",
 ]
 
 [[package]]
@@ -1196,6 +1216,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+dependencies = [
+ "bitflags",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1344,7 +1377,10 @@ dependencies = [
  "qymcad-occt",
  "qymcad-ops",
  "qymcad-phrase",
+ "qymcad-raster",
  "qymcad-rebuild",
+ "qymcad-scene",
+ "qymcad-scheme",
  "qymcad-session",
  "qymcad-settings",
  "qymcad-threads",
@@ -1524,6 +1560,24 @@ version = "0.2.0"
 source = "git+https://github.com/QymIs-Tech/QymCAD?tag=v0.2.0-dev.20261211#7db3d8d220921b10338b4d7a4aaddd6820b50ed0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "qymcad-raster"
+version = "0.2.0"
+source = "git+https://github.com/QymIs-Tech/QymCAD?tag=v0.2.0-dev.20261211#7db3d8d220921b10338b4d7a4aaddd6820b50ed0"
+dependencies = [
+ "image",
+ "qymcad-doc",
+ "qymcad-math",
+ "qymcad-mesh",
+ "qymcad-phrase",
+ "qymcad-scene",
+ "qymcad-scheme",
+ "qymcad-settings",
+ "qymcad-threads",
+ "qymcad-value",
+ "qymcad-view",
 ]
 
 [[package]]

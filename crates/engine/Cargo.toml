@@ -28,6 +28,9 @@ qymcad-words.workspace = true
 qymcad-notice.workspace = true
 qymcad-io.workspace = true
 qymcad-curve2.workspace = true
+qymcad-raster.workspace = true
+qymcad-scene.workspace = true
+qymcad-scheme.workspace = true
 
 [lints]
 workspace = true

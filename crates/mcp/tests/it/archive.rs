@@ -107,7 +107,8 @@ fn name_entries(map: &str) -> BTreeMap<String, String> {
 /// it can never come to mean another name" (`qymcad-doc/src/records/topo/table.rs:1-10`): a face name of a node whose
 /// id is at or past `first_new` (the allocator of the expected document, never handed out again,
 /// `qymcad-doc/src/id.rs:1-4`) names an element of no node of the document, and so do the edges between such faces and
-/// the vertices at such edges. Nothing else of the table, nor any other byte, may differ.
+/// the vertices at such edges, and the record that such a name was absorbed into another (`absorbed`, keyed by the
+/// absorbed name). Nothing else of the table, nor any other byte, may differ.
 fn same_derived_after_rollback(actual: &[u8], expected: &[u8], first_new: u64) {
     let text = |bytes: &[u8]| String::from_utf8(unstamped(bytes)).expect("derived.bin is RON text");
     let (actual, expected) = (text(actual), text(expected));
@@ -125,6 +126,8 @@ fn same_derived_after_rollback(actual: &[u8], expected: &[u8], first_new: u64) {
             let made_by_the_call = match map {
                 "faces:{" => without_number(body, "node:(bits:").is_some_and(|(_, node)| node >= first_new),
                 "edges:{" | "vertices:{" => new_names.iter().any(|name: &String| body.contains(&format!("(hash:{name})"))),
+                // a name of the call taken back recorded as absorbed into another
+                "absorbed:{" => new_names.contains(hash),
                 _ => false,
             };
             assert!(made_by_the_call, "names table: {map} gained {hash}:{body}, not a name of the call taken back");
@@ -152,7 +155,8 @@ fn same_document_after_rollback(actual: &[u8], expected: &[u8]) -> u64 {
 /// - `cache/derived.bin`: the `rev:` stamp, and names of the elements of nodes the call made and took back
 ///   ([`same_derived_after_rollback`]);
 /// - `document.ron`: `next_id`, which may only grow ([`same_document_after_rollback`]);
-/// - `cache/brep/<body>.brep`: the order OCCT writes a rebuilt body in ([`brep::same_shape`]).
+/// - `cache/brep/<body>.brep`: the order OCCT writes a rebuilt body in ([`brep::same_shape`]);
+/// - `cache/derived.bin`: `absorbed` records of names of the call taken back (step 4b fixes, item 2).
 pub(crate) fn same_after_rollback(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
     assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>(), "archive entry names");
     let first_new = same_document_after_rollback(&actual["document.ron"], &expected["document.ron"]);
@@ -178,7 +182,9 @@ pub(crate) fn same_after_rollback(actual: &BTreeMap<String, Vec<u8>>, expected: 
 ///   face by the face's surface and location (`BRep_Tool.cxx:361-397`), so the order is not read; each pair of surface
 ///   and location must therefore stay unique within the edge, and is checked;
 /// - a face tolerance at or below `Precision::Confusion()` (1e-7), which `BRep_Tool::Tolerance` reads as 1e-7
-///   (`BRep_Tool.cxx:171-184`): stored as 0 in one build and 1e-7 in another.
+///   (`BRep_Tool.cxx:171-184`): stored as 0 in one build and 1e-7 in another;
+/// - the order of the two faces of an edge's regularity record, which OCCT matches either way
+///   (`BRep_CurveOn2Surfaces.cxx:58-65`): a batch rolled back after a fillet wrote them swapped (step 4b fixes).
 ///
 /// Everything else must match byte for byte: the header, the locations, the 3D curves and surfaces in their order,
 /// every shape in its order with its flags and sub-shapes, the label rows. A record kind not met in these tests is
@@ -355,7 +361,18 @@ pub(crate) mod brep {
                                 rep.extend(location.to_le_bytes());
                                 rep.extend_from_slice(r.take(16)?);
                             }
-                            4 => rep.extend_from_slice(r.take(17)?),
+                            // Regularity: continuity, then two (surface, location) pairs in either order - OCCT
+                            // matches the pair both ways (`BRep_CurveOn2Surfaces.cxx:58-65`, written by
+                            // `BinTools_ShapeSet.cxx:730-739`), so the pairs are sorted.
+                            4 => {
+                                rep.push(r.u8()?);
+                                let mut pair = [(r.i32()?, r.i32()?), (r.i32()?, r.i32()?)];
+                                pair.sort();
+                                for (surface, location) in pair {
+                                    rep.extend(surface.to_le_bytes());
+                                    rep.extend(location.to_le_bytes());
+                                }
+                            }
                             other => return Err(format!("edge representation {other} is not read here")),
                         }
                         curves.push(rep);
@@ -423,9 +440,10 @@ fn only_the_revision_digits_are_ignored() {
 
 #[test]
 fn a_rollback_may_leave_only_a_grown_allocator_and_the_names_of_what_it_took_back() {
-    let names = |faces: &str, edges: &str| {
-        format!("(rev:7,nodes:[],names:(faces:{{{faces}}},edges:{{{edges}}},vertices:{{}},absorbed:{{}}),witnesses:[])")
+    let names_absorbed = |faces: &str, edges: &str, absorbed: &str| {
+        format!("(rev:7,nodes:[],names:(faces:{{{faces}}},edges:{{{edges}}},vertices:{{}},absorbed:{{{absorbed}}}),witnesses:[])")
     };
+    let names = |faces: &str, edges: &str| names_absorbed(faces, edges, "");
     let old_face = "(hash:1):(node:(bits:32),role:Wall,source:None,piece:0,cut:None)";
     let new_face = "(hash:2):(node:(bits:47),role:Hole,source:None,piece:0,cut:None)";
     let new_edge = "(hash:9):(faces:(low:(hash:2),high:(hash:2)),ends:(first:None,second:None),index:0)";
@@ -439,10 +457,14 @@ fn a_rollback_may_leave_only_a_grown_allocator_and_the_names_of_what_it_took_bac
     let expected = archive(names(old_face, ""), 47);
     same_after_rollback(&archive(names(old_face, ""), 47), &expected);
     same_after_rollback(&archive(names(&format!("{old_face},{new_face}"), new_edge).replace("rev:7", "rev:9"), 48), &expected);
+    // the record that a name of the call was absorbed into an old one
+    same_after_rollback(&archive(names_absorbed(&format!("{old_face},{new_face}"), "", "(hash:2):(hash:1)"), 48), &expected);
     for actual in [
         // a name of a node the expected document may hold, or an edge between old faces
         archive(names(&format!("{old_face},{}", new_face.replace("bits:47", "bits:46")), ""), 48),
         archive(names(old_face, old_edge), 48),
+        // an old name recorded as absorbed
+        archive(names_absorbed(&format!("{old_face},{new_face}"), "", "(hash:1):(hash:2)"), 48),
         // a changed name, an allocator gone back, any other byte
         archive(names(&old_face.replace("Wall", "Hole"), ""), 47),
         archive(names(old_face, ""), 46),

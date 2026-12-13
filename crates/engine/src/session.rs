@@ -46,6 +46,11 @@ fn runtime() -> Result<&'static KernelRuntime> {
         .map_err(Clone::clone)
 }
 
+/// The thread budget of the process-wide pool, for work the app spreads over it (the CPU renderer's bands).
+pub(crate) fn thread_budget() -> Result<qymcad_threads::ThreadBudget> {
+    Ok(runtime()?.pool.budget())
+}
+
 /// Call first in the server process, before starting threads.
 pub fn bound_kernel_heaps() {
     static BOUND: std::sync::Once = std::sync::Once::new();
@@ -211,15 +216,6 @@ impl Session {
             .chain(doc.params().ids().map(qymcad_doc::Id::raw))
             .max()
             .unwrap_or_default()
-    }
-
-    // PORT-STUB: QymCAD 0.2 gives no public read of a body's exact shape bytes. `Question` has no such ask
-    // (`qymcad-kernel-port/src/questions.rs:24`), the kernel host is `pub(crate)` (`qymcad-session/src/session.rs:132`)
-    // and the bytes are written only into the bundle of a save job (`qymcad-session/src/filejobs.rs:202`); reading them
-    // back through a save would move the document's path and state from inside a read.
-    /// The serialized B-rep of a body, for tests that compare exact geometry. Was `shape(body).to_brep_bytes()`.
-    pub fn brep_bytes(&self, body: Id) -> Option<Vec<u8>> {
-        None
     }
 }
 
