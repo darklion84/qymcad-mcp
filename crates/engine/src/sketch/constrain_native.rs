@@ -17,7 +17,13 @@ use qymcad_ops::{AddConstraint, FreedomAnswer, HeldSize, HeldTie, SketchOp};
 pub(super) fn find_curve<'a>(s: &Session, rec: &'a SketchRec, laid: LaidCurves<'_>, sel: &SketchCurveSel) -> Result<&'a EntityRec> {
     let entities: Vec<_> = match sel {
         SketchCurveSel::Id(id) => rec.entities.iter().filter(|entity| entity.id.raw() == *id).collect(),
-        SketchCurveSel::Ids(ids) => rec.entities.iter().filter(|entity| ids.contains(&entity.id.raw())).collect(),
+        SketchCurveSel::Ids(ids) => {
+            // Every id must be a curve of this sketch: one foreign id is not dropped to leave "exactly one".
+            if ids.iter().any(|id| !rec.entities.ids().any(|entity| entity.raw() == *id)) {
+                return Err(Error::Invalid("entities must name curves in the selected sketch".into()));
+            }
+            rec.entities.iter().filter(|entity| ids.contains(&entity.id.raw())).collect()
+        }
         SketchCurveSel::Query(query) => {
             if query.kind.is_none() && query.nearest.is_none() {
                 return Err(Error::Invalid("a curve query needs kind or nearest".into()));

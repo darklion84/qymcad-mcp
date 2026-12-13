@@ -193,11 +193,32 @@ fn a_changed_projected_spline_source_moves_its_copies() {
     let (projection, _) = s.sketch_project(sk, base, &edges).unwrap();
     s.sketch_pattern_create(sk, &projection.entities, &linear(n(3.0), n(40.0), n(0.0))).unwrap();
     let follower = extrude(&mut s, sk, None);
+    // The oracle, measured independently of the pattern: one more projection of the same edges in a sketch of its
+    // own, extruded alone. Laid, the three copies are three such projections.
+    let single = s.sketch_create(&xy(), Some("single")).unwrap();
+    s.sketch_project(single, base, &edges).unwrap();
+    let alone = extrude(&mut s, single, None);
+    let one = body(&s, alone).volume.unwrap();
+    close(body(&s, follower).volume.unwrap(), 3.0 * one, 1e-6, "three copies of the v 5 profile are three single projections");
     // 0.1.1: v 8 is refused ("would be released"); delete, edit and build again gave 3 * 2 * stock area within 0.1.
-    // QymCAD 0.2 re-projects the spline in place: the projection stays attached and the copies follow, the stock is
-    // 200 (area 100) and the follower 597.4836 (the projected spline is approximate: 2.5 short of 600).
+    // QymCAD 0.2 re-projects the spline in place: the projection stays attached and the copies follow.
     moved(&mut s, "v", 8.0);
     assert_eq!(attached(&s, sk), projection.entities.len());
     close(body(&s, base).volume.unwrap(), 200.0, 1e-6, "stock at v 8");
-    close(body(&s, follower).volume.unwrap(), 597.4835704589874, 1e-6, "three copies of the v 8 profile");
+    // The projection is approximate: QymCAD lays a curved edge as a spline through points of its mesh, refined until
+    // every mesh point stands within SAG_MAX = 0.05 mm of it (qymcad-rebuild/src/project.rs:294-307,
+    // qymcad-math/src/tol.rs:96); the mesh stands within the same sag of the edge. The area between edge and
+    // projection is then at most 2 * 0.05 mm along the spline (shorter than 30 mm: two chords of hypot(10, 8) = 12.8
+    // and the bulge), so a projected prism (height 2) lies within 2 * 0.1 * 30 = 6 mm³ of the stock's 200: the
+    // projection that followed the change and one laid fresh at v 8 alike.
+    let one = body(&s, alone).volume.unwrap();
+    close(one, 200.0, 6.0, "one projection of the v 8 profile against its source");
+    let edges = top_edges(&mut s, base, -100.0, 100.0);
+    let fresh = s.sketch_create(&xy(), Some("fresh")).unwrap();
+    s.sketch_project(fresh, base, &edges).unwrap();
+    let fresh = extrude(&mut s, fresh, None);
+    close(body(&s, fresh).volume.unwrap(), 200.0, 6.0, "a fresh projection of the v 8 profile against its source");
+    // After the change the copies are not exact images of the re-laid projection (observed 3 * 199.16 against
+    // 200.32 alone): each copy is held to the same sag bound against the source, not to the projection's number.
+    close(body(&s, follower).volume.unwrap(), 3.0 * 200.0, 3.0 * 6.0, "three copies of the v 8 profile against the source");
 }

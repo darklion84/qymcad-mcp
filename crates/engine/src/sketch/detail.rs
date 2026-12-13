@@ -178,7 +178,8 @@ impl Session {
         let held = doc.sketch(id).expect("resolved sketch");
         let rec = settled_sketch(held, derived);
         let eval = read.head().evaluation.as_ref();
-        let FreedomAnswer::Counted(freedom) = sketch_freedom(rec, eval, &read.trials()) else {
+        let freedom = if crate::session::faults::detail_fails() { None } else { Some(sketch_freedom(rec, eval, &read.trials())) };
+        let Some(FreedomAnswer::Counted(freedom)) = freedom else {
             return Err(Error::Internal("QymCAD sketch solver did not return degrees of freedom".into()));
         };
         let plane = match &rec.plane {

@@ -160,20 +160,23 @@ fn existing_faults_do_not_reject_an_unrelated_parameter_edit() {
     assert_eq!(session.native.read().faults(), faults);
 }
 
+/// A successful call that changes nothing adds no undo step (stage 3 review, finding 1; the 1b policy kept one group
+/// per such call): `undo` after it takes back the last real edit.
 #[test]
-fn unchanged_successful_calls_keep_their_group_without_a_native_step() {
+fn unchanged_successful_calls_add_no_undo_step() {
     let mut session = Session::new_part().unwrap();
+    let empty = session.native.read().head().key;
     session.param_set("width", &20.0.into()).unwrap();
     let before = session.native.read().head().key;
     for _ in 0..UNDO_LIMIT {
         session.param_set("width", &20.0.into()).unwrap();
     }
     assert_eq!(session.native.read().names().undo.len(), 1);
-    for _ in 0..UNDO_LIMIT {
-        assert_eq!(session.undo().unwrap().call.unwrap().tool, "param_set");
-        assert_eq!(session.native.read().head().key, before);
-    }
-    assert!(session.undo().unwrap_err().to_string().contains("history limit"));
+    assert_eq!(session.native.read().head().key, before);
+    assert_eq!(session.undo().unwrap().call.unwrap().tool, "param_set");
+    assert_eq!(session.native.read().head().key, empty);
+    assert!(session.info().params.is_empty());
+    assert!(session.undo().unwrap_err().to_string().contains("nothing to undo"));
     session.redo().unwrap();
     assert_eq!(session.info().params[0].value, Some(20.0));
 }

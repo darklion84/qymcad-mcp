@@ -164,9 +164,14 @@ enum FontRead {
     TooLarge,
 }
 
-/// The bytes of a regular font file of at most [`MAX_FONT_BYTES`], checked on the file opened (no second lookup).
+/// The bytes of a regular font file of at most [`MAX_FONT_BYTES`]: the path is a regular file before it is opened (a
+/// FIFO or a device would block the open), and the file opened is checked again and read with the limit (the race with
+/// another process swapping the path in between is a known limit, `docs/ARCHITECTURE.md`).
 fn read_font(path: &std::path::Path) -> std::result::Result<Vec<u8>, FontRead> {
     use std::io::Read;
+    if !std::fs::metadata(path).map_err(FontRead::Io)?.is_file() {
+        return Err(FontRead::NotAFile);
+    }
     let file = std::fs::File::open(path).map_err(FontRead::Io)?;
     let meta = file.metadata().map_err(FontRead::Io)?;
     if !meta.is_file() {

@@ -300,6 +300,12 @@ impl Session {
             }
             return if keep { validation } else { Ok(()) };
         }
+        // A call that made no native step (the same projection again, and the like) takes no undo entry and keeps the
+        // redo branch: undo after it takes back the last real edit. A batch keeps its one-entry policy.
+        let unchanged = after.undo == snapshot.before.undo && after.key == snapshot.before.key;
+        if unchanged && snapshot.call.as_ref().is_none_or(|call| call.tool != "batch") {
+            return Ok(());
+        }
         let mut call = snapshot.call;
         if let (Some(call), Some(node)) = (&mut call, snapshot.created_node) {
             let name = self.node_name(node);

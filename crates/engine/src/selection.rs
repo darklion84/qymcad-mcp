@@ -68,13 +68,28 @@ impl Session {
         self.check_ids(key, el, sel)?;
         let (query, frozen) = self.lower_selection(key, el, sel)?;
         let mut reference = TopoRef { query, expect: Cardinality::Any };
+        self.picks_hold(key, el, &reference.query)?;
         let ids = self.evaluate_selection(key, el, &reference)?;
-        if let Q::Picks(picked) = &reference.query {
-            // A pick must come back as itself: the native resolver carries a name it cannot find to another one
-            // or drops it, and either would change the selection without a word.
-            let wanted: BTreeSet<TopoId> = picked.iter().map(|pick| TopoId(pick.name.bits())).collect();
-            let got: BTreeSet<TopoId> = ids.iter().copied().collect();
-            if wanted != got {
+        if frozen {
+            reference.query = picks(ids.iter().copied());
+            self.picks_hold(key, el, &reference.query)?;
+        }
+        let mode = if frozen || sel.is_ids() { "picks" } else { "query" };
+        Ok((reference, ids, mode))
+    }
+
+    /// Every pick in `query`, at any depth, must come back as itself: the native resolver carries a name it cannot
+    /// find to another one or drops it, and either would change the selection without a word (a sibling branch of a
+    /// union would hide the loss).
+    fn picks_hold(&self, key: BodyKey, el: Element, query: &Q) -> Result<()> {
+        match query {
+            Q::Picks(picked) => {
+                let reference = TopoRef { query: query.clone(), expect: Cardinality::Any };
+                let wanted: BTreeSet<TopoId> = picked.iter().map(|pick| TopoId(pick.name.bits())).collect();
+                let got: BTreeSet<TopoId> = self.evaluate_selection(key, el, &reference)?.into_iter().collect();
+                if wanted == got {
+                    return Ok(());
+                }
                 let list = |set: Vec<&TopoId>| set.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
                 let name = if el == Element::Faces { "faces" } else { "edges" };
                 let mut message = format!(
@@ -89,14 +104,19 @@ impl Session {
                 message.push_str(
                     "; select them with a description QymCAD stores as a query (edges_of, between, concave/convex, tangent_chain)",
                 );
-                return Err(Error::Invalid(message));
+                Err(Error::Invalid(message))
             }
+            Q::Adjacent { faces } => self.picks_hold(key, Element::Faces, faces),
+            Q::Between { first, second } => {
+                self.picks_hold(key, Element::Faces, first).and_then(|()| self.picks_hold(key, Element::Faces, second))
+            }
+            Q::TangentChain { seed, .. } => self.picks_hold(key, Element::Edges, seed),
+            Q::Leaning { edges, .. } => self.picks_hold(key, el, edges),
+            Q::Union { first, second } | Q::Minus { from: first, take: second } | Q::Filter { from: first, keep: second } => {
+                self.picks_hold(key, el, first).and_then(|()| self.picks_hold(key, el, second))
+            }
+            _ => Ok(()),
         }
-        if frozen {
-            reference.query = picks(ids.iter().copied());
-        }
-        let mode = if frozen || sel.is_ids() { "picks" } else { "query" };
-        Ok((reference, ids, mode))
     }
 
     /// Every explicit id, at any depth, must name a current element of the right kind on this body. The native

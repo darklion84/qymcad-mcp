@@ -6,7 +6,7 @@
 use crate::error::Error;
 use crate::error::Result;
 use crate::session::{Rebuild, Session};
-use crate::sketch::patterns::{input_text, layout_patterns, pattern_keys};
+use crate::sketch::patterns::{layout_patterns, pattern_keys, runs_against, signed_text};
 use crate::value::Num;
 use crate::Id;
 use qymcad_doc::{
@@ -104,8 +104,14 @@ impl Session {
             return Err(Error::Invalid("dimension_set needs value or name (an empty name clears the name)".into()));
         }
         let (key, label) = self.native_dimension_target(target)?;
-        let input = match value {
-            Some(value) => Some(self.checked_dimension_input(&key, &label, value)?),
+        let request = match value {
+            Some(value) => {
+                let input = self.checked_dimension_input(&key, &label, value)?;
+                Some(match self.signed_step_request(&key, value)? {
+                    Some(request) => request,
+                    None => OpRequest::Value(ValueOp::SetValue(SetValue { key: key.clone(), input })),
+                })
+            }
             None => None,
         };
         let name_op = match name.map(str::trim) {
@@ -118,9 +124,8 @@ impl Session {
             if let Some(op) = name_op {
                 s.edit(&OpRequest::Value(op), "dimension_set", serde_json::Value::Null)?;
             }
-            if let Some(input) = input {
-                let op = ValueOp::SetValue(SetValue { key: key.clone(), input });
-                s.edit(&OpRequest::Value(op), "dimension_set", serde_json::Value::Null)?;
+            if let Some(request) = request {
+                s.edit(&request, "dimension_set", serde_json::Value::Null)?;
             }
             s.refresh_volumes();
             Ok(())
@@ -267,6 +272,17 @@ impl Session {
             {
                 return Err(Error::Invalid(format!("a polygon needs an integral side count in 3..=64, got {evaluated}")));
             }
+            ValueKey::SketchItem(SketchItemValue {
+                sketch,
+                item: SketchItem::EllipseWidth(entity) | SketchItem::EllipseHeight(entity) | SketchItem::EllipseTurn(entity),
+            }) if self.is_elliptical_arc(*sketch, *entity) => {
+                return Err(Error::Invalid(format!(
+                    "QymCAD 0.2 does not hold the end angles of an elliptical arc: a new `{label}` would move its ends along the curve; remove and recreate the arc"
+                )));
+            }
+            ValueKey::SketchItem(SketchItemValue { item: SketchItem::Pattern(_), .. }) => {
+                self.check_pattern_count(key, label, evaluated)?;
+            }
             ValueKey::Datum(datum) => match datum.record() {
                 DatumRec::Point(_) => crate::datum_point::check_coordinate(label, evaluated)?,
                 _ => crate::native_features::check_datum_value(label, evaluated)?,
@@ -277,12 +293,17 @@ impl Session {
         if ["diameter", "radius", "arc length"].contains(&label) && evaluated <= 0.0 {
             return Err(Error::Invalid(format!("{label} must be positive, got {evaluated}")));
         }
-        // A reversed prism stores its height negated (`native_extrude`); the server's `height` stays a length.
-        match input {
-            ValueInput::Literal(n) if self.negated(key) => Ok(ValueInput::Literal(-n)),
-            _ if self.negated(key) => value.negated().input(),
-            input => Ok(input),
-        }
+        // A prism's `height` is QymCAD's signed distance, against the sketch normal when negative: written, reported and
+        // read by other formulas as the same number (QymCAD 0.2 has no side flag on a one-sided prism).
+        Ok(input)
+    }
+
+    /// Whether the curve is an elliptical arc, whose end angles QymCAD 0.2 does not hold.
+    fn is_elliptical_arc(&self, sketch: qymcad_doc::Id<SketchRec>, entity: qymcad_doc::Id<qymcad_doc::EntityRec>) -> bool {
+        let doc = self.native.read().doc();
+        doc.sketch(sketch)
+            .and_then(|rec| rec.entities.get(entity))
+            .is_some_and(|row| matches!(row.kind, EntityKind::Ellipse { span: Some(_), .. }))
     }
 
     fn check_feature_input(&self, value: &FeatureValue, evaluated: f64, label: &str) -> Result<()> {
@@ -294,13 +315,14 @@ impl Session {
         };
         let number = |field| read.head().evaluation.number(&ValueKey::Feature(FeatureValue { node: value.node, field })).ok();
         match (&node.kind, value.field) {
-            (FeatureKind::Prism(_), SecondDistance) if evaluated <= 1e-9 => {
+            (FeatureKind::Prism(_), SecondDistance) if !evaluated.is_finite() || evaluated <= 1e-9 => {
                 return Err(Error::Invalid(format!(
                     "down must be finite and greater than 1e-9, got {evaluated}; recreate the feature to return to one side"
                 )));
             }
-            (FeatureKind::Revolve(_), Angle) if !(evaluated > 0.0 && evaluated <= 360.0) => {
-                return Err(Error::Invalid(format!("angle must be in (0, 360], got {evaluated}")));
+            // A reversed revolve holds QymCAD's signed angle, like a reversed prism its signed distance.
+            (FeatureKind::Revolve(_), Angle) if !(evaluated.abs() > 0.0 && evaluated.abs() <= 360.0) => {
+                return Err(Error::Invalid(format!("angle must be in (0, 360] (negative: against the direction), got {evaluated}")));
             }
             (FeatureKind::Chamfer(spec), ChamferSecond) if matches!(spec.size, qymcad_doc::ChamferSize::DistanceAngle { .. }) => {
                 crate::native_finish::chamfer_angle(evaluated)?;
@@ -349,31 +371,15 @@ impl Session {
         Ok(Some(ident))
     }
 
-    /// One-sided reverse prism and revolve store their length or angle with a minus sign.
-    fn negated(&self, key: &ValueKey) -> bool {
-        let ValueKey::Feature(FeatureValue { field, node }) = key else {
-            return false;
-        };
-        let read = self.native.read();
-        let kind = read.doc().node(*node).map(|node| &node.kind);
-        matches!(
-            (field, kind),
-            (FeatureField::Distance, Some(FeatureKind::Prism(_))) | (FeatureField::Angle, Some(FeatureKind::Revolve(_)))
-        ) && read.head().evaluation.number(key).is_ok_and(|v| v < 0.0)
-    }
-
     /// The selector, value, formula, name and sketch freedom of a native value.
     fn dimension_info(&self, key: &ValueKey) -> DimensionInfo {
         let (target, references, sketch) = self.dimension_selector(key);
-        let negated = self.negated(key);
         let read = self.native.read();
         let doc = read.doc();
+        // A row's `dx`/`dy` carries the side the row runs to; every other number is read as QymCAD stores it.
+        let negated = runs_against(&doc, key);
         let expression = qymcad_doc::stored_value(&doc, key).and_then(|value| match value.input() {
-            ValueInput::Formula(formula) if negated => {
-                let text = formula.text();
-                Some(text.strip_prefix("-(").and_then(|t| t.strip_suffix(')')).map_or_else(|| format!("-({text})"), str::to_string))
-            }
-            ValueInput::Formula(_) => Some(input_text(value.input())),
+            ValueInput::Formula(_) => Some(signed_text(value.input(), negated)),
             ValueInput::Literal(_) => None,
         });
         let value = read.head().evaluation.number(key).ok().map(|v| if negated { -v } else { v });

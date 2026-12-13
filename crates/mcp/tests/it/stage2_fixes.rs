@@ -172,6 +172,22 @@ fn export_after_a_split_writes_both_pieces_and_refuses_a_partial_list() {
         assert!((b["mesh_volume_mm3"].as_f64().unwrap() - 1800.0).abs() < 1e-3, "{b}");
     }
     assert!(path.metadata().unwrap().len() > 84);
+    // The file itself (binary STL: 80-byte header, triangle count, 50 bytes a triangle) holds both pieces: the
+    // reported triangles, the block's box, vertices on both sides of the 2 mm slot and none inside it.
+    let bytes = std::fs::read(&path).unwrap();
+    let triangles = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), 84 + 50 * triangles);
+    assert_eq!(json!(triangles), all["triangles"], "{all}");
+    let vertices: Vec<[f32; 3]> = bytes[84..]
+        .chunks(50)
+        .flat_map(|t| (0..3).map(move |v| std::array::from_fn(|k| f32::from_le_bytes(t[12 + 12 * v + 4 * k..][..4].try_into().unwrap()))))
+        .collect();
+    let (lo, hi) = vertices.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+    });
+    assert_eq!((lo, hi), ([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0]), "the block's box");
+    assert!(vertices.iter().any(|p| p[0] == -10.0) && vertices.iter().any(|p| p[0] == 10.0), "both pieces");
+    assert!(vertices.iter().all(|p| p[0].abs() >= 1.0 - 1e-5), "nothing inside the slot");
     std::fs::remove_file(&path).unwrap();
 }
 
@@ -211,14 +227,17 @@ fn a_formula_coordinate_cannot_be_zero_or_cross_zero() {
     call(&mut r, "param_set", json!({"name":"z","value":0}));
     call(&mut r, "sketch_create", json!({"plane":"XY","name":"s"}));
     let before = call(&mut r, "sketch_info", json!({"sketch":"s"}));
-    for entity in
-        [json!({"type":"circle","cx":"z","cy":"r","d":4}), json!({"type":"arc","cx":0,"cy":0,"r":"r","start_angle":0,"end_angle":90})]
-    {
-        let error = refused(&mut r, "sketch_add", json!({"sketch":"s","entities":[entity]}));
-        assert!(error.contains("is 0 here and QymCAD 0.2 has no zero dimension"), "{error}");
-        assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"})), before, "a refused sketch_add left something behind");
-    }
-    assert!(refused(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":"z","cy":"r","d":4}]})).contains("`z`"));
+    let error = refused(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":"z","cy":"r","d":4}]}));
+    assert!(error.contains("is 0 here and QymCAD 0.2 has no zero dimension") && error.contains("`z`"), "{error}");
+    assert_eq!(call(&mut r, "sketch_info", json!({"sketch":"s"})), before, "a refused sketch_add left something behind");
+
+    // The polar arc 0 -> 90 with a radius formula is held by its radius dimension `r` and its ends on the centre's axes
+    // (stage 3 review, finding 8): created, its ends at (r, 0) and (0, r).
+    call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"arc","cx":0,"cy":0,"r":"r","start_angle":0,"end_angle":90}]}));
+    let arc = call(&mut r, "sketch_info", json!({"sketch":"s"}));
+    let radius = arc["constraints"].as_array().unwrap().iter().filter(|c| c["expr"] == "r").count();
+    let at = |x: f64, y: f64| arc["points"].as_array().unwrap().iter().any(|p| p["x"] == x && p["y"] == y);
+    assert!(radius == 1 && at(5.0, 0.0) && at(0.0, 5.0), "{arc}");
 
     // The number 0 and a negative formula are accepted; the point lands where it was asked.
     call(&mut r, "sketch_add", json!({"sketch":"s","entities":[{"type":"circle","cx":0,"cy":"r-2","d":4}]}));

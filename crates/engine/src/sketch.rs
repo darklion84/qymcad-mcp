@@ -171,8 +171,13 @@ impl Session {
 
     /// Project body geometry into a sketch and rebuild its consumers as one atomic edit: the app's associative
     /// projection, its curves ordinary geometry. A source the sketch already projects is reported, not projected again.
-    pub fn sketch_project(&mut self, sketch: Id, body: Id, sources: &[ProjSource]) -> Result<(ProjectionResult, Option<Rebuild>)> {
-        self.project_into_sketch(sketch, body, sources)
+    pub fn sketch_project(
+        &mut self,
+        sketch: Id,
+        body: impl Into<crate::BodyId>,
+        sources: &[ProjSource],
+    ) -> Result<(ProjectionResult, Option<Rebuild>)> {
+        self.project_into_sketch(sketch, body.into(), sources)
     }
 
     /// Add a circle centred at (`cx`, `cy`) with diameter `d`. Returns the circle entity id.
@@ -220,8 +225,8 @@ impl Session {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SketchProjection {
     pub id: Id,
-    /// Source body.
-    pub body: Id,
+    /// Source body, with its slot.
+    pub body: crate::BodyId,
     pub src: ProjSource,
     /// Derived points (driven).
     pub points: Vec<Id>,

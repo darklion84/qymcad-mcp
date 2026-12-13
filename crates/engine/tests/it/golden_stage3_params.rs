@@ -215,7 +215,9 @@ fn feature_dimension_value_formula_name_and_refusals() {
     assert!(s.named_dimensions().is_empty());
 }
 
-/// golden_dimensions_1 two sides and a reversed prism: `down` stays above 1e-9; a reversed height stays a length.
+/// golden_dimensions_1 two sides and a reversed prism: `down` stays above 1e-9. A reversed height is QymCAD's signed
+/// distance, the number formulas read (stage 3 review, finding 12: QymCAD 0.2 has no side flag on a one-sided prism;
+/// the 0.1.1 oracle and the first port kept it a positive length).
 #[test]
 fn two_sides_and_reversed_heights() {
     let mut s = Session::new_part().unwrap();
@@ -230,10 +232,14 @@ fn two_sides_and_reversed_heights() {
     let (sk2, _) = rect(&mut s, 30.0, 0.0, 10.0, 6.0);
     let rev = extrude(&mut s, json!({"sketch": sk2, "height": 2, "direction": "reverse", "op": "new_body"}));
     let height = DimensionTarget::Feature { feature: rev, key: "height".into() };
+    let d = s.dimension_set(&height, Some(&n(-4.0)), None).unwrap();
+    assert_eq!(d.dimension.value, Some(-4.0));
+    let b = s.result_bodies().into_iter().find(|b| b.bbox[0] > 20.0).unwrap();
+    assert_eq!((b.bbox[2], b.bbox[5]), (-4.0, 0.0), "the reversed prism grows against the normal");
     let d = s.dimension_set(&height, Some(&n(4.0)), None).unwrap();
     assert_eq!(d.dimension.value, Some(4.0));
     let b = s.result_bodies().into_iter().find(|b| b.bbox[0] > 20.0).unwrap();
-    assert_eq!((b.bbox[2], b.bbox[5]), (-4.0, 0.0), "the reversed prism grows against the normal");
+    assert_eq!((b.bbox[2], b.bbox[5]), (0.0, 4.0), "a positive height grows along the normal");
 }
 
 /// golden_dimension_index: each pin of one point is a row of its own, now also nameable (0.2 keys a dimension by its

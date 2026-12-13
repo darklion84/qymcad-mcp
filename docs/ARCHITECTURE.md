@@ -18,6 +18,14 @@ The registry propagates rollback errors even if the tool handler already returne
 exposes grouped redo. The existing MCP tool list is frozen at this stage. See
 [ADR 0065](adr/0065-qymcad-02-session.md).
 
+### Input paths
+
+A font (`sketch_add` text) and a `sketch_import` source are read by the server itself: the path must be a regular
+file before it is opened (a FIFO, device or directory is refused without blocking on the open), the opened descriptor
+is checked again, and the bytes are read from it with the size limit. Known limitation: another process that swaps
+the path or a parent directory between the check and the open is not guarded against; the check on the open
+descriptor still refuses anything that is not a regular file, but a FIFO swapped in at that moment can block the open.
+
 ## Layers
 ```
 MCP client (Claude, ...)

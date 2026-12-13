@@ -129,7 +129,8 @@ impl Session {
         let staged = stage.path().join(format!("{stem}.{}", format.extension()));
         std::fs::write(&staged, &bytes).map_err(|error| file_error(path, error))?;
         let arguments = serde_json::json!({"path": path, "plane": plane, "name": name});
-        let sketch = self.edit_group("sketch_import", arguments, |s| {
+        // Every field of the reply is read inside the group: a read that fails takes the import back.
+        let result = self.edit_group("sketch_import", arguments, |s| {
             let landed = s.land_drawing(path, &staged, SeatAnswer { seat, part });
             if s.native.read().pending().is_some() {
                 // Never leave a question waiting: the drawing is dropped and the boundary takes back every step.
@@ -149,32 +150,33 @@ impl Session {
                 let op = TransformItems { sketch, entities, texts: Vec::new(), points: Vec::new(), how };
                 s.edit(&OpRequest::Sketch(SketchOp::Transform(op)), "sketch_import", serde_json::Value::Null)?;
             }
-            Ok(node.raw())
-        })?;
+            let sketch = node.raw();
+            let detail = s.sketch_detail(sketch)?;
+            let mut entities = BTreeMap::new();
+            for entity in &detail.entities {
+                let kind = if entity.kind == "ellipse_arc" { "ellipse" } else { entity.kind };
+                *entities.entry(kind.to_string()).or_insert(0) += 1;
+            }
+            s.refresh_volumes();
+            Ok(SketchImportResult {
+                sketch,
+                name: s.node_name(sketch),
+                format,
+                entities,
+                contours: detail.summary.contours,
+                skipped: left.skipped,
+                invalid: left.invalid,
+                redrawn: left.redrawn,
+                scale: scale_value,
+                unit_note: match format {
+                    SketchImportFormat::Dxf => "DXF drawing units are interpreted as mm; $INSUNITS is not applied".into(),
+                    SketchImportFormat::Svg => "SVG units use 25.4/96 mm per px; SVG Y is flipped to CAD-up".into(),
+                },
+                rebuild: s.current_rebuild(),
+            })
+        });
         drop(stage);
-        let detail = self.sketch_detail(sketch)?;
-        let mut entities = BTreeMap::new();
-        for entity in &detail.entities {
-            let kind = if entity.kind == "ellipse_arc" { "ellipse" } else { entity.kind };
-            *entities.entry(kind.to_string()).or_insert(0) += 1;
-        }
-        self.refresh_volumes();
-        Ok(SketchImportResult {
-            sketch,
-            name: self.node_name(sketch),
-            format,
-            entities,
-            contours: detail.summary.contours,
-            skipped: left.skipped,
-            invalid: left.invalid,
-            redrawn: left.redrawn,
-            scale: scale_value,
-            unit_note: match format {
-                SketchImportFormat::Dxf => "DXF drawing units are interpreted as mm; $INSUNITS is not applied".into(),
-                SketchImportFormat::Svg => "SVG units use 25.4/96 mm per px; SVG Y is flipped to CAD-up".into(),
-            },
-            rebuild: self.current_rebuild(),
-        })
+        result
     }
 
     /// Bring `staged` in through the import door and answer the app's question about its plane and part.
@@ -184,12 +186,25 @@ impl Session {
             (read.board().told(), ShownNames::of(&read.doc(), &|name| words().name(name)))
         };
         let request = FileRequest::Import(ImportRequest { from: ImportFrom::File(staged.to_owned()), names });
-        match self.native.file(request) {
-            FileOutcome::Started(_) | FileOutcome::Queued => {}
+        let read = match self.native.file(request) {
+            FileOutcome::Started(id) => Some(id),
+            FileOutcome::Queued => None,
             FileOutcome::Refused(error) => return Err(file_error(path, words().say(&error.phrase()))),
             other => return Err(Error::Internal(format!("unexpected QymCAD import outcome: {other:?}"))),
+        };
+        let waited = if crate::session::faults::read_wait_fails() {
+            Err(Error::Internal("QymCAD did not settle (test fault)".into()))
+        } else {
+            self.settle()
+        };
+        if let Err(error) = waited {
+            // The read may still be running: let it go, so that its late result lands as nothing and asks nothing
+            // (the app's "Cancel import", `drop_read`). A read that already landed asks now; the caller drops that.
+            if let Some(id) = read {
+                self.native.drop_read(id);
+            }
+            return Err(error);
         }
-        self.settle()?;
         let refusal = |s: &Self, fallback: &str| {
             let read = s.native.read();
             let said = read
@@ -222,11 +237,21 @@ impl Session {
     }
 }
 
-/// The bytes of the file asked for, refused past 16 MiB (0.1.1 texts).
+/// The bytes of the file asked for, refused past 16 MiB (0.1.1 texts). The path is a regular file before it is opened
+/// (a FIFO or a device would block the open), and the file opened is checked again and read with the limit (the race
+/// with another process swapping the path in between is a known limit, `docs/ARCHITECTURE.md`).
 fn read_source(path: &Path) -> Result<Vec<u8>> {
     let cannot = |e: std::io::Error| Error::Io(format!("cannot read sketch import source {}: {e}", path.display()));
+    let not_a_file = || Error::Invalid(format!("sketch import source {} is not a regular file", path.display()));
+    if !std::fs::metadata(path).map_err(cannot)?.is_file() {
+        return Err(not_a_file());
+    }
     let file = std::fs::File::open(path).map_err(cannot)?;
-    let size = file.metadata().map_err(cannot)?.len();
+    let meta = file.metadata().map_err(cannot)?;
+    if !meta.is_file() {
+        return Err(not_a_file());
+    }
+    let size = meta.len();
     let too_large = |size: u64| {
         Error::Invalid(format!("sketch import file is {size} bytes; the maximum supported size is {MAX_IMPORT_BYTES} bytes (16 MiB)"))
     };

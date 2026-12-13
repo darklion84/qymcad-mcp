@@ -180,11 +180,11 @@ fn offset_refuses_zero_and_a_tied_side() {
 fn offset_arc_drives_the_exact_annular_sector() {
     let (mut s, sk) = fixture();
     let by_angles: ArcSpec = serde_json::from_value(json!({"r": "R", "start_angle": 0, "end_angle": 90})).unwrap();
-    // 0.1.1: the arc of r = R from 0 to 90 degrees; QymCAD 0.2 refuses it: the start's y formula `(0)+(R)*sin(0)`
-    // evaluates to zero, and a coordinate dimension must be greater than zero. The same arc by its end points:
-    refused(&mut s, sk, "A dimension must be greater than zero", |s| s.sketch_arc(sk, &by_angles));
-    let by_points: ArcSpec = serde_json::from_value(json!({"start": ["R", 0], "end": [0, "R"]})).unwrap();
-    let source = s.sketch_arc(sk, &by_points).unwrap();
+    // 0.1.1: the arc of r = R from 0 to 90 degrees. QymCAD 0.2 holds it by its radius dimension `R` and its ends on
+    // the centre's axes (stage 3 review, finding 8; before it the formula coordinate `(0)+(R)*sin(0)` was refused).
+    let free = s.sketch_detail(sk).unwrap().summary.dof;
+    let source = s.sketch_arc(sk, &by_angles).unwrap();
+    assert_eq!(s.sketch_detail(sk).unwrap().summary.dof, free, "the arc is fully held");
     let a = s.sketch_offset(sk, &spec(source.entities, [15.0, 0.0], Some("ArcGap"))).unwrap();
     assert_eq!(a.dof, (0, 0));
     let detail = s.sketch_detail(sk).unwrap();

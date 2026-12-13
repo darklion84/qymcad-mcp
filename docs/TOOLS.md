@@ -151,7 +151,7 @@ The whole document: components, active_component, assembly health, parameters, s
 
 ## dimension_set
 
-Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Chamfer dist/d2 metadata reports mode and unit; d2 is degrees in dist_angle, mm in two_dist, and refused in symmetric. Move accepts only dx/dy/dz, the total affine translation including rotation pivot correction; rotation angle/pivot have no drivers. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
+Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Names make dimensions available to other formulas; doc_info lists them. Feature keys other than extrude, fillet and datum plane numbers (chamfer, move, ...) are refused in QymCAD 0.2. A reversed extrude height is QymCAD's signed distance: negative, as formulas read it. A pattern dx/dy keeps its sign; counts keep sketch_pattern's 2..=1000 rules. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.
 
 ```json
 {
@@ -187,7 +187,7 @@ Set a native sketch, feature or sketch-item driving dimension's value/formula an
               "description": "Feature id/name, or sketch item's centre/id (items have no native names)."
             },
             "key": {
-              "description": "Native numeric key, e.g. `height`, `sides`, `w`, `h`, `turn` (ellipse axes are full sizes). Chamfer `d2` is degrees for Leg and angle, mm for TwoDist, and refused for symmetric. Move accepts only `dx`, `dy`, `dz`: total affine translation including rotation pivot correction, not incremental gizmo shifts.",
+              "description": "Native numeric key, e.g. `height`, `sides`, `w`, `h`, `turn` (ellipse axes are full sizes). Features reached in QymCAD 0.2: extrude `height`/`down`, fillet `radius`, datum plane `dist`/`tilt_x`/`tilt_y`/`turn`; other feature kinds are refused.",
               "type": "string"
             }
           },
@@ -416,7 +416,7 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
 
 ## sketch_add
 
-Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused). Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.
+Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, line, polyline, spline, arc, ellipse, ellipse_arc, polygon, slot, text. Text uses fixed numeric height, at and angle; remove and recreate it to change height, placement, angle, font or characters (dimension_set and indirect formulas that change text are refused). Its default font is Arial face 0 at /System/Library/Fonts/Supplemental/Arial.ttf; missing fonts or non-whitespace characters without outline contours (including bitmap-only glyphs) are refused and listed. Spaces are allowed. Curves are fully dimensioned from the sketch origin with the given numbers/expressions, so it stays parametric and editable in QymCAD (`dimensioned: false` leaves point/line/polyline/spline/arc/ellipse/ellipse_arc/slot free for sketch_constrain; a free slot takes a numeric width and a polygon is always dimensioned). Rectangle turn is a number in 0..180 (a turned rectangle needs anchor corner; turn formulas are refused); an ellipse turn formula is checked in 0..180 when added; ellipse-arc eccentric endpoint angles are numbers strictly between 0 and 180 (formulas are refused); a dimensioned ellipse arc takes numbers only (QymCAD 0.2 holds no end angle) and refuses w/h/turn edits. Polygon sides accept integral formulas in 3..=64; polygon vertex coordinate formulas are refused (use r and angle). Points within 1e-6 mm of an existing non-frame point are joined (a polyline end and an arc end become one point). A point returns point:id and reused:true when coincident; reused points receive no new constraints. Native points add no contours or material; their x/y default to 0 and dimensioned defaults true. Closed shapes form contours; a contour inside another becomes a hole when the outer one is extruded. Returns the new entity and point ids and the sketch (entities, points, constraints, contours, dof; dof [0, 0] = fully defined). Features built from the sketch are rebuilt.
 
 ```json
 {
@@ -916,7 +916,7 @@ Add entities to a sketch (all or nothing): point, rect, circle, circle_tangent, 
         },
         {
           "additionalProperties": false,
-          "description": "Arc around (cx, cy): `r` + `start_angle` + `end_angle` (degrees, ccw from +x), or `start` + `end` points.\nEnds that coincide with existing points (e.g. a polyline's ends) are joined to them.",
+          "description": "Arc around (cx, cy): `r` + `start_angle` + `end_angle` (degrees, ccw from +x; numbers when dimensioned, `r` may be a formula), or `start` + `end` points.\nEnds that coincide with existing points (e.g. a polyline's ends) are joined to them.",
           "properties": {
             "ccw": {
               "default": true,
@@ -1733,6 +1733,33 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "ObjRef": {
       "description": "An object id or the name it was given.",
       "type": [
@@ -1746,13 +1773,13 @@ Project edges or a hosted face outline into a sketch. Give exactly one of edges 
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
         }
       ],
-      "description": "Source body id or name; defaults to the latest result body that is not a sheet (only sheets: the latest sheet)."
+      "description": "Source body id, `{node, slot}` or name; defaults to the latest result body that is not a sheet (only sheets: the latest sheet)."
     },
     "edges": {
       "anyOf": [
@@ -1863,7 +1890,7 @@ A sketch's plane (named datums show name and plane id) and world_frame (origin m
 
 ## sketch_edit
 
-Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends of trimmed, extended or split curves are tied to the curves they lie on, and the split points of a line stay on that line. Corner example: {"op":"corner","sketch":"s","curves":[12,13],"point":9,"size":{"mode":"radius","value":"r"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.
+Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends trim and extend make at a crossing are tied to the curve that cut them, and the pieces a trim leaves of a line stay on one straight; a break's split point is not tied (the halves keep only level/upright ties and can bend). Corner example: {"op":"corner","sketch":"s","curves":[12,13],"point":9,"size":{"mode":"radius","value":"r"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.
 
 ```json
 {
@@ -2295,10 +2322,10 @@ Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, br
     },
     {
       "additionalProperties": false,
-      "description": "Split a curve at `at`, or at all its intersections with `intersections: true`.",
+      "description": "Split a curve at `at` (`intersections: true` is refused in QymCAD 0.2).",
       "properties": {
         "at": {
-          "description": "The split point; give it or `intersections: true`, not both.",
+          "description": "The split point (required).",
           "items": {
             "$ref": "#/$defs/Num"
           },
@@ -2315,7 +2342,7 @@ Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, br
         },
         "intersections": {
           "default": false,
-          "description": "Split at every intersection with other curves (construction curves included).",
+          "description": "Refused in QymCAD 0.2 (no break at every intersection): break at each crossing with `at`.",
           "type": "boolean"
         },
         "op": {

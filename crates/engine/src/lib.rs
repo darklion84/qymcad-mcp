@@ -128,3 +128,6 @@ mod stage1b_tests;
 
 #[cfg(test)]
 mod stage2_tests;
+
+#[cfg(test)]
+mod review_tests;

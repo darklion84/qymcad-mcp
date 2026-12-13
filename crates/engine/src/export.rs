@@ -234,6 +234,16 @@ impl Session {
             .filter(|entry| entry.notice.tone >= Tone::Refusal)
             .map(|entry| words().say(&entry.notice.phrase))
             .last();
+        // What the app says it wrote: "exported N bodies" and "M left out" (`landed_export`).
+        let count_of = |key: &str| {
+            read.board().told_since(told).filter(|entry| entry.notice.phrase.key.text() == key).last().and_then(|entry| {
+                entry.notice.phrase.args.iter().find(|arg| arg.name == "count").and_then(|arg| match arg.value {
+                    qymcad_phrase::Arg::Count(n) => usize::try_from(n).ok(),
+                    _ => None,
+                })
+            })
+        };
+        let said = count_of("session-exported").map(|written| (written, count_of("session-export-left-out").unwrap_or(0)));
         let bytes = staged.metadata().map_err(|error| file_error(path, problem.unwrap_or_else(|| error.to_string())))?.len();
         let mut report = ExportReport {
             format,
@@ -295,15 +305,51 @@ impl Session {
                 },
             });
         }
+        written_as_reported(said, &report).map_err(|why| file_error(path, why))?;
         ordinary_file(path)?;
         publish_staged(&staged, path, None)?;
         Ok(report)
     }
 }
 
+/// The file holds what the report lists: the app's own count of the bodies it wrote and of those it left out (a body
+/// whose exact shape it could not get is left out by the writer, `Wanted::NoShape`) must match, or nothing is published.
+fn written_as_reported(said: Option<(usize, usize)>, report: &ExportReport) -> std::result::Result<(), String> {
+    let listed = (report.bodies.len(), report.left_out.len());
+    match said {
+        Some(said) if said == listed => Ok(()),
+        Some((written, left)) => Err(format!(
+            "QymCAD wrote {written} bodies and left out {left}, but the export set lists {} written and {} left out; nothing was published",
+            listed.0, listed.1
+        )),
+        None => Err("QymCAD did not say what it wrote; nothing was published".into()),
+    }
+}
+
 #[cfg(test)]
 mod fate_tests {
-    use super::{fate, ExportShape, Fate};
+    use super::{fate, written_as_reported, ExportFormat, ExportReport, ExportShape, Fate, LeftOutBody};
+
+    /// Finding 13: a body the writer skipped (or any other mismatch with the app's count) refuses the export.
+    #[test]
+    fn the_file_must_hold_what_the_report_lists() {
+        let mut report = ExportReport {
+            format: ExportFormat::Step,
+            path: "x.step".into(),
+            bodies: Vec::new(),
+            colors: true,
+            skipped_hidden: Vec::new(),
+            deflection_mm: None,
+            triangles: None,
+            bytes: 1,
+            left_out: vec![LeftOutBody { id: 7.into(), name: "b".into(), reason: "r" }],
+        };
+        assert!(written_as_reported(Some((0, 1)), &report).is_ok());
+        let error = written_as_reported(Some((0, 2)), &report).unwrap_err();
+        assert!(error.contains("QymCAD wrote 0 bodies and left out 2, but the export set lists 0 written and 1 left out"), "{error}");
+        report.left_out.clear();
+        assert!(written_as_reported(None, &report).unwrap_err().contains("did not say what it wrote"));
+    }
 
     #[test]
     fn step_lists_what_it_leaves_out_and_meshes_say_which_mesh_they_wrote() {

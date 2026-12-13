@@ -93,7 +93,7 @@ fn face_outline_projection_is_associative_idempotent_and_undoable() {
     assert!(projected.iter().all(|e| e.geometry.as_ref().is_some_and(|g| g["start"].is_array() && g["end"].is_array())));
     let records = s.sketch_projections(hosted, &result.projections);
     assert_eq!(records.len(), 1);
-    assert_eq!((records[0].body, records[0].src), (body, ProjSource::Face(top)));
+    assert_eq!((records[0].body, records[0].src), (BodyId::from(body), ProjSource::Face(top)));
     let mut entities = records[0].entities.clone();
     entities.sort_unstable();
     assert_eq!(entities, result.entities);
@@ -104,7 +104,7 @@ fn face_outline_projection_is_associative_idempotent_and_undoable() {
     assert_eq!(repeated, result);
     assert_eq!(state(&s), after, "a duplicate does not change the document");
 
-    s.undo().unwrap(); // the empty repeat
+    // It adds no undo step either (stage 3 review, finding 1): one undo takes the projection back.
     s.undo().unwrap();
     assert_eq!(state(&s), before, "undo takes the projection back");
 }
