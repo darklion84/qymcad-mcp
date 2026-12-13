@@ -1,4 +1,4 @@
-//! Explicit rename targets keep the app's three native label stores independent.
+//! Rename through the app's rename door: a sketch and its timeline node take one name.
 use super::{
     common::{err, ObjRef},
     tool, Tool,
@@ -12,11 +12,11 @@ use serde_json::json;
 #[serde(untagged, deny_unknown_fields)]
 enum Target {
     Feature {
-        /// Timeline feature id/name, including a sketch's timeline node. Changes only its timeline label.
+        /// Timeline feature id/name, including a sketch's timeline node, which renames its sketch too.
         feature: ObjRef,
     },
     Sketch {
-        /// Sketch id/name. Changes only Sketch.name, leaving its timeline label unchanged.
+        /// Sketch id/name. Its timeline node takes the same name.
         sketch: ObjRef,
     },
     Body {
@@ -28,7 +28,7 @@ enum Target {
         part: PartRef,
     },
     Joint {
-        /// Native joint id or unique joint name. Changes only its joint label.
+        /// Native joint id or unique joint name. Refused: QymCAD 0.2 cannot rename a joint.
         joint: JointRef,
     },
 }
@@ -43,12 +43,12 @@ struct RenameArgs {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![tool("rename", "Rename exactly one native feature, sketch, body, Part or joint label without rebuilding geometry. Part/joint references are typed and names resolve only within their kind. Returns target.kind/id, previous_name, stored name, localised display_name, changed and duplicates (other ids sharing the label). Duplicate text refs require an id. A same-name request changes nothing. Later batch steps may use the new name. Body reporting preserves name (the existing feature/import label) and adds body_name for the native body label.", |st, a: RenameArgs| {
+    vec![tool("rename", "Rename exactly one native feature, sketch, body or Part label without rebuilding geometry; a sketch and its timeline node share one label. Part/joint references are typed and names resolve only within their kind. Returns target.kind/id, previous_name, stored name, localised display_name, changed and duplicates (other ids sharing the label). Duplicate text refs require an id. A same-name request changes nothing. Later batch steps may use the new name. Body reporting preserves name (the existing feature/import label) and adds body_name for the native body label.", |st, a: RenameArgs| {
         let s = st.doc()?;
         let target = match a.target {
             Target::Feature {feature} => RenameTarget::Feature(feature.resolve(s)?),
             Target::Sketch {sketch} => RenameTarget::Sketch(sketch.resolve(s)?),
-            Target::Body {body} => RenameTarget::Body(body.resolve(s)?),
+            Target::Body {body} => RenameTarget::Body(body.resolve_body(s)?),
             Target::Part {part} => RenameTarget::Part(s.resolve_part(&part).map_err(err)?),
             Target::Joint {joint} => RenameTarget::Joint(s.resolve_joint(&joint).map_err(err)?),
         };

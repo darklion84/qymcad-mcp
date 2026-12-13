@@ -579,7 +579,7 @@ impl From<ArrayDirArg> for ArrayDir {
 pub struct LinearArrayArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// Step between copies, mm (numbers or expressions; default 0).
     #[serde(default = "zero")]
     pub dx: Num,
@@ -609,12 +609,12 @@ fn full_turn() -> Num {
 pub struct CircularArrayArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// Number of copies including the original (number or expression). At most 1000 copies per array in total
     /// (all directions multiplied), also when a parameter edit changes it.
     pub count: Num,
-    /// Degrees, (0, 360] (default 360). An angle of 359.9° or more counts as a full turn: copies 360/count apart.
-    /// A smaller angle spaces them angle/count apart, so the last copy is at angle·(count−1)/count (QymCAD's rule).
+    /// Degrees, (0, 360] (default 360). 360 is a full turn: copies 360/count apart. A smaller angle is the span:
+    /// copies angle/(count−1) apart, the last one at the angle (QymCAD's rule).
     #[serde(default = "full_turn")]
     pub angle: Num,
     /// Default: world Z through the origin.
@@ -634,8 +634,8 @@ fn yes() -> bool {
 pub struct MirrorArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
-    /// "XY", "XZ", "YZ", {"plane": <datum plane>} or {"body": <body>, "face": <planar face id>}.
+    pub body: Option<BodyArg>,
+    /// "XY", "XZ", "YZ", {"plane": <datum plane>} or {"body": <body>, "face": <planar face id>} of the mirrored body.
     pub plane: PlaneArg,
     /// Keep the original as well (default true): one body with both halves. false: only the image.
     #[serde(default = "yes")]
@@ -670,7 +670,7 @@ pub struct RotationArgs {
 pub struct MoveArgs {
     /// Body id or name. Default: the part's current body.
     #[serde(default)]
-    pub body: Option<ObjRef>,
+    pub body: Option<BodyArg>,
     /// Incremental translation along part X, mm (number or expression); omitted axes default to zero. Excludes rotation.
     #[serde(default)]
     pub dx: Option<Num>,
@@ -689,6 +689,10 @@ pub struct MoveArgs {
 }
 
 fn opt_body(s: &Session, b: &Option<ObjRef>) -> Result<Option<Id>, String> {
+    b.as_ref().map(|b| b.resolve(s)).transpose()
+}
+
+fn body_arg(s: &Session, b: &Option<BodyArg>) -> Result<Option<qymcad_engine::BodyId>, String> {
     b.as_ref().map(|b| b.resolve(s)).transpose()
 }
 
@@ -729,7 +733,7 @@ pub fn tools() -> Vec<Tool> {
                     pivot: r.pivot,
                 });
                 let s = st.doc()?;
-                let request = Move { body: opt_body(s, &a.body)?, translation, rotation, name: a.name };
+                let request = Move { body: body_arg(s, &a.body)?, translation, rotation, name: a.name };
                 let (result, rebuild) = s.move_body(&request).map_err(err)?;
                 Ok(json!({ "body": result.body, "source_body": result.source_body, "reused": result.reused, "transform": result.transform, "rebuild": rebuild_json(&rebuild) }))
             },
@@ -1177,14 +1181,14 @@ pub fn tools() -> Vec<Tool> {
             "linear_array",
             concat!(
                 "Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `second` direction (a \
-             grid). The result is one body holding every copy, including all existing holes and cuts. QymCAD has no single-feature \
-             pattern. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and \
+             grid). The result is one body holding every copy, including all existing holes and cuts. QymCAD's feature \
+             pattern is not exposed here. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and \
              through=true; this repeats the cut without copying the stock.",
                 stale!()
             ),
             |st, a: LinearArrayArgs| {
                 let s = st.doc()?;
-                let body = opt_body(s, &a.body)?;
+                let body = body_arg(s, &a.body)?;
                 let d1 = ArrayDir { dx: a.dx, dy: a.dy, dz: a.dz, count: a.count };
                 let d2: Option<ArrayDir> = a.second.map(Into::into);
                 feature_json(s.linear_array(body, &d1, d2.as_ref(), a.name.as_deref()))
@@ -1194,14 +1198,14 @@ pub fn tools() -> Vec<Tool> {
             "circular_array",
             concat!(
                 "Copy the WHOLE body `count` times about an axis (default world Z), including all existing holes and cuts. \
-                 The result is one body. QymCAD has no single-feature pattern. For repeated holes, add circles at \
+                 The result is one body. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at \
                  expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut \
                  without copying the stock.",
                 stale!()
             ),
             |st, a: CircularArrayArgs| {
                 let s = st.doc()?;
-                let body = opt_body(s, &a.body)?;
+                let body = body_arg(s, &a.body)?;
                 let axis = a.axis.as_ref().map(|x| x.resolve(s)).transpose()?;
                 feature_json(s.circular_array(body, &a.count, &a.angle, axis.as_ref(), a.name.as_deref()))
             },
@@ -1215,7 +1219,7 @@ pub fn tools() -> Vec<Tool> {
             ),
             |st, a: MirrorArgs| {
                 let s = st.doc()?;
-                let body = opt_body(s, &a.body)?;
+                let body = body_arg(s, &a.body)?;
                 let plane = a.plane.resolve(s)?;
                 feature_json(s.mirror(body, &plane, a.keep, a.name.as_deref()))
             },

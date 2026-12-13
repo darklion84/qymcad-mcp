@@ -38,8 +38,10 @@ impl Operand {
     fn resolve(self, session: &Session) -> Result<MeasureOperand, String> {
         Ok(match self {
             Self::Point { point } => MeasureOperand::Point(point),
-            Self::Face { body, face } => MeasureOperand::Face { body: body.resolve(session)?, selection: face.resolve(session)? },
-            Self::Edge { body, edge, at } => MeasureOperand::Edge { body: body.resolve(session)?, selection: edge.resolve(session)?, at },
+            Self::Face { body, face } => MeasureOperand::Face { body: body.resolve_body(session)?, selection: face.resolve(session)? },
+            Self::Edge { body, edge, at } => {
+                MeasureOperand::Edge { body: body.resolve_body(session)?, selection: edge.resolve(session)?, at }
+            }
         })
     }
 }
@@ -55,7 +57,7 @@ struct MeasureArgs {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![tool("measure", "Read-only native QymCAD measurement of one or two operands. Uses infinite support lines/planes/cylinders and full underlying circles even for arcs; this is not general trimmed B-rep minimum distance. Single edges report length (real arc span; splines labelled polyline_approximation); circles/arcs and cylinder faces report radius/diameter. Pairs support points, straight lines, circles/arcs, planes and cylinders; spline edges, cone/sphere/other faces and native fallback anchor pairs are refused. Circle pairs report centre distance; parallel cylinders report signed_axis_clearance (axis gap minus radii, possibly negative), never wall distance. Angles are acute unsigned. Use edge at:start|end|mid|center to measure from a point. Results use full-precision world mm and degrees with resolved current ids; the app displays active-context coordinates, so signed deltas may differ for a placed part while distance/angle do not. No area, mass or signed angles. A read may restore the derived face cache after open, adding faces/*.ron entries to the next save; recipe and B-reps do not change. Not allowed in batch.", |st, args: MeasureArgs| {
+    vec![tool("measure", "Read-only native QymCAD measurement of one or two operands. Uses infinite support lines/planes/cylinders and full underlying circles even for arcs; this is not general trimmed B-rep minimum distance. Single edges report length (real arc span; splines labelled polyline_approximation); circles/arcs and cylinder faces report radius/diameter. Pairs support points, straight lines, circles/arcs, planes and cylinders; spline edges and cone/sphere/other faces are refused. Circle pairs report rim gap (circle_rims); parallel cylinders report wall gap (cylinder_walls), never negative. Angles are acute unsigned. Use edge at:start|end|mid|center to measure from a point. Results use full-precision world mm and degrees with resolved current ids; the app displays active-context coordinates, so signed deltas may differ for a placed part while distance/angle do not. No area, mass or signed angles. Not allowed in batch.", |st, args: MeasureArgs| {
         let session = st.doc()?;
         let a = args.a.resolve(session)?;
         let b = args.b.map(|operand| operand.resolve(session)).transpose()?;

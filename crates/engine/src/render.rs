@@ -79,7 +79,10 @@ pub const RENDER_BACKGROUND: [u8; 3] = [246, 247, 249];
 
 #[allow(unused_variables)]
 impl Session {
-    // PORT-STUB
+    // PORT-STUB: QymCAD 0.2 has a public windowless CPU renderer, crate `qymcad-raster` (`view.rs:29`
+    // `picture_of_view`, `view.rs:62` `thumbnail`, `CpuRenderer`, `Picture::png`) fed by `qymcad_scene::scene_of` as
+    // the app's `qymcad/src/scene.rs:196-216` does; that crate is not a dependency of this workspace (absent from
+    // Cargo.lock) and step 4b adds none. Taking it is one package of the same git tag (its own dependencies are locked).
     /// Render with opt-in visibility filtering; explicitly selected hidden bodies are refused.
     /// Precondition: the current thread must not hold the kernel gate (F-069/F-073).
     pub fn render_visible(&self, view: View, width: u32, height: u32, bodies: Option<&[Id]>, visible_only: bool) -> Result<Rendered> {

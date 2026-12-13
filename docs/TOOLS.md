@@ -2933,6 +2933,33 @@ Translate or rotate a body using native Move. Give at least one of dx/dy/dz (par
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "MoveAxis": {
       "enum": [
         "x",
@@ -2945,13 +2972,6 @@ Translate or rotate a body using native Move. Give at least one of dx/dy/dz (par
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
         "number",
-        "string"
-      ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
         "string"
       ]
     },
@@ -2991,7 +3011,7 @@ Translate or rotate a body using native Move. Give at least one of dx/dy/dz (par
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -5513,7 +5533,7 @@ Span a surface over boundary edges into a NEW one-face SHEET, as the app's Patch
 
 ## linear_array
 
-Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `second` direction (a grid). The result is one body holding every copy, including all existing holes and cuts. QymCAD has no single-feature pattern. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `second` direction (a grid). The result is one body holding every copy, including all existing holes and cuts. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
@@ -5547,17 +5567,37 @@ Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `s
       ],
       "type": "object"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
         "number",
-        "string"
-      ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
         "string"
       ]
     }
@@ -5567,7 +5607,7 @@ Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `s
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -5622,22 +5662,42 @@ Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `s
 
 ## circular_array
 
-Copy the WHOLE body `count` times about an axis (default world Z), including all existing holes and cuts. The result is one body. QymCAD has no single-feature pattern. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
+Copy the WHOLE body `count` times about an axis (default world Z), including all existing holes and cuts. The result is one body. QymCAD's feature pattern is not exposed here. For repeated holes, add circles at expression-driven centres in one sketch, then extrude with op=cut and through=true; this repeats the cut without copying the stock. Returns the new body id (now the part's current body); earlier face/edge ids are stale: call topology again.
 
 ```json
 {
   "$defs": {
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
         "number",
-        "string"
-      ]
-    },
-    "ObjRef": {
-      "description": "An object id or the name it was given.",
-      "type": [
-        "integer",
         "string"
       ]
     }
@@ -5647,7 +5707,7 @@ Copy the WHOLE body `count` times about an axis (default world Z), including all
     "angle": {
       "$ref": "#/$defs/Num",
       "default": 360.0,
-      "description": "Degrees, (0, 360] (default 360). An angle of 359.9° or more counts as a full turn: copies 360/count apart.\nA smaller angle spaces them angle/count apart, so the last copy is at angle·(count−1)/count (QymCAD's rule)."
+      "description": "Degrees, (0, 360] (default 360). 360 is a full turn: copies 360/count apart. A smaller angle is the span:\ncopies angle/(count−1) apart, the last one at the angle (QymCAD's rule)."
     },
     "axis": {
       "anyOf": [
@@ -5678,7 +5738,7 @@ Copy the WHOLE body `count` times about an axis (default world Z), including all
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -5801,7 +5861,7 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -5823,7 +5883,7 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
     },
     "plane": {
       "$ref": "#/$defs/PlaneArg",
-      "description": "\"XY\", \"XZ\", \"YZ\", {\"plane\": <datum plane>} or {\"body\": <body>, \"face\": <planar face id>}."
+      "description": "\"XY\", \"XZ\", \"YZ\", {\"plane\": <datum plane>} or {\"body\": <body>, \"face\": <planar face id>} of the mirrored body."
     }
   },
   "required": [
@@ -6809,6 +6869,33 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
       ],
       "type": "string"
     },
+    "BodyArg": {
+      "anyOf": [
+        {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "node",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A current body addressed by feature id, output slot, or name."
+    },
     "Num": {
       "description": "Number (mm or degrees) or parameter expression, e.g. `\"w/2\"` (keeps the part parametric).",
       "type": [
@@ -6889,7 +6976,7 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
     "body": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObjRef"
+          "$ref": "#/$defs/BodyArg"
         },
         {
           "type": "null"
@@ -6921,7 +7008,7 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
     },
     "plane": {
       "$ref": "#/$defs/SplitPlaneArg",
-      "description": "Cutting plane: XY (+Z), XZ (+Y), YZ (+X), {\"plane\":<datum id/name>} or {\"body\":<id/name>,\"face\":<one planar face selection>}."
+      "description": "Cutting plane: XY (+Z), XZ (+Y), YZ (+X), {\"plane\":<datum id/name>} or {\"body\":<id/name>,\"face\":<one planar face selection>} on the split body itself."
     }
   },
   "required": [
@@ -7637,7 +7724,7 @@ Undo the last successful modelling tool call in this document, returning undone.
 
 ## rename
 
-Rename exactly one native feature, sketch, body, Part or joint label without rebuilding geometry. Part/joint references are typed and names resolve only within their kind. Returns target.kind/id, previous_name, stored name, localised display_name, changed and duplicates (other ids sharing the label). Duplicate text refs require an id. A same-name request changes nothing. Later batch steps may use the new name. Body reporting preserves name (the existing feature/import label) and adds body_name for the native body label.
+Rename exactly one native feature, sketch, body or Part label without rebuilding geometry; a sketch and its timeline node share one label. Part/joint references are typed and names resolve only within their kind. Returns target.kind/id, previous_name, stored name, localised display_name, changed and duplicates (other ids sharing the label). Duplicate text refs require an id. A same-name request changes nothing. Later batch steps may use the new name. Body reporting preserves name (the existing feature/import label) and adds body_name for the native body label.
 
 ```json
 {
@@ -7686,7 +7773,7 @@ Rename exactly one native feature, sketch, body, Part or joint label without reb
           "properties": {
             "feature": {
               "$ref": "#/$defs/ObjRef",
-              "description": "Timeline feature id/name, including a sketch's timeline node. Changes only its timeline label."
+              "description": "Timeline feature id/name, including a sketch's timeline node, which renames its sketch too."
             }
           },
           "required": [
@@ -7699,7 +7786,7 @@ Rename exactly one native feature, sketch, body, Part or joint label without reb
           "properties": {
             "sketch": {
               "$ref": "#/$defs/ObjRef",
-              "description": "Sketch id/name. Changes only Sketch.name, leaving its timeline label unchanged."
+              "description": "Sketch id/name. Its timeline node takes the same name."
             }
           },
           "required": [
@@ -7738,7 +7825,7 @@ Rename exactly one native feature, sketch, body, Part or joint label without reb
           "properties": {
             "joint": {
               "$ref": "#/$defs/JointRef",
-              "description": "Native joint id or unique joint name. Changes only its joint label."
+              "description": "Native joint id or unique joint name. Refused: QymCAD 0.2 cannot rename a joint."
             }
           },
           "required": [
@@ -7770,7 +7857,7 @@ Rename exactly one native feature, sketch, body, Part or joint label without reb
 
 ## appearance
 
-Set a current body's saved visibility and/or lineage colour without dirtying nodes or rebuilding geometry. Requires visible or color. Visibility belongs to this body id; colour follows its lineage root. color omitted = unchanged, [r,g,b] integer bytes 0..=255 = manual, null = native reset. Returns body {id,name,body_name}, lineage_root, visible, color_rgb, color_source (manual if the root has a map entry, even for palette-equal RGB; otherwise palette), scope {visibility:body,color:lineage}, changed. Consumed bodies, sketches, datums and unresolved/ambiguous refs are refused. Render and export include hidden current bodies by default; visible_only=true filters them and refuses explicitly selected hidden bodies. STEP/3MF/GLB export body and imported override colours; STL/OBJ and render retain their existing shading.
+Set a current body's saved visibility and/or its Part's colour without dirtying nodes or rebuilding geometry. Requires visible or color. Visibility belongs to this body id; colour belongs to its Part and all its bodies. color omitted = unchanged, [r,g,b] integer bytes 0..=255 = manual, null = native reset. Returns body {id,name,body_name}, lineage_root (the Part), visible, color_rgb, color_source (manual if the Part has a colour entry, even for palette-equal RGB; otherwise palette), scope {visibility:body,color:part}, changed. Consumed bodies, sketches, datums and unresolved/ambiguous refs are refused. Export refuses hidden bodies unless visible_only=true. STEP/3MF/GLB export Part colours; STL/OBJ and render retain their existing shading.
 
 ```json
 {
@@ -7790,7 +7877,7 @@ Set a current body's saved visibility and/or lineage colour without dirtying nod
       "description": "Current, unconsumed body id/name. Sketches and datums are refused."
     },
     "color": {
-      "description": "Omitted leaves colour unchanged; [r,g,b] strictly integer bytes 0..=255 sets manual lineage colour; explicit null resets to the native palette. Imported face/triangle colours are kept.",
+      "description": "Omitted leaves colour unchanged; [r,g,b] strictly integer bytes 0..=255 sets the manual colour of the body's Part; explicit null resets to the native palette. Imported face/triangle colours are kept.",
       "items": {
         "maximum": 255,
         "minimum": 0,
@@ -9002,7 +9089,7 @@ Preview what a part-local face or edge selection resolves to on a body right now
 
 ## measure
 
-Read-only native QymCAD measurement of one or two operands. Uses infinite support lines/planes/cylinders and full underlying circles even for arcs; this is not general trimmed B-rep minimum distance. Single edges report length (real arc span; splines labelled polyline_approximation); circles/arcs and cylinder faces report radius/diameter. Pairs support points, straight lines, circles/arcs, planes and cylinders; spline edges, cone/sphere/other faces and native fallback anchor pairs are refused. Circle pairs report centre distance; parallel cylinders report signed_axis_clearance (axis gap minus radii, possibly negative), never wall distance. Angles are acute unsigned. Use edge at:start|end|mid|center to measure from a point. Results use full-precision world mm and degrees with resolved current ids; the app displays active-context coordinates, so signed deltas may differ for a placed part while distance/angle do not. No area, mass or signed angles. A read may restore the derived face cache after open, adding faces/*.ron entries to the next save; recipe and B-reps do not change. Not allowed in batch.
+Read-only native QymCAD measurement of one or two operands. Uses infinite support lines/planes/cylinders and full underlying circles even for arcs; this is not general trimmed B-rep minimum distance. Single edges report length (real arc span; splines labelled polyline_approximation); circles/arcs and cylinder faces report radius/diameter. Pairs support points, straight lines, circles/arcs, planes and cylinders; spline edges and cone/sphere/other faces are refused. Circle pairs report rim gap (circle_rims); parallel cylinders report wall gap (cylinder_walls), never negative. Angles are acute unsigned. Use edge at:start|end|mid|center to measure from a point. Results use full-precision world mm and degrees with resolved current ids; the app displays active-context coordinates, so signed deltas may differ for a placed part while distance/angle do not. No area, mass or signed angles. Not allowed in batch.
 
 ```json
 {

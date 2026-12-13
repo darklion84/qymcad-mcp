@@ -181,13 +181,72 @@ impl Session {
         Err(Error::NotPorted("part_select"))
     }
 
-    // PORT-STUB
+    /// A joint by id, or by its unique stored or shown name.
     pub fn resolve_joint(&self, joint: &JointRef) -> Result<Id> {
-        Err(Error::NotPorted("resolve_joint"))
+        let read = self.native.read();
+        let doc = read.doc();
+        match joint {
+            JointRef::Id(id) => doc
+                .joints()
+                .iter()
+                .any(|j| j.id.raw() == *id)
+                .then_some(*id)
+                .ok_or_else(|| Error::Assembly(format!("no joint with id {id}"))),
+            JointRef::Name(name) => {
+                if let Ok(id) = name.trim().parse::<Id>() {
+                    return self.resolve_joint(&JointRef::Id(id));
+                }
+                let shown = |j: &qymcad_doc::JointRec| {
+                    crate::session::words().name(&qymcad_doc::display_name(&doc, qymcad_doc::AnyId::Joint(j.id)))
+                };
+                let mut ids: Vec<Id> = doc.joints().iter().filter(|j| shown(j) == name.trim()).map(|j| j.id.raw()).collect();
+                ids.sort_unstable();
+                match ids.as_slice() {
+                    [id] => Ok(*id),
+                    [] => Err(Error::Assembly(format!("no joint named '{name}'"))),
+                    _ => Err(Error::Assembly(format!("several joints are named '{name}' ({ids:?}); use the joint id"))),
+                }
+            }
+        }
     }
 
-    // PORT-STUB
+    /// A Part by id, by its unique shown name, or the root.
     pub fn resolve_part(&self, part: &PartRef) -> Result<Id> {
-        Err(Error::NotPorted("resolve_part"))
+        let read = self.native.read();
+        let doc = read.doc();
+        let components = doc.components();
+        let id = match part {
+            PartRef::Root { root: true } => return Ok(components.root().raw()),
+            PartRef::Root { root: false } => return Err(Error::Assembly("part root selector must be true".into())),
+            PartRef::Id(id) => *id,
+            PartRef::Name(name) => {
+                if let Ok(id) = name.trim().parse::<Id>() {
+                    return self.resolve_part(&PartRef::Id(id));
+                }
+                let shown = |c: &qymcad_doc::ComponentRec| {
+                    crate::session::words().name(&qymcad_doc::display_name(&doc, qymcad_doc::AnyId::Component(c.id)))
+                };
+                let mut found: Vec<Id> = components
+                    .store()
+                    .iter()
+                    .filter(|c| c.kind == qymcad_doc::ComponentKind::Part && shown(c) == name.trim())
+                    .map(|c| c.id.raw())
+                    .collect();
+                found.sort_unstable();
+                match found.as_slice() {
+                    [id] => *id,
+                    [] => return Err(Error::Assembly(format!("no part named '{name}'"))),
+                    _ => return Err(Error::Assembly(format!("several parts are named '{name}' ({found:?}); use the part id"))),
+                }
+            }
+        };
+        let component =
+            components.store().iter().find(|c| c.id.raw() == id).ok_or_else(|| Error::Assembly(format!("no part with id {id}")))?;
+        if component.kind != qymcad_doc::ComponentKind::Part {
+            return Err(Error::Assembly(format!(
+                "component {id} is a nested assembly; nested assembly editing is not supported in package A"
+            )));
+        }
+        Ok(id)
     }
 }

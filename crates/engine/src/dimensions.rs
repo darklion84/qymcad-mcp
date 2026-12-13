@@ -207,6 +207,9 @@ impl Session {
                     vec![("height".into(), field(FeatureField::Distance)), ("down".into(), field(FeatureField::SecondDistance))]
                 }
                 FeatureKind::Fillet(_) => vec![("radius".into(), field(FeatureField::Radius)), ("r".into(), field(FeatureField::Radius))],
+                FeatureKind::LinearArray(_) | FeatureKind::CircularArray(_) | FeatureKind::Move(_) | FeatureKind::SplitBody(_) => {
+                    crate::copies_keys::copy_keys(&node.kind).into_iter().map(|(name, key)| (name, field(key))).collect()
+                }
                 kind => match DatumRec::held_by(kind) {
                     Some(datum @ DatumRec::Plane(_)) => [
                         ("dist", DatumNumber::Offset),
@@ -336,6 +339,9 @@ impl Session {
             }
             (FeatureKind::Hole(_), Diameter | HoleDepth | SecondDiameter | SecondDepth) if evaluated <= 0.0 => {
                 return Err(Error::Invalid(format!("{label} must be positive, got {evaluated}")));
+            }
+            (FeatureKind::LinearArray(_) | FeatureKind::CircularArray(_), Count(_) | Angle) => {
+                crate::copies_keys::check_copy_input(&node.kind, value.field, evaluated, &number)?;
             }
             (FeatureKind::Primitive(spec), _) => {
                 let (kind, fields) = crate::primitive::primitive_fields(&spec.shape);

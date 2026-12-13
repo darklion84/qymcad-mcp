@@ -105,7 +105,7 @@ impl Session {
         })
     }
 
-    fn boolean_piece_names(&self, feature: Id, count: usize, requested: Option<&[String]>) -> Result<Vec<String>> {
+    pub(crate) fn boolean_piece_names(&self, feature: Id, count: usize, requested: Option<&[String]>) -> Result<Vec<String>> {
         if requested.is_some_and(|names| names.len() != count) {
             return Err(Error::Invalid(format!("piece_names needs exactly {count} names for the result")));
         }

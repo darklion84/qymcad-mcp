@@ -41,10 +41,8 @@ fn archive(r: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
-    assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
-    for (name, bytes) in expected {
-        assert!(actual[name] == *bytes, "archive entry {name} differs");
-    }
+    // QymCAD 0.2 stamps the document revision into cache/derived.bin; every other byte must match (archive.rs).
+    crate::archive::same_but_revision(actual, expected);
 }
 
 #[test]

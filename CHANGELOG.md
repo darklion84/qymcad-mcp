@@ -75,6 +75,27 @@ All notable changes to this project are documented here. The format follows
   are refused, as are formulas in a dimensioned `ellipse_arc` and its `w`/`h`/`turn` edits (QymCAD 0.2 holds no end
   angle of an elliptical arc).
 - A call that changes nothing adds no undo step.
+- Port `linear_array`, `circular_array`, `mirror`, `move`, `split`, `measure`, `rename` and `appearance` to QymCAD
+  0.2. Their body arguments take output slots (`{"node": n, "slot": k}`) in arrays, mirror, move and split; measure,
+  rename and appearance find a piece by its name. `dimension_set` edits array `dx`/`dy`/`dz`/`count` (`dx2`…`count2`),
+  circular `count`/`angle`, Move `dx`/`dy`/`dz` and split `offset`.
+- **Incompatible:** a `circular_array` angle under a full turn is the span of the copies: QymCAD 0.2 spaces them
+  angle/(count−1) apart, the last one at the angle (3 copies over 90° stand at 0°, 45°, 90°; 0.1.1: 0°, 30°, 60°).
+- **Incompatible:** a `mirror` or `split` plane given by a face must be a face of the body it acts on; QymCAD 0.2
+  reads the plane face on that body. A face of another body is refused as not available in QymCAD 0.2.
+- **Incompatible:** `split` pieces are the output slots of the split node, bottom to top along the plane normal; the
+  first piece has the node's id, the others `{"node", "slot"}`. In results a piece's `name` is its piece name.
+- **Incompatible:** colour belongs to a Part in QymCAD 0.2. `appearance` colour applies to every body of the body's
+  Part; `lineage_root` is the Part id and `scope.color` is `"part"` (0.1.1: per lineage root body). `color_source`
+  says `manual` for a Part colour (the port said `part_override`).
+- **Incompatible:** renaming a sketch renames its timeline node, and renaming a sketch's node renames the sketch (one
+  name, as the app's rename does); 0.1.1 kept them apart. A typed name is shown as typed, never looked up as a
+  localisation key, and an automatic body name's `previous_name` is the shown name ("Body 1"). Joints cannot be
+  renamed in QymCAD 0.2 and are refused.
+- **Incompatible:** `measure` uses QymCAD 0.2's ruler: every pair of points, lines, circles, planes and cylinders
+  has a value (0.1.1 refused circle–plane, line–circle and similar pairs); circle pairs read the gap of the rims
+  (`circle_rims`) and cylinder pairs the gap of the walls (`cylinder_walls`), never negative (0.1.1: centre distance
+  and signed axis clearance).
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

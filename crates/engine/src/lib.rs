@@ -7,6 +7,7 @@ mod appearance;
 mod assembly;
 mod body_boolean;
 mod body_id;
+mod copies_keys;
 pub use body_id::BodyId;
 mod datum_axis;
 mod datum_point;

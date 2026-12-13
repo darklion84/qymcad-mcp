@@ -138,13 +138,13 @@ impl SplitPlaneArg {
             Self::Base(base) => PlaneRef::Base(*base),
             Self::Datum { plane } => PlaneRef::Plane(plane.resolve(session)?),
             Self::Face { body, face } => {
-                let body = body.resolve(session)?;
+                let body = body.resolve_body(session)?;
                 let selection = face.resolve(session)?;
-                let (_, faces) = session.select(Some(body), Element::Faces, &selection).map_err(err)?;
+                let (body, faces, _) = session.select_body(Some(body), Element::Faces, &selection).map_err(err)?;
                 if faces.len() != 1 {
                     return Err(format!("split plane must select exactly one planar face; matched {}", faces.len()));
                 }
-                PlaneRef::Face { body: body.into(), face: faces[0] }
+                PlaneRef::Face { body, face: faces[0] }
             }
         })
     }
@@ -155,8 +155,8 @@ impl SplitPlaneArg {
 struct SplitArgs {
     /// Source body id or name. Default: the current unconsumed body. Use an explicit body after a split.
     #[serde(default)]
-    body: Option<ObjRef>,
-    /// Cutting plane: XY (+Z), XZ (+Y), YZ (+X), {"plane":<datum id/name>} or {"body":<id/name>,"face":<one planar face selection>}.
+    body: Option<BodyArg>,
+    /// Cutting plane: XY (+Z), XZ (+Y), YZ (+X), {"plane":<datum id/name>} or {"body":<id/name>,"face":<one planar face selection>} on the split body itself.
     plane: SplitPlaneArg,
     /// Offset in mm along the operation plane's normal (number or expression). Default 0; XZ points along +Y.
     #[serde(default = "zero")]

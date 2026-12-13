@@ -115,10 +115,8 @@ fn archive(c: &mut Client, path: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 fn same_archive(actual: &BTreeMap<String, Vec<u8>>, expected: &BTreeMap<String, Vec<u8>>) {
-    assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
-    for (name, bytes) in expected {
-        assert!(actual[name] == *bytes, "archive entry {name} differs");
-    }
+    // QymCAD 0.2 stamps the document revision into cache/derived.bin; every other byte must match (archive.rs).
+    crate::archive::same_but_revision(actual, expected);
 }
 
 #[test]
@@ -142,9 +140,11 @@ fn e1_stdio_three_targets_exact_results_and_body_name_compatibility() {
     result(c.rename("sketch", sketch.clone(), "drawing"), "sketch", &sketch, ["profile", "drawing", "drawing"], true, json!([]));
     let drawing = c.ok("doc_info", json!({}));
     assert_eq!(drawing["sketches"][0]["name"], "drawing");
-    assert_eq!(node(&drawing, &sketch)["name"], "profile");
+    // QymCAD 0.2 renames a sketch and its timeline node in one step (STAGE4B decision 4).
+    assert_eq!(node(&drawing, &sketch)["name"], "drawing");
     assert_eq!(drawing["bodies"], feature["bodies"]);
-    result(c.rename("body", body.clone(), "Housing"), "body", &body, ["name-body#1", "Housing", "Housing"], true, json!([]));
+    // QymCAD 0.2 stores no text for an automatic body name (Name::Auto); the previous name is the shown one.
+    result(c.rename("body", body.clone(), "Housing"), "body", &body, ["Body 1", "Housing", "Housing"], true, json!([]));
     let housing = c.ok("doc_info", json!({}));
     assert_eq!(housing["bodies"][0]["body_name"], "Housing");
     assert_eq!(c.ok("topology", json!({"body":"Housing"}))["body_name"], "Housing");
@@ -195,10 +195,19 @@ fn e1_stdio_duplicates_localisation_and_ambiguous_target() {
     result(c.rename("feature", datum.clone(), "same"), "feature", &datum, ["second", "same", "same"], true, json!([body]));
     let error = c.refuse_unchanged("rename", json!({"target":{"feature":"same"},"name":"other"}));
     assert!(error.contains("several objects") && error.contains("use the id"), "{error}");
-    result(c.rename("feature", datum.clone(), "feat-name-shell"), "feature", &datum, ["same", "feat-name-shell", "Shell"], true, json!([]));
-    assert_eq!(node(&c.ok("doc_info", json!({})), &datum)["name"], "Shell");
+    // QymCAD 0.2 shows a typed name as typed, never looked up as a localisation key (qymcad-phrase DisplayName::Given).
     result(
-        c.rename("feature", json!("Shell"), "finished"),
+        c.rename("feature", datum.clone(), "feat-name-shell"),
+        "feature",
+        &datum,
+        ["same", "feat-name-shell", "feat-name-shell"],
+        true,
+        json!([]),
+    );
+    assert_eq!(node(&c.ok("doc_info", json!({})), &datum)["name"], "feat-name-shell");
+    c.refuse_unchanged("rename", json!({"target":{"feature":"Shell"},"name":"finished"}));
+    result(
+        c.rename("feature", json!("feat-name-shell"), "finished"),
         "feature",
         &datum,
         ["feat-name-shell", "finished", "finished"],
@@ -209,15 +218,14 @@ fn e1_stdio_duplicates_localisation_and_ambiguous_target() {
         c.rename("sketch", sketch.clone(), "feat-name-shell"),
         "sketch",
         &sketch,
-        ["profile", "feat-name-shell", "Shell"],
+        ["profile", "feat-name-shell", "feat-name-shell"],
         true,
         json!([]),
     );
-    for alias in ["feat-name-shell", "Shell"] {
-        let detail = c.ok("sketch_info", json!({"sketch":alias}));
-        assert_eq!(detail["id"], sketch);
-        assert_eq!(detail["name"], "Shell");
-    }
+    let detail = c.ok("sketch_info", json!({"sketch":"feat-name-shell"}));
+    assert_eq!(detail["id"], sketch);
+    assert_eq!(detail["name"], "feat-name-shell");
+    c.refuse_unchanged("sketch_info", json!({"sketch":"Shell"}));
 }
 
 #[test]
@@ -252,7 +260,10 @@ fn e1_stdio_same_name_skips_history_and_undo_restores_exact_label() {
 fn e1_stdio_renamed_aliases_work_immediately_and_after_open() {
     let (mut c, sketch, body) = fixture();
     result(c.rename("sketch", sketch.clone(), "drawing"), "sketch", &sketch, ["profile", "drawing", "drawing"], true, json!([]));
+    // The sketch's timeline node is the same label in QymCAD 0.2 (STAGE4B decision 4): renaming it renames the sketch.
     c.rename("feature", sketch.clone(), "sketch timeline");
+    c.refuse_unchanged("sketch_info", json!({"sketch":"drawing"}));
+    result(c.rename("sketch", sketch.clone(), "drawing"), "sketch", &sketch, ["sketch timeline", "drawing", "drawing"], true, json!([]));
     c.rename("feature", body.clone(), "Плита α # / :");
     c.rename("body", body.clone(), "Housing");
     let path = crate::scratch::path("e1-stdio-aliases.qcad");

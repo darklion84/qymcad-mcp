@@ -223,9 +223,14 @@ fn e2_stdio_cylinder_exact_fields_and_fallback_refusal() {
         measure(&mut c, json!({"point":[10,0,5]}), Some(cylinder)),
         json!({"distance_mm":6.0,"distance_kind":"point_cylinder_surface","resolved":[{},{"body":body,"face":cylinder_id}],"coordinate_frame":"world"})
     );
-    let error = c.refuse_unchanged("measure", json!({"a":rim,"b":face(&body,json!({"facing":"+z"}))}));
-    assert!(error.contains("at"), "{error}");
-    // Refusal creates no undo step: the last model operation is still extrude.
+    // QymCAD 0.2's ruler measures a circle against a plane (0.1.1 refused the pair): the rim lies in the top face's
+    // plane z=10, parallel to it, so the gap is 0 and the angle 0.
+    let top_id = selected(&mut c, &body, "faces", json!({"facing":"+z"}));
+    assert_eq!(
+        measure(&mut c, rim, Some(face(&body, json!({"facing":"+z"})))),
+        json!({"distance_mm":0.0,"distance_kind":"circle_support_plane","angle_deg":0.0,"angle_kind":"acute_unsigned","resolved":[{"body":body,"edge":rim_id},{"body":body,"face":top_id}],"coordinate_frame":"world"})
+    );
+    // Measuring creates no undo step: the last model operation is still extrude.
     assert_eq!(c.ok("undo", json!({}))["undone"]["tool"], "extrude");
 }
 

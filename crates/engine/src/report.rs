@@ -353,6 +353,12 @@ impl Session {
         let doc = read.doc();
         let derived = read.derived();
         let placement_fields = self.has_assembly_structure();
+        // A node with several outputs (split, body boolean pieces) names each piece by its own body label, as the old
+        // server's separate piece bodies were named; a one-output node's body carries the feature's name.
+        let mut outputs: BTreeMap<_, usize> = BTreeMap::new();
+        for (key, _) in derived.bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
+            *outputs.entry(key.node).or_default() += 1;
+        }
         derived
             .bodies()
             .iter()
@@ -378,14 +384,18 @@ impl Session {
                 BodyInfo {
                     id: key.node.raw(),
                     slot: key.slot.index,
-                    name: self.native_node_name(key.node),
+                    name: if key.slot.index > 0 || outputs.get(&key.node).is_some_and(|n| *n > 1) {
+                        self.body_name(*key)
+                    } else {
+                        self.native_node_name(key.node)
+                    },
                     owner_part: Some(body.owner.raw()),
                     world_transform: world.rows().values,
                     body_name: self.body_name(*key),
                     visible: doc.body_marks().visibility(BodyRef::from(*key)) == Visibility::Shown,
                     color_rgb: [color.r, color.g, color.b],
-                    // PORT-STUB: part override is observable, the distinction between manual and imported is not.
-                    color_source: if doc.colours().parts.contains_key(&body.owner) { "part_override" } else { "palette" },
+                    // QymCAD 0.2 keeps one manual colour per Part (`Colours::parts`); without it the Part shows its palette turn.
+                    color_source: if doc.colours().parts.contains_key(&body.owner) { "manual" } else { "palette" },
                     // PORT-STUB: a bare mesh has no exact solid volume.
                     volume,
                     sheet,

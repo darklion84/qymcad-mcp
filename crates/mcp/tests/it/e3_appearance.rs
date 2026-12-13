@@ -100,13 +100,13 @@ fn fixture() -> Fixture {
 fn volume(body: &Value, expected: f64) {
     assert!((body["volume_mm3"].as_f64().unwrap() - expected).abs() < 1e-6, "{body}; expected {expected}");
 }
-fn assert_appearance(actual: Value, identity: &Value, source: &Value, visible: bool, rgb: [u8; 3], color_source: &str, changed: bool) {
+fn assert_appearance(actual: Value, identity: &Value, part: &Value, visible: bool, rgb: [u8; 3], color_source: &str, changed: bool) {
     assert_eq!(
         actual,
         json!({
             "body":{"id":identity["id"],"name":identity["name"],"body_name":identity["body_name"]},
-            "lineage_root":source,"visible":visible,"color_rgb":rgb,"color_source":color_source,
-            "scope":{"visibility":"body","color":"lineage"},"changed":changed
+            "lineage_root":part,"visible":visible,"color_rgb":rgb,"color_source":color_source,
+            "scope":{"visibility":"body","color":"part"},"changed":changed
         })
     );
 }
@@ -142,13 +142,15 @@ fn next_id(bytes: &[u8]) -> (String, u64) {
 
 #[test]
 fn e3_stdio_set_reset_manual_palette_and_doc_info_exact() {
-    let Fixture { mut client, source, body, .. } = fixture();
+    let Fixture { mut client, body, .. } = fixture();
+    // QymCAD 0.2 colours Parts: the colour's owner is the body's Part (STAGE4B), not the lineage root body.
+    let part = client.ok("doc_info", json!({}))["active_component"].clone();
     let original = identity(&mut client, &body);
     assert_eq!(original["name"], "B");
     assert_appearance(
         client.ok("appearance", json!({"body":body,"visible":false,"color":[17,34,51]})),
         &original,
-        &source,
+        &part,
         false,
         [17, 34, 51],
         "manual",
@@ -163,19 +165,11 @@ fn e3_stdio_set_reset_manual_palette_and_doc_info_exact() {
     volume(&after, 10.0 * 20.0 * 4.0); // Prism = 800 mm³; appearance has no geometry effect.
                                        // Native palette at this body's index is [150,170,190], independently verified by
                                        // tasks/research-medE/appearance/src/main.rs and its retained rustc-run.log reset probe.
-    assert_appearance(
-        client.ok("appearance", json!({"body":"B","color":null})),
-        &original,
-        &source,
-        false,
-        [150, 170, 190],
-        "palette",
-        true,
-    );
+    assert_appearance(client.ok("appearance", json!({"body":"B","color":null})), &original, &part, false, [150, 170, 190], "palette", true);
     assert_appearance(
         client.ok("appearance", json!({"body":body,"color":[150,170,190]})),
         &original,
-        &source,
+        &part,
         false,
         [150, 170, 190],
         "manual",
@@ -185,14 +179,14 @@ fn e3_stdio_set_reset_manual_palette_and_doc_info_exact() {
     assert_appearance(
         client.ok("appearance", json!({"body":body,"color":[0,255,0]})),
         &original,
-        &source,
+        &part,
         false,
         [0, 255, 0],
         "manual",
         true,
     );
     assert_eq!(identity(&mut client, &body)["color_rgb"], json!([0, 255, 0]));
-    assert_appearance(client.ok("appearance", json!({"body":"B","visible":true})), &original, &source, true, [0, 255, 0], "manual", true);
+    assert_appearance(client.ok("appearance", json!({"body":"B","visible":true})), &original, &part, true, [0, 255, 0], "manual", true);
 }
 
 #[test]
@@ -248,7 +242,9 @@ fn e3_stdio_refusals_preserve_full_doc_topology_and_undo_depth() {
 
 #[test]
 fn e3_stdio_noop_adds_no_history_and_undo_restores_exact_archive() {
-    let Fixture { mut client, source, body, .. } = fixture();
+    let Fixture { mut client, body, .. } = fixture();
+    // QymCAD 0.2 colours Parts: the colour's owner is the body's Part (STAGE4B), not the lineage root body.
+    let part = client.ok("doc_info", json!({}))["active_component"].clone();
     let path = crate::scratch::path("e3-stdio-undo.qcad");
     let entries = archive(&mut client, &path);
     let before = client.snapshot();
@@ -256,7 +252,7 @@ fn e3_stdio_noop_adds_no_history_and_undo_restores_exact_archive() {
     assert_appearance(
         client.ok("appearance", json!({"body":body,"visible":false,"color":[17,34,51]})),
         &original,
-        &source,
+        &part,
         false,
         [17, 34, 51],
         "manual",
@@ -266,7 +262,7 @@ fn e3_stdio_noop_adds_no_history_and_undo_restores_exact_archive() {
     assert_appearance(
         client.ok("appearance", json!({"body":body,"visible":false,"color":[17,34,51]})),
         &original,
-        &source,
+        &part,
         false,
         [17, 34, 51],
         "manual",
@@ -275,14 +271,17 @@ fn e3_stdio_noop_adds_no_history_and_undo_restores_exact_archive() {
     assert_eq!(client.snapshot(), edited);
     assert_eq!(client.ok("undo", json!({}))["undone"]["tool"], "appearance");
     assert_eq!(client.snapshot(), before);
-    assert_eq!(archive(&mut client, &path), entries, "undo restores every archive entry, including flag and colour map");
+    // Undo restores every archive entry, including flag and colour map; QymCAD 0.2 stamps only the revision anew.
+    crate::archive::same_but_revision(&archive(&mut client, &path), &entries);
     assert_undo_sequence(&mut client, &["move", "extrude", "sketch_add", "sketch_create", "param_set"]);
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn e3_stdio_batch_late_failure_archive_rollback_and_successful_extrude() {
-    let Fixture { mut client, sketch, source, body } = fixture();
+    let Fixture { mut client, sketch, body, .. } = fixture();
+    // QymCAD 0.2 colours Parts: the colour's owner is the body's Part (STAGE4B), not the lineage root body.
+    let part = client.ok("doc_info", json!({}))["active_component"].clone();
     let path = crate::scratch::path("e3-stdio-batch.qcad");
     let entries = archive(&mut client, &path);
     let before = client.snapshot();
@@ -305,7 +304,7 @@ fn e3_stdio_batch_late_failure_archive_rollback_and_successful_extrude() {
     assert!(new_id > old_id);
     let restored = std::str::from_utf8(&after["document.ron"]).unwrap().replacen(&new_line, &old_line, 1);
     after.insert("document.ron".into(), restored.into_bytes());
-    assert_eq!(after, entries);
+    crate::archive::same_but_revision(&after, &entries);
     let original = identity(&mut client, &body);
     let batch = client.ok(
         "batch",
@@ -316,7 +315,7 @@ fn e3_stdio_batch_late_failure_archive_rollback_and_successful_extrude() {
     );
     assert_eq!(batch["ok"], true);
     assert_eq!(batch["steps"].as_array().unwrap().len(), 2);
-    assert_appearance(batch["steps"][0]["result"].clone(), &original, &source, false, [17, 34, 51], "manual", true);
+    assert_appearance(batch["steps"][0]["result"].clone(), &original, &part, false, [17, 34, 51], "manual", true);
     let second = batch["steps"][1]["result"]["body"].clone();
     let second_info = identity(&mut client, &second);
     volume(&second_info, 10.0 * 20.0 * 2.0); // New extrusion area × height = 400 mm³.

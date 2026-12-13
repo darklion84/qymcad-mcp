@@ -22,6 +22,15 @@ impl ObjRef {
         }
         .map_err(|e| e.to_string())
     }
+
+    /// A body by id or by name; a piece's name keeps its output slot.
+    pub fn resolve_body(&self, s: &Session) -> Result<BodyId, String> {
+        match self {
+            ObjRef::Id(id) => s.resolve_body(&id.to_string()),
+            ObjRef::Name(n) => s.resolve_body(n),
+        }
+        .map_err(|e| e.to_string())
+    }
 }
 
 /// A current body addressed by feature id, output slot, or name.
