@@ -354,7 +354,7 @@ impl Session {
         let native = read.derived().body(key).ok_or_else(|| unbuilt_body(key))?;
         let count = native.lines.iter().filter(|line| matches!(line.junction, qymcad_kernel_port::Junction::Sharp { lean: None })).count();
         Ok((count > 0 && sel.corner_filters() != (false, false) && !requires_both_signs(sel))
-            .then(|| format!("{count} edges have an uncertain corner direction")))
+            .then(|| format!("{count} {} an uncertain corner direction", if count == 1 { "edge has" } else { "edges have" })))
     }
 
     pub fn empty_corner_hint(&self, body: BodyId, sel: &Sel) -> Option<String> {
