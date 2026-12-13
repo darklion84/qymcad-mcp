@@ -33,10 +33,13 @@ impl Session {
         if !clones.is_empty() {
             return Err(Error::Assembly(format!("part {} is the source of clones {clones:?}; delete the clones first (F-154)", id.raw())));
         }
+        self.refuse_built_on_elsewhere(id)?;
         let bodies: Vec<_> = self.result_bodies().into_iter().filter(|b| b.owner_part == Some(id.raw())).map(|b| b.body_id()).collect();
         self.edit_group("part_delete", json!({"part": id.raw()}), |s| {
             let request = OpRequest::Assembly(AssemblyOp::Delete(DeleteComponent { component: id, dependents: Cascade::WithDependents }));
+            let reached = s.solved_poses();
             s.assembly_run(&request)?;
+            s.keep_solved_poses(reached)?;
             let read = s.native.read();
             let doc = read.doc();
             let left: Vec<_> = doc.connectors().iter().map(|c| c.id.raw()).collect();
@@ -62,5 +65,38 @@ impl Session {
                 "placements": s.placements(), "diagnostics": s.mechanism_health(), "changed": true,
             }))
         })
+    }
+
+    /// R5-4: the tree Delete with its dependents (`Cascade::WithDependents`) also takes what other Parts only READ of this
+    /// one (a projection of its edges, a sketch on its face, and all built on them); the app asks before it does. The
+    /// server refuses and names them: exactly what QymCAD's own question would list (`qymcad_ops::built_on`).
+    fn refuse_built_on_elsewhere(&self, id: qymcad_doc::Id<qymcad_doc::ComponentRec>) -> Result<()> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let taken = qymcad_ops::built_on(doc, &[AnyId::Component(id)]);
+        let taken_by = |node: &qymcad_doc::Node| {
+            taken.contains(&AnyId::Node(node.id)) || qymcad_doc::held_by(&node.kind).is_some_and(|held| taken.contains(&held))
+        };
+        // A sketch that stays but loses curves it holds (a projection of the Part's edges) is named with them.
+        let sketches: std::collections::BTreeSet<_> = taken.iter().filter_map(|record| doc.sketch_of(*record)).collect();
+        let loses = |node: &qymcad_doc::Node| matches!(node.kind, qymcad_doc::FeatureKind::Sketch(sketch) if sketches.contains(&sketch));
+        let listed: Vec<String> = doc
+            .timeline()
+            .in_order()
+            .filter(|node| taken_by(node) || loses(node))
+            .map(|node| {
+                let part = crate::session::words().name(&qymcad_doc::display_name(&doc, AnyId::Component(node.part)));
+                let what = if taken_by(node) { "" } else { "the curves it takes from it in sketch " };
+                format!("{what}{} ({}) in Part {part}", self.native_node_name(node.id), node.id.raw())
+            })
+            .collect();
+        if taken.is_empty() {
+            return Ok(());
+        }
+        let listed = if listed.is_empty() { format!("{} records", taken.len()) } else { listed.join(", ") };
+        Err(Error::Assembly(format!(
+            "other Parts build on Part {}: {listed}; QymCAD 0.2 would delete them with it, so part_delete is refused and the document is unchanged; delete or rebuild those first (feature_delete), then delete the Part",
+            id.raw()
+        )))
     }
 }

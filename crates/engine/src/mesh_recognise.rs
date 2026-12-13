@@ -81,7 +81,7 @@ impl Session {
         simplify: &Num,
         name: Option<&str>,
     ) -> Result<(MeshRecogniseResult, Rebuild)> {
-        let source = self.body_or_current(body.map(BodyId::from))?;
+        let source = self.default_body(body.map(BodyId::from), Sheetness::Mesh)?;
         let source = self.require_current_body(source.into())?;
         let triangles = {
             let read = self.native.read();

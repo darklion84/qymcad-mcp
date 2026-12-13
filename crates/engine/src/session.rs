@@ -82,6 +82,9 @@ pub struct Session {
     /// Shell and solid counts of current solid bodies, read with the volumes (sealed-void diagnostic).
     pub(crate) shells: BTreeMap<qymcad_rebuild::BodyKey, (u32, u32)>,
     pub(crate) volume_revision: Option<DocRev>,
+    /// The display build each body was measured on ([`Session::refresh_volumes`]): a body whose build is the very same
+    /// after a revision that did not touch it (a placement, a navigation, a new Part) keeps its measurements.
+    pub(crate) measured_builds: BTreeMap<qymcad_rebuild::BodyKey, crate::report::MeasuredBuild>,
 }
 
 impl fmt::Debug for Session {
@@ -128,6 +131,7 @@ impl Session {
             body_bounds: BTreeMap::new(),
             shells: BTreeMap::new(),
             volume_revision: None,
+            measured_builds: BTreeMap::new(),
         };
         session.settle()?;
         Ok(session)

@@ -225,6 +225,7 @@ impl Session {
         }
         // QymCAD 0.2 writes the shown set (`export_set`): the shown bodies left out of the list are hidden for the write
         // by the tree's own visibility request and the step is taken back after it, whatever the write did.
+        self.refuse_clone_repeats(if bodies.is_some() { &listed } else { &eligible })?;
         let others: Vec<BodyKey> = eligible.into_iter().filter(|key| bodies.is_some() && !listed.contains(key)).collect();
         let stage = Scratch::in_dir(self.scratch.path())?;
         let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
@@ -232,6 +233,32 @@ impl Session {
         ordinary_file(path)?;
         publish_staged(&staged, path, None)?;
         Ok(report)
+    }
+
+    /// R5-1: QymCAD 0.2 writes a body of a clone written beside its source as the first written body of the source
+    /// (`qymcad-session/src/export.rs` `repeated`, the STEP writer alike): right one to one, wrong for a source of several
+    /// bodies. Such a set is refused before anything is written.
+    fn refuse_clone_repeats(&self, written: &[BodyKey]) -> Result<()> {
+        let read = self.native.read();
+        let doc = read.doc();
+        let derived = read.derived();
+        let owner = |key: &BodyKey| derived.body(*key).map(|body| body.owner);
+        for key in written {
+            let Some(FeatureKind::Instance(instance)) = doc.node(key.node).map(|node| &node.kind) else { continue };
+            let of_source = written.iter().filter(|other| owner(other) == Some(instance.source)).count();
+            let of_clone = written.iter().filter(|other| other.node == key.node).count();
+            let outputs = derived.bodies().iter().filter(|(other, body)| other.node == key.node && body.consumed_by.is_none()).count();
+            if of_source == 0 || (of_source == 1 && of_clone == 1 && outputs == 1) {
+                continue;
+            }
+            let name = |part| words().name(&display_name(&doc, AnyId::Component(part)));
+            let clone = owner(key).map(name).unwrap_or_default();
+            return Err(Error::Invalid(format!(
+                "Part {clone} is a clone of Part {}, which has several bodies, and both are in this export: QymCAD 0.2 writes every body of such a clone as the first body of its source, so the file would be wrong; nothing was written and the document is unchanged. Make the copy with part_copy instead of part_instance, or export the clone and its source separately (bodies)",
+                name(instance.source)
+            )));
+        }
+        Ok(())
     }
 
     /// Write the shown bodies into private staging.

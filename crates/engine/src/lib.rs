@@ -45,6 +45,8 @@ mod reorder;
 mod report;
 mod revolve;
 mod rollback;
+#[cfg(test)]
+mod round_d1_tests;
 mod selection;
 mod session;
 mod sheet_joins;

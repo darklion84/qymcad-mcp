@@ -6,7 +6,7 @@
 use crate::assembly::{AnchorPick, AssemblyJointKind, JointAnchor, JointCreate, JointMode, JointRef, JointSlot, LimitEdit};
 use crate::error::{Error, Result};
 use crate::mechanism::{free_slots, joint_key, kind_name, slot_name, wire};
-use crate::session::Session;
+use crate::session::{words, Session};
 use crate::sketch::BaseName;
 use crate::topology::{EdgeKind, Element, FaceKind};
 use crate::value::Num;
@@ -18,16 +18,21 @@ use qymcad_doc::{
 use qymcad_math::{Frame3, Vec3};
 use qymcad_ops::{
     as_built_hold, slot_frees, slot_motion, AnchorAsk, AssemblyOp, Batch, BatchStep, ConnectorPick, DerivedFacts, NewConnector, NewJoint,
-    OpRequest, SetValue, StepDoes, ValueOp, WorldFrames,
+    OpRequest, PullMechanism, SetValue, StepDoes, ValueOp, WorldFrames,
 };
 use qymcad_rebuild::BodyKey;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Angle drives and limits outside (-180, 180] with their values, by joint, slot and role.
+pub(crate) type OutOfTurn = BTreeMap<(NativeId<JointRec>, qymcad_doc::JointSlot, SlotRole), f64>;
 
 /// A resolved anchor: the Part it stands in, what it stands on, and its frame in the world as last built.
 struct Anchored {
     owner: NativeId<ComponentRec>,
     anchor: ConnectorAnchor,
     frame: Frame3,
+    facing: ConnectorFacing,
 }
 
 impl Anchored {
@@ -36,21 +41,50 @@ impl Anchored {
             owner: self.owner,
             anchor: self.anchor.clone(),
             point: AttachPoint::Middle,
-            facing: ConnectorFacing::AsAnchor,
+            facing: self.facing,
             secondary: SecondaryAxis::Derived,
             life: ConnectorLife::OfJoint,
         })
+    }
+
+    /// The connector's normal reversed, as the app's facing switch turns it: half a turn about its X
+    /// (`qymcad-rebuild/src/anchors.rs:179`), so its Y and Z point the other way.
+    fn reversed(self) -> Self {
+        let frame = Frame3 { origin: self.frame.origin, x: self.frame.x, y: self.frame.y.reversed() };
+        Self { frame, facing: ConnectorFacing::Reversed, ..self }
     }
 }
 
 /// The F-158 rule of the 0.1.1 server, kept: a turn reads in (-180, 180], so a drive or a bound outside never matches
 /// its reading.
 fn angle_in_range(joint: &str, what: &str, value: f64) -> Result<()> {
-    if value > -180.0 && value <= 180.0 {
+    if in_turn(value) {
+        return Ok(());
+    }
+    Err(Error::Assembly(format!("{}; nothing was changed", out_of_turn(&format!("{joint} angle"), what, value))))
+}
+
+fn in_turn(value: f64) -> bool {
+    value > -180.0 && value <= 180.0
+}
+
+fn out_of_turn(angle: &str, what: &str, value: f64) -> String {
+    format!(
+        "{angle} {what} {} is outside (-180, 180] degrees: the reading of a turn lies in (-180, 180], so it would disagree (F-158)",
+        wire(value)
+    )
+}
+
+/// The kinds the server makes are the kinds it edits: a joint of another kind (a file from the app) has slots
+/// joint_set and joint_limits do not name, and a result read from another slot would misreport the edit.
+fn editable_kind(joint: &JointRec) -> Result<()> {
+    if matches!(joint.kind, JointKind::Rigid | JointKind::Slider | JointKind::Revolute) {
         return Ok(());
     }
     Err(Error::Assembly(format!(
-        "{joint} angle {what} {value} is outside (-180, 180] degrees: the reading of a turn lies in (-180, 180], so it would disagree (F-158); nothing was changed"
+        "joint {} is a {} joint: joint_set and joint_limits edit only a slider's offset and a revolute's angle; nothing was changed; edit this joint in the QymCAD app",
+        joint.id.raw(),
+        kind_name(joint.kind)
     )))
 }
 
@@ -77,26 +111,34 @@ impl Session {
         };
         self.check_create_arguments(o)?;
         let a = self.anchored(&o.a, o.kind)?;
-        let b = self.anchored(&o.b, o.kind)?;
+        let mut b = self.anchored(&o.b, o.kind)?;
         if a.owner == b.owner {
             return Err(Error::Assembly(format!(
                 "joint_create requires anchors in two different parts; both bodies belong to part {}",
                 a.owner.raw()
             )));
         }
-        let slide = match o.axis {
-            Some(base) => self.slide_axis(&a, base)?,
-            None => qymcad_doc::slide_default(),
-        };
-        let hold = match o.mode {
-            JointMode::Align => JointHold::Align,
+        let hold_of = |b: &Anchored| match o.mode {
+            JointMode::Align => Ok(JointHold::Align),
             JointMode::AsBuilt => {
                 if kind == JointKind::Revolute {
                     collinear(&a.frame, &b.frame)?;
                 }
                 as_built_hold(WorldFrames { first: a.frame.placement(), second: b.frame.placement() })
-                    .ok_or_else(|| Error::Assembly("the anchors' arrangement is not finite; nothing was changed".into()))?
+                    .ok_or_else(|| Error::Assembly("the anchors' arrangement is not finite; nothing was changed".into()))
             }
+        };
+        let mut hold = hold_of(&b)?;
+        let slide = match o.axis {
+            Some(base) => {
+                let (axis, reverse) = self.slide_axis(&a, &hold, base)?;
+                if reverse {
+                    b = b.reversed();
+                    hold = hold_of(&b)?;
+                }
+                axis
+            }
+            None => qymcad_doc::slide_default(),
         };
         let drive = match o.kind {
             AssemblyJointKind::Slider => o.offset.as_ref(),
@@ -149,8 +191,8 @@ impl Session {
             _ => {}
         }
         if o.kind == AssemblyJointKind::Revolute {
-            if let Some(Num::Value(v)) = &o.angle {
-                angle_in_range("joint", "drive", *v)?;
+            if let Some(angle) = &o.angle {
+                angle_in_range("joint", "drive", self.eval_num(angle)?)?;
             }
             for bound in o.limits.iter().flat_map(|l| [&l.min, &l.max]).flatten() {
                 angle_in_range("joint", "limit", self.eval_num(bound)?)?;
@@ -159,9 +201,11 @@ impl Session {
         Ok(())
     }
 
-    /// The anchor of one end: a planar face (Rigid, Slider) or a straight edge (Revolute) of a current body.
+    /// The anchor of one end: a planar face (Rigid, Slider) or a straight edge (Revolute) of a current body, kept as
+    /// the persistent pick of the element a description resolves to now, as the app keeps a picked element: a later
+    /// edit cannot move the anchor to another element the description would match then.
     fn anchored(&mut self, anchor: &JointAnchor, kind: AssemblyJointKind) -> Result<Anchored> {
-        let key = self.body_key(anchor.body)?;
+        let key = self.require_current_body(anchor.body)?;
         let wants_edge = kind == AssemblyJointKind::Revolute;
         let (element, sel) = match (&anchor.pick, wants_edge) {
             (AnchorPick::Face(sel), false) => (Element::Faces, sel),
@@ -176,7 +220,7 @@ impl Session {
                 return Err(Error::Assembly(format!("{name} joint_create needs planar face anchors; edge anchors are for revolute")));
             }
         };
-        let (mut reference, ids, _) = self.selection(key, element, sel)?;
+        let (mut reference, ids, _) = self.frozen_selection(key, element, sel)?;
         let [id] = ids.as_slice() else {
             return Err(Error::Invalid(format!(
                 "the anchor must match exactly one element of body {}, it matched {ids:?}",
@@ -222,13 +266,16 @@ impl Session {
             .facts()
             .anchor_frame(ask)
             .ok_or_else(|| Error::Assembly(format!("the anchor on body {} has no frame on the body as built", BodyId::from(key))))?;
-        Ok(Anchored { owner, anchor, frame })
+        Ok(Anchored { owner, anchor, frame, facing: ConnectorFacing::AsAnchor })
     }
 
-    /// The axis of A's connector frame a slider travels along: the one along the base-plane normal of A's Part
-    /// (XY +Z, XZ -Y, YZ +X). QymCAD 0.2 slides along an axis of the connector frame (`JointRec::slide`); its sign is
-    /// that axis's, reported as `signed_world_axis`.
-    fn slide_axis(&self, a: &Anchored, base: BaseName) -> Result<Axis3> {
+    /// The axis of the slot's frame a slider travels along: the one along the base-plane normal of A's Part (XY +Z,
+    /// XZ -Y, YZ +X). QymCAD 0.2 slides along an axis of the frame it measures the slot in (`JointRec::slide`): A's
+    /// connector frame for an aligned joint, and for a joint held as built A's frame carried by the arrangement held
+    /// (`qymcad-rebuild/src/assembly.rs:585`), which at creation is B's connector frame. Held as built, that axis must
+    /// point the promised way, or a positive offset would travel against it: a Y or Z axis that points against it
+    /// asks for B's connector reversed (`true`), as the app's facing switch makes it; reported as `signed_world_axis`.
+    fn slide_axis(&self, a: &Anchored, hold: &JointHold, base: BaseName) -> Result<(Axis3, bool)> {
         let local = match base {
             BaseName::XY => Vec3 { x: 0.0, y: 0.0, z: 1.0 },
             BaseName::XZ => Vec3 { x: 0.0, y: -1.0, z: 0.0 },
@@ -238,14 +285,34 @@ impl Session {
         let doc = read.doc();
         let world = qymcad_doc::component_world(&doc, a.owner, read.derived().assembly()).unwrap_or(qymcad_math::Placement::IDENTITY);
         let want = world.direction(local);
-        [Axis3::Z, Axis3::X, Axis3::Y]
-            .into_iter()
-            .find(|axis| (axis_of(&a.frame, *axis).dot(want).abs() - 1.0).abs() < 1e-9)
-            .ok_or_else(|| {
-                Error::Assembly(format!(
+        let unit = |axis| match axis {
+            Axis3::X => Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+            Axis3::Y => Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+            Axis3::Z => Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        };
+        let axes = [Axis3::Z, Axis3::X, Axis3::Y];
+        let found = match hold {
+            JointHold::AsBuilt { relative } => {
+                let slot = relative.then(a.frame.placement());
+                let along = |sense: f64| move |axis: &Axis3| (slot.direction(unit(*axis)).dot(want) - sense).abs() < 1e-9;
+                let ahead = axes.into_iter().find(along(1.0)).map(|axis| (axis, false));
+                ahead.or_else(|| [Axis3::Z, Axis3::Y].into_iter().find(along(-1.0)).map(|axis| (axis, true)))
+            }
+            JointHold::Align => {
+                axes.into_iter().find(|axis| (axis_of(&a.frame, *axis).dot(want).abs() - 1.0).abs() < 1e-9).map(|axis| (axis, false))
+            }
+        };
+        found.ok_or_else(|| {
+            Error::Assembly(if matches!(hold, JointHold::Align) {
+                format!(
                     "slider travel along the {base:?} normal is not an axis of anchor A's connector frame; QymCAD 0.2 slides along the face normal or an in-face axis of the connector; nothing was changed"
-                ))
+                )
+            } else {
+                format!(
+                    "slider travel along the {base:?} normal of A's part is, held as built, not an axis of anchor B's connector frame pointing that way (QymCAD 0.2 measures the slot in B's frame; its normal and in-face Y can be reversed, its in-face X cannot), so a positive offset would travel another way; nothing was changed; pick another B face, mode align, or another base_plane"
+                )
             })
+        })
     }
 
     /// A joint's value as typed: a number or a formula, refused by QymCAD 0.2's value door with its own words.
@@ -294,6 +361,7 @@ impl Session {
     /// number past a limit is refused by QymCAD 0.2; a formula past it is held at the limit and reported as clamped.
     pub fn joint_set_slot(&mut self, joint: &JointRef, slot: JointSlot, value: Option<&Num>, release: bool) -> Result<Value> {
         let record = self.joint_record(joint)?;
+        editable_kind(&record)?;
         let name = if slot == JointSlot::Angle { "angle" } else { "offset" };
         let id = record.id;
         let native = Self::named_slot(&record, slot).ok_or_else(|| {
@@ -360,6 +428,7 @@ impl Session {
     /// set as a number or a formula. A limit narrowed under the drive holds the joint at the limit, reported as clamped.
     pub fn joint_limits(&mut self, joint: &JointRef, slot: Option<JointSlot>, min: &LimitEdit, max: &LimitEdit) -> Result<Value> {
         let record = self.joint_record(joint)?;
+        editable_kind(&record)?;
         let id = record.id;
         let free = free_slots(record.kind);
         let Some(&native) = free.first() else {
@@ -396,6 +465,17 @@ impl Session {
         if edits.is_empty() {
             return Ok(self.joint_result(id, false));
         }
+        // QymCAD 0.2 checks each bound against the other as it stands: a new minimum above the maximum now in force
+        // is written after the maximum, so a range moved past the old one up or down is never crossed on the way.
+        if let [(SlotRole::LimitMin, Some(new_min)), (SlotRole::LimitMax, _)] = edits.as_slice() {
+            let max_now = limits
+                .max
+                .as_ref()
+                .and_then(|_| self.native.read().head().evaluation.number(&joint_key(id, native, SlotRole::LimitMax)).ok());
+            if max_now.is_some_and(|max| self.eval_num(new_min).is_ok_and(|min| min > max)) {
+                edits.reverse();
+            }
+        }
         let name = slot_name(record.kind, native);
         let args = json!({"joint": id.raw(), "slot": name});
         self.edit_group("joint_limits", args, |s| {
@@ -409,18 +489,84 @@ impl Session {
         })
     }
 
-    /// The joint deleted with the connectors made for it (`AssemblyOp::DeleteJoint`); Parts keep where they stand.
+    /// The joint deleted with the connectors made for it (`AssemblyOp::DeleteJoint`); Parts keep where they stand: the
+    /// solve returns a freedom nothing drives to its stored placement, so the poses it reached are written in the call.
     pub fn joint_delete(&mut self, joint: &JointRef) -> Result<Value> {
         let record = self.joint_record(joint)?;
         let connectors = |s: &Session| -> Vec<u64> { s.native.read().doc().connectors().iter().map(|c| c.id.raw()).collect() };
         let before = connectors(self);
         self.edit_group("joint_delete", json!({"joint": record.id.raw()}), |s| {
+            let reached = s.solved_poses();
             s.assembly_run(&OpRequest::Assembly(AssemblyOp::DeleteJoint(record.id)))?;
+            s.keep_solved_poses(reached)?;
             let after = connectors(s);
             let removed: Vec<_> = before.iter().filter(|c| !after.contains(c)).collect();
             Ok(json!({"removed_joint": record.id.raw(), "removed_connectors": removed, "placements": s.placements(),
                 "diagnostics": s.mechanism_health(), "changed": true}))
         })
+    }
+
+    /// Every component the last solve stands elsewhere than its stored placement, as the app collects them before it
+    /// lets a drive or a relation go (`qymcad_ops::stay_where_solved`, `qymcad-ops/src/assembly/mod.rs:256`).
+    pub(crate) fn solved_poses(&self) -> Option<PullMechanism> {
+        let read = self.native.read();
+        qymcad_ops::stay_where_solved(read.doc(), &read.facts())
+    }
+
+    /// The poses [`Self::solved_poses`] took before a deletion written as the placements of the components still in the
+    /// document (`AssemblyOp::Pull`), as the app's DeleteRelation keeps the Parts a relation drove: without it a Part a
+    /// deleted joint held goes back to its stored placement. Called inside the deleting call: one undo step.
+    pub(crate) fn keep_solved_poses(&mut self, reached: Option<PullMechanism>) -> Result<()> {
+        let Some(mut pull) = reached else { return Ok(()) };
+        {
+            let read = self.native.read();
+            let doc = read.doc();
+            pull.poses.retain(|pose| doc.holds(AnyId::Component(pose.component)));
+        }
+        if pull.poses.is_empty() {
+            return Ok(());
+        }
+        self.assembly_run(&OpRequest::Assembly(AssemblyOp::Pull(pull))).map(drop)
+    }
+
+    /// The angle drives and limits of every turning slot whose value now lies outside (-180, 180] (F-158), with the
+    /// value: QymCAD 0.2 stores such a value and reads the turn wrapped, so a formula a parameter edit takes out of the
+    /// range would disagree with its reading. The call boundary refuses one that a call makes ([`Self::angle_problems`]).
+    pub(crate) fn angles_out_of_turn(&self) -> OutOfTurn {
+        let read = self.native.read();
+        let evaluation = &read.head().evaluation;
+        let mut out = BTreeMap::new();
+        for joint in read.doc().joints().iter() {
+            for slot in free_slots(joint.kind).into_iter().filter(|slot| slot_motion(joint.kind, *slot) == Some(RelationMotion::Turn)) {
+                let rec = joint.slots.get(slot);
+                let given = [(SlotRole::Drive, &rec.drive), (SlotRole::LimitMin, &rec.limits.min), (SlotRole::LimitMax, &rec.limits.max)];
+                for role in given.into_iter().filter_map(|(role, given)| given.as_ref().map(|_| role)) {
+                    let Ok(value) = evaluation.number(&joint_key(joint.id, slot, role)) else { continue };
+                    if !in_turn(value) {
+                        out.insert((joint.id, slot, role), value);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The refusals of the angles out of the turn a call made: those not out of it before.
+    pub(crate) fn angle_problems(&self, before: &OutOfTurn, now: &OutOfTurn) -> Vec<String> {
+        let read = self.native.read();
+        let doc = read.doc();
+        now.iter()
+            .filter(|(key, _)| !before.contains_key(key))
+            .map(|((joint, _, role), value)| {
+                let name = words().name(&qymcad_doc::display_name(&doc, AnyId::Joint(*joint)));
+                let what = if *role == SlotRole::Drive { "drive" } else { "limit" };
+                format!(
+                    "{name} ({}): {}; keep the parameters its formula reads so that it stays within (-180, 180]",
+                    joint.raw(),
+                    out_of_turn("angle", what, *value)
+                )
+            })
+            .collect()
     }
 
     /// A joint with its state, the clamp a limit makes of its drive, placements and health.

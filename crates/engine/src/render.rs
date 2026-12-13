@@ -80,7 +80,7 @@ pub struct Rendered {
     pub bodies: Vec<BodyId>,
     /// Hidden current bodies omitted by the opt-in visibility filter.
     pub skipped_hidden: Vec<BodyId>,
-    /// World-space union of the drawn bodies' B-rep bounding boxes, `[xmin, ymin, zmin, xmax, ymax, zmax]` mm.
+    /// World-space union of the drawn bodies' `bbox_world` (their display meshes placed), `[xmin, ymin, zmin, xmax, ymax, zmax]` mm.
     pub bbox: [f64; 6],
 }
 

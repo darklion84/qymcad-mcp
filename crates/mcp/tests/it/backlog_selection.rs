@@ -100,8 +100,12 @@ fn kind_filters_match_topology_taxonomy() {
 fn bbox_description_explains_tessellation_accuracy() {
     let list = Registry::new().list();
     let description = list.iter().find(|t| t["name"] == "doc_info").unwrap()["description"].as_str().unwrap();
-    for required in ["0.005 mm", "nominal", "f32", "under-bound", "fallback"] {
+    // QymCAD 0.2 has no fixed-deflection f32 reporting mesh: the box is the kernel's, the world box the display mesh's
+    for required in ["exact B-rep box", "display mesh", "under-bound", "fallback"] {
         assert!(description.contains(required), "doc_info must explain {required}: {description}");
+    }
+    for stale in ["0.005 mm", "nominal", "f32"] {
+        assert!(!description.contains(stale), "doc_info must not promise {stale}: {description}");
     }
 }
 

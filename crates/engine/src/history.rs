@@ -362,6 +362,8 @@ impl Session {
             self.work_in(&snapshot.context);
             return if keep { validation } else { Ok(()) };
         }
+        // R5-14: the call's answer and doc_info after it report every body measured, whatever path the call took.
+        self.refresh_volumes();
         // A call that made no native step (the same projection again, and the like) takes no undo entry and keeps the
         // redo branch: undo after it takes back the last real edit. A batch keeps its one-entry policy.
         let unchanged = after.undo == snapshot.before.undo && after.key == snapshot.before.key;
@@ -411,6 +413,8 @@ impl Session {
     pub(crate) fn work_in(&mut self, context: &ContextPath) {
         if self.native.read().context() != context {
             let _ = self.native.navigate(qymcad_session::ContextChange::To(context.clone()));
+            // A navigation is a new revision of the session: the bodies keep their measurements (R5-14).
+            self.refresh_volumes();
         }
     }
 

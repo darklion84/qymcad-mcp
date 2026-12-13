@@ -2,7 +2,7 @@
 //! `qymcad-ops/src/assembly/tree.rs:185`) and Copy then Paste of a Part (`PasteOp::Components`,
 //! `qymcad-ops/src/paste/mod.rs:138`). Both stand the new Part beside its source; a typed position is a placement after.
 
-use crate::assembly::{made_component, placement_of, PartRef, PartRotation};
+use crate::assembly::{made_component, part_name, placement_of, PartRef, PartRotation};
 use crate::error::Error;
 use crate::error::Result;
 use crate::info::clone_source;
@@ -24,6 +24,8 @@ impl Session {
         rotation: Option<&PartRotation>,
     ) -> Result<Value> {
         let src = self.root_child(source)?;
+        // R5-15: the name check of part_new and rename, before the copy is made
+        part_name(name)?;
         let placement = derived_placement(translation_mm, rotation)?;
         if placement.is_some() && self.component_record(src)?.grounding == Grounding::Grounded {
             return Err(Error::Assembly(format!(
@@ -31,6 +33,7 @@ impl Session {
                 src.raw()
             )));
         }
+        self.refuse_copy_past_marker(src)?;
         let args = json!({"source": src.raw(), "name": name, "translation_mm": translation_mm, "rotation": rotation});
         let before: Vec<_> = self.result_bodies().into_iter().filter(|b| b.owner_part == Some(src.raw())).map(|b| b.body_id()).collect();
         self.edit_group("part_copy", args, |s| {
@@ -49,6 +52,15 @@ impl Session {
             let part = s.root_child_made(&made)?;
             s.finish_derived(part, name, placement)?;
             let copied: Vec<_> = s.result_bodies().into_iter().filter(|b| b.owner_part == Some(part.raw())).map(|b| b.body_id()).collect();
+            if copied.len() != before.len() {
+                return Err(Error::Internal(format!(
+                    "the copy of Part {} holds {} bodies where the source holds {}; nothing was changed",
+                    src.raw(),
+                    copied.len(),
+                    before.len()
+                )));
+            }
+            s.copy_body_marks(&before, &copied)?;
             let mut out = s.derived_result(part);
             out["copied_from"] = json!(src.raw());
             out["body_map"] = json!(before.iter().zip(&copied).map(|(a, b)| json!([a, b])).collect::<Vec<_>>());
@@ -66,6 +78,7 @@ impl Session {
         rotation: Option<&PartRotation>,
     ) -> Result<Value> {
         let src = self.root_child(source)?;
+        part_name(name)?;
         let placement = derived_placement(translation_mm, rotation)?;
         let args = json!({"source": src.raw(), "name": name, "translation_mm": translation_mm, "rotation": rotation});
         self.edit_group("part_instance", args, |s| {
@@ -75,6 +88,47 @@ impl Session {
             s.finish_derived(part, name, placement)?;
             Ok(s.derived_result(part))
         })
+    }
+
+    /// R5-9: the app's paste copies every operation of the Part and not its rollback marker, so a copy of a Part whose
+    /// marker puts operations aside builds them all: it would not be the Part as it stands, and its bodies would not
+    /// pair with the source's. Refused before anything is made.
+    fn refuse_copy_past_marker(&self, src: NativeId<ComponentRec>) -> Result<()> {
+        let read = self.native.read();
+        let timeline = read.doc().timeline();
+        let aside = timeline.in_order().filter(|node| node.part == src && timeline.put_aside(node.id)).count();
+        if aside == 0 {
+            return Ok(());
+        }
+        Err(Error::Assembly(format!(
+            "the rollback marker of Part {} puts {aside} operations aside, and QymCAD 0.2 copies a Part with all its operations and without its marker, so the copy would build them; part_copy refused, the document is unchanged; move the marker to the end first (part_select the Part, then history_rollback position \"end\")",
+            src.raw()
+        )))
+    }
+
+    /// R5-10: the app's paste copies node names and colours but not the body marks (`body_marks`: a body's own name
+    /// and its hidden tick); they are written on the copy's bodies through the app's own doors, pair by pair.
+    fn copy_body_marks(&mut self, from: &[crate::BodyId], to: &[crate::BodyId]) -> Result<()> {
+        use qymcad_doc::{BodyRef, Visibility};
+        use qymcad_ops::{RenameBody, TimelineOp, VisibilityTarget};
+        let mut requests = Vec::new();
+        for (source, copy) in from.iter().zip(to) {
+            let (source, copy) = (BodyRef::from(self.body_key(*source)?), BodyRef::from(self.body_key(*copy)?));
+            let read = self.native.read();
+            let doc = read.doc();
+            let marks = doc.body_marks();
+            if let Some(name) = marks.name(source).filter(|_| marks.name(copy) != marks.name(source)) {
+                requests.push(OpRequest::Timeline(TimelineOp::RenameBody(RenameBody { body: copy, name: name.clone() })));
+            }
+            let hidden = marks.visibility(source);
+            if hidden == Visibility::Hidden && marks.visibility(copy) != hidden {
+                requests.extend(qymcad_ops::visibility_request(doc, &[VisibilityTarget::Body(copy)], hidden));
+            }
+        }
+        for request in requests {
+            self.run(&request)?;
+        }
+        Ok(())
     }
 
     /// The component a paste made directly in the root.
@@ -98,7 +152,8 @@ impl Session {
         Ok(())
     }
 
-    fn derived_result(&self, part: NativeId<ComponentRec>) -> Value {
+    fn derived_result(&mut self, part: NativeId<ComponentRec>) -> Value {
+        self.refresh_volumes();
         let mut out = self.part_result(part, true);
         let source = clone_source(&self.native.read().doc(), part).map(NativeId::raw);
         out["part"]["instance_of"] = json!(source);

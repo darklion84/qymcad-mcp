@@ -92,7 +92,7 @@ pub fn tools() -> Vec<Tool> {
         tool_content(
             "render",
             "Look at the model: a shaded orthographic PNG of the result bodies with dark edges on a light background, fitted \
-             to the frame (not to scale between calls). The caption's bbox coordinates are rounded to 0.01 mm for display. \
+             to the frame (not to scale between calls). The caption's bbox is doc_info's bbox_world of the drawn bodies (display mesh), rounded to 0.01 mm. \
              visible_only defaults false, which refuses while any current body is hidden (QymCAD 0.2 draws shown bodies \
              only); true skips them. The caption lists skipped_hidden. Returns current document warnings with the image. A sheet seen from behind is not drawn (back faces are culled). Refuses rendering if \
              any timeline node has a regeneration error, even when the selected bodies are clean.",
@@ -100,7 +100,8 @@ pub fn tools() -> Vec<Tool> {
                 let s = st.doc()?;
                 let ids = resolve_bodies(s, &a.bodies)?;
                 let r = s.render_visible(a.view, a.width, a.height, ids.as_deref(), a.visible_only).map_err(err)?;
-                let b = r.bbox.map(|v| round(v, 2));
+                // adding +0.0 turns a negative zero into zero: the caption never reads "-0"
+                let b = r.bbox.map(|v| round(v, 2) + 0.0);
                 let mut text = format!(
                     "{} view, {}: bodies [{}], bbox x {}..{} y {}..{} z {}..{} mm",
                     format!("{:?}", a.view).to_lowercase(),

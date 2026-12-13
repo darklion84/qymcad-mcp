@@ -161,6 +161,12 @@ impl Session {
                 id.raw()
             )));
         }
+        if self.native.read().doc().comp_patterns().iter().any(|pattern| pattern.copies.contains(&id)) {
+            return Err(Error::Assembly(format!(
+                "part {} is a copy a pattern of components lays: QymCAD 0.2 places it from the pattern and ignores a placement of its own; part_place refused, the document is unchanged; move the pattern's source or change the pattern in the app",
+                id.raw()
+            )));
+        }
         let placement = placement_of(translation_mm, rotation)?;
         if record.placement.same_as(placement, Length::mm(1e-12)) {
             return Ok(self.part_result(id, false));
@@ -169,6 +175,7 @@ impl Session {
         let waiting = self.projections_of_part_elsewhere(id);
         self.edit_group("part_place", args, |s| {
             s.assembly_run(&OpRequest::Assembly(AssemblyOp::Place(PlaceComponent { component: id, placement })))?;
+            s.check_placed(id, placement)?;
             let mut result = s.part_result(id, true);
             if !waiting.is_empty() {
                 // F-109: QymCAD 0.2 carries a projection through the Parts' placements when its source rebuilds, not
@@ -181,6 +188,22 @@ impl Session {
             }
             Ok(result)
         })
+    }
+
+    /// R5-11: the pose the solve reached is the one asked; a Part some other record places (a pattern of components in
+    /// a file made in the app) keeps the pose it lays, and the call is refused rather than reported as a move.
+    fn check_placed(&self, id: NativeId<ComponentRec>, placement: Placement) -> Result<()> {
+        let read = self.native.read();
+        let doc = read.doc();
+        use qymcad_doc::Placements;
+        let reached = doc.components().get(id).map(|c| read.derived().assembly().placement_of(c));
+        if reached.is_some_and(|reached| reached.same_as(placement, Length::mm(1e-9))) {
+            return Ok(());
+        }
+        Err(Error::Assembly(format!(
+            "part {} did not reach the placement asked: QymCAD 0.2 lays it from another record (a pattern of components or the like); part_place refused, the document is unchanged",
+            id.raw()
+        )))
     }
 
     /// The sketches of other Parts with an associative projection from a body of Part `id`: "name (sketch id)".
@@ -357,7 +380,7 @@ impl Session {
 }
 
 /// A Part name as the rename tool takes it.
-fn part_name(raw: &str) -> Result<&str> {
+pub(crate) fn part_name(raw: &str) -> Result<&str> {
     let name = raw.trim();
     if name.is_empty() || raw.chars().any(char::is_control) {
         return Err(Error::Invalid("part name must be nonempty without control characters".into()));

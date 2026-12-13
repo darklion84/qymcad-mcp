@@ -48,7 +48,7 @@ pub struct BodyInfo {
     pub bbox_frame: &'static str,
     /// Bounds in the owning Part's local frame, mm.
     pub bbox_local: [f64; 6],
-    /// Bounds in world space, mm; rotated B-reps use the transformed local bound corners.
+    /// Bounds in world space, mm: the display mesh's vertices placed in the world (`BodyDerived::world_box`).
     pub bbox_world: [f64; 6],
     /// Whether the document has assembly structure (several Parts or a non-identity placement). Plain
     /// single-Part documents omit the placement fields so their results keep the pre-assembly shape.
@@ -194,8 +194,26 @@ pub(crate) struct Health {
     /// shows such a joint and leaves it; the server refuses an edit that makes one, as the 0.1.1 server refused a
     /// violated joint.
     conflicts: std::collections::BTreeSet<qymcad_doc::Id<qymcad_doc::JointRec>>,
+    /// Angle drives and limits outside (-180, 180] ([`Session::angles_out_of_turn`], F-158).
+    angles: crate::joints::OutOfTurn,
+    /// Joints that lost what they stand on and mates or relations the solve cannot hold ([`Session::rule_troubles`]).
+    troubles: BTreeMap<AnyId, String>,
     /// Profiles of operations and driven projections ([`Session::profile_health`]).
     pub(crate) profiles: crate::profile_rebind::ProfileHealth,
+}
+
+/// The display build a body was measured on, held so that its address stays its own while it is compared.
+pub(crate) struct MeasuredBuild(Arc<dyn std::any::Any + Send + Sync>);
+
+impl MeasuredBuild {
+    fn of(body: &qymcad_rebuild::BodyDerived) -> Self {
+        Self(body.built.clone())
+    }
+
+    /// The very same build: the rebuild handed the body on untouched.
+    fn same(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(&self.0), Arc::as_ptr(&other.0))
+    }
 }
 
 fn aborts_edit(tone: Tone) -> bool {
@@ -226,6 +244,8 @@ impl Session {
             array_sizes: self.array_copy_faults(),
             cuts: self.split_face_cuts(),
             conflicts: self.joint_conflicts(),
+            angles: self.angles_out_of_turn(),
+            troubles: self.rule_troubles(),
             profiles: self.profile_health(),
         }
     }
@@ -237,6 +257,40 @@ impl Session {
         let facts = read.facts();
         let joints = read.doc().joints().iter().map(|j| j.id).collect::<Vec<_>>();
         joints.into_iter().filter(|id| facts.rule_state(AnyId::Joint(*id)) == qymcad_ops::RuleState::Conflict).collect()
+    }
+
+    /// R5-3: every joint whose solve rule is a fault (QymCAD 0.2 could not place a connector on its face or edge: the
+    /// body it stood on is rolled back, switched off or gone) and every mate or relation in fault or in conflict, each
+    /// with the refusal an edit that makes it gets. QymCAD 0.2 shows them and leaves them; the 0.1.1 server refused
+    /// such an edit ("edit would invalidate anchors of joints", F-160), and so does this one.
+    pub(crate) fn rule_troubles(&self) -> BTreeMap<AnyId, String> {
+        use qymcad_ops::{DerivedFacts, RuleState};
+        let read = self.native.read();
+        let doc = read.doc();
+        let facts = read.facts();
+        let rules = doc
+            .joints()
+            .iter()
+            .map(|j| AnyId::Joint(j.id))
+            .chain(doc.mates().iter().map(|m| AnyId::Mate(m.id)))
+            .chain(doc.relations().iter().map(|r| AnyId::Relation(r.id)));
+        let mut out = BTreeMap::new();
+        for at in rules {
+            let what = match facts.rule_state(at) {
+                RuleState::Fault(refusal) => format!("it lost what it stands on ({})", words().say(&refusal.phrase())),
+                RuleState::Conflict if !matches!(at, AnyId::Joint(_)) => "the mechanism cannot hold it (conflict)".to_string(),
+                _ => continue,
+            };
+            let name = words().name(&qymcad_doc::display_name(&doc, at));
+            out.insert(
+                at,
+                format!(
+                    "{name} ({}): {what}; edit refused atomically, the document is unchanged; delete it first (joint_delete for a joint), or make the edit so that the face or edge it stands on stays",
+                    qymcad_doc::raw_of(at)
+                ),
+            );
+        }
+        out
     }
 
     /// The nodes a switched-off node leaves unbuilt: itself when it has no source to pass through, and every node whose
@@ -315,6 +369,8 @@ impl Session {
                 joint.raw()
             )
         }));
+        problems.extend(now.troubles.iter().filter(|(at, _)| !before.troubles.contains_key(*at)).map(|(_, problem)| problem.clone()));
+        problems.extend(self.angle_problems(&before.angles, &now.angles));
         problems.extend(now.boreless.difference(&before.boreless).map(|(node, point)| {
             let message = format!("hole point {point} produced no non-zero-area bore face");
             NodeIssue { node: node.raw(), name: self.native_node_name(*node), message }.to_string()
@@ -385,7 +441,7 @@ impl Session {
         let read = self.native.read();
         for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
             let message =
-                if body.sheet == Sheetness::Solid && (self.volume_revision != Some(read.head().rev) || !self.volumes.contains_key(key)) {
+                if body.sheet == Sheetness::Solid && (!self.measured_now(key, body, read.head().rev) || !self.volumes.contains_key(key)) {
                     Some("Exact body volume is unavailable".into())
                 } else {
                     None
@@ -393,7 +449,7 @@ impl Session {
             warnings.extend(message.map(|message| NodeIssue { node: key.node.raw(), name: self.native_node_name(key.node), message }));
             // Each disconnected solid contributes one outer shell; only excess shells indicate cavities. A sheet has
             // no cavity to seal: the check is for solids.
-            let counts = self.shells.get(key).filter(|_| self.volume_revision == Some(read.head().rev));
+            let counts = self.shells.get(key).filter(|_| self.measured_now(key, body, read.head().rev));
             if let Some(&(shells, solids)) = counts.filter(|(shells, solids)| *solids > 0 && shells > solids) {
                 warnings.push(NodeIssue {
                     node: key.node.raw(),
@@ -413,11 +469,31 @@ impl Session {
         if self.volume_revision == Some(read.head().rev) {
             return;
         }
+        // R5-14: a body built exactly as when it was measured keeps its measurements; only the others are asked again.
+        let (volumes, bounds, shells) =
+            (std::mem::take(&mut self.volumes), std::mem::take(&mut self.body_bounds), std::mem::take(&mut self.shells));
+        let measured = std::mem::take(&mut self.measured_builds);
         let mut pending = Vec::new();
         for (key, body) in read.derived().bodies().iter().filter(|(_, body)| body.consumed_by.is_none() && body.sheet != Sheetness::Mesh) {
+            let build = MeasuredBuild::of(body);
+            let whole = bounds.contains_key(key) && (body.sheet != Sheetness::Solid || volumes.contains_key(key));
+            if whole && measured.get(key).is_some_and(|was| was.same(&build)) {
+                if let Some(volume) = volumes.get(key) {
+                    self.volumes.insert(*key, *volume);
+                }
+                if let Some(bound) = bounds.get(key) {
+                    self.body_bounds.insert(*key, *bound);
+                }
+                if let Some(count) = shells.get(key) {
+                    self.shells.insert(*key, *count);
+                }
+                self.measured_builds.insert(*key, build);
+                continue;
+            }
             let Ok(kernel) = key.kernel() else {
                 continue;
             };
+            self.measured_builds.insert(*key, build);
             let ask = |question| (*key, BodyAsk { reads: vec![*key], question });
             pending.push(ask(Question::Bounds { body: kernel, reading: BoxReading::Exact }));
             if body.sheet == Sheetness::Solid {
@@ -427,9 +503,6 @@ impl Session {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(30);
-        self.volumes.clear();
-        self.body_bounds.clear();
-        self.shells.clear();
         while !pending.is_empty() {
             pending.retain(|(key, ask)| match self.native.ask_kernel(ask) {
                 AskAnswer::Answer(Answer::Volume(volume)) if volume.mm3.is_finite() => {
@@ -458,6 +531,12 @@ impl Session {
         self.volume_revision = Some(self.native.read().head().rev);
     }
 
+    /// Whether the measurements kept for `key` hold for `body` now: taken at this revision, or on the very build the
+    /// body still has (a placement, a navigation or a later job left it untouched; R5-14).
+    fn measured_now(&self, key: &BodyKey, body: &qymcad_rebuild::BodyDerived, rev: qymcad_doc::DocRev) -> bool {
+        self.volume_revision == Some(rev) || self.measured_builds.get(key).is_some_and(|was| was.same(&MeasuredBuild::of(body)))
+    }
+
     pub fn current_rebuild(&self) -> Rebuild {
         Rebuild { bodies: self.result_bodies(), ..self.diagnostics() }
     }
@@ -483,13 +562,13 @@ impl Session {
                 let volume = if sheet {
                     Some(0.0)
                 } else {
-                    self.volumes.get(key).filter(|_| self.volume_revision == Some(read.head().rev)).copied()
+                    self.volumes.get(key).filter(|_| self.measured_now(key, body, read.head().rev)).copied()
                 };
                 let world = qymcad_doc::component_world(&doc, body.owner, derived.assembly()).unwrap_or(Placement::IDENTITY);
                 let local = self
                     .body_bounds
                     .get(key)
-                    .filter(|_| self.volume_revision == Some(read.head().rev))
+                    .filter(|_| self.measured_now(key, body, read.head().rev))
                     .copied()
                     .unwrap_or_else(|| mesh.bounds());
                 let bbox_local = bounds(local);

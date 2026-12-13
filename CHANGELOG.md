@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- Round D1 (review R5, assemblies). `export` refuses a file holding a clone of a several-body Part together with its
+  source: QymCAD 0.2 writes every body of such a clone as the source's first body. `part_delete` refuses while other
+  Parts build on the Part (QymCAD 0.2 would delete them too) and names them. An edit, rollback or suppression that
+  takes away the face a joint, mate or relation stands on is refused atomically, as in 0.1.1.
+- A tool without `body` works in the active Part only (a body an import landed in its own Part still counts, as in
+  0.1.1); at the root of several Parts it asks for `body`. A mesh never becomes the default of a B-rep tool, and
+  `recognise` takes the last mesh.
+- Exact volumes stay after `part_new`, `part_place`, `part_instance`, `part_copy`, navigation and batches (they went
+  null). `part_copy` keeps body names and hidden flags, and refuses a source whose rollback marker puts operations
+  aside (QymCAD 0.2 copies without the marker). `part_copy`/`part_instance` refuse a name that reads as an id.
+  `part_place` refuses a Part a pattern of components lays, and any placement the solve does not reach.
+- doc_info describes its boxes as QymCAD 0.2 gives them (the kernel's exact B-rep box; bbox_world from the display
+  mesh) and says when the placement fields appear; the render caption no longer prints `-0`.
+
+- Joints (review R5 items 5-8, 12, 13): `joint_delete`, and `part_delete` of a joint's end, write the poses the solve
+  reached for the remaining Parts in the same call (native Pull, one undo step), so a door driven to -90° stays
+  turned instead of returning to its stored placement. `joint_limits` replacing both bounds writes the one that keeps
+  the range valid first, so `[0, 300]` → `{min: 400, max: 500}` and back pass. A Slider held as built travels along
+  the promised axis in the frame QymCAD measures it in (B's connector; its normal is reversed when that gives the
+  promised sense), or is refused before writing. A described joint anchor is stored as the pick it resolved to, and a
+  consumed body id is refused. An angle drive or limit formula outside (-180, 180] is refused at `joint_create` and at
+  any later call that takes it out (F-158). `joint_set`/`joint_limits` refuse joint kinds the server does not make
+  (Cylindrical and the like, from the app). The `joint_limits` description says which of at_limit/clamped is reported.
 - `export` joins each body's copies of one point again in OBJ, 3MF and GLB, as 0.1.1 did (F-093): QymCAD 0.2 writes
   every point once per face beside it, which slicers read as open edges (a hook: 1330 open edges, 23 parts; now
   manifold, one part). Names, colours, the Part tree, placements and units stay as QymCAD writes them; STL is
