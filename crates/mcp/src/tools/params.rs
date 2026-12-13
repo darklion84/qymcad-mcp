@@ -50,8 +50,7 @@ pub enum DimensionTargetArg {
 pub struct DimensionSetArgs {
     /// One sketch constraint or feature/item dimension, with no mixed selector fields.
     pub target: DimensionTargetArg,
-    /// New value or formula. A literal replaces a previous formula. Text height edits are refused;
-    /// remove and recreate text to change its fixed geometry.
+    /// New value or formula. A literal replaces a previous formula.
     pub value: Option<Num>,
     /// Case-sensitive sketch/feature driver name; empty clears the name. At least value or name is required.
     pub name: Option<String>,
@@ -59,7 +58,7 @@ pub struct DimensionSetArgs {
 
 pub fn tools() -> Vec<Tool> {
     vec![
-        tool("dimension_set", "Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Named dimensions work in formulas; doc_info lists them. Feature keys: extrude, revolve, fillet, chamfer, shell, hole, primitive, arrays, move, split, datum plane, datum point, manual datum axis (ox..oz, dx..dz). A reversed extrude height or revolve angle is negative, as formulas read it. Sketch pattern steps report spacing and direction; a negative edit runs against the axis. Counts follow sketch_pattern. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. Text height edits and changes to existing text through imported formulas are refused: remove and recreate text to change its height, position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.", |st, a: DimensionSetArgs| {
+        tool("dimension_set", "Set a native sketch, feature or sketch-item driving dimension's value/formula and/or name. Named dimensions work in formulas; doc_info lists them. Feature keys: extrude, revolve, fillet, chamfer, shell, hole, primitive, arrays, move, split, datum plane, datum point, manual datum axis (ox..oz, dx..dz). A reversed extrude height or revolve angle is negative, as formulas read it. Sketch pattern steps report spacing and direction; a negative edit runs against the axis. Counts follow sketch_pattern. A sketch constraint index edits exactly that row. Constraint indices shift after sketch_remove: re-read sketch_info. Refuses unknown targets, name collisions, cycles, bad formulas and unsolved edits atomically. An empty name removes the name. A text's `height` key resizes it; remove and recreate text to change its position, angle, font or characters. Item edits that conflict with driving sketch constraints are refused; edit the sketch constraint instead.", |st, a: DimensionSetArgs| {
             let s = st.doc()?;
             let target = match a.target {
                 DimensionTargetArg::Sketch { sketch, constraint } => qymcad_engine::DimensionTarget::Sketch { sketch: sketch.resolve(s)?, constraint },

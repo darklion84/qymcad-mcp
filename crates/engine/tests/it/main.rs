@@ -3,6 +3,7 @@ mod scratch;
 
 mod box_fixture;
 mod findings_recheck;
+mod findings_sketch;
 mod golden_stage1b;
 
 mod golden_stage2;
