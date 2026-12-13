@@ -19,6 +19,7 @@ mod features;
 mod files;
 mod history;
 mod hole_sketch;
+mod import_files;
 mod import_tool;
 mod info;
 mod instances;

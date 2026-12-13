@@ -22,5 +22,7 @@ mod golden_stage4b_render;
 mod golden_stage6a_faces;
 mod golden_stage6a_shapes;
 mod golden_stage6b_surfaces;
+mod golden_stage6c_import;
+mod golden_stage6c_mesh;
 mod review_fixes;
 mod stage4a_save_open;

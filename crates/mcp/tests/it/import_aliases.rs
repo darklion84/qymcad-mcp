@@ -30,7 +30,8 @@ fn saved_state(registry: &mut Registry, path: &Path) -> BTreeMap<String, Vec<u8>
         entries.insert(entry.name().to_owned(), bytes);
     }
     assert!(entries.contains_key("document.ron"));
-    assert!(entries.iter().any(|(name, bytes)| name.starts_with("brep/") && !bytes.is_empty()));
+    // QymCAD 0.2 keeps the B-reps under `cache/brep/` (0.1.1: `brep/`).
+    assert!(entries.iter().any(|(name, bytes)| name.starts_with("cache/brep/") && !bytes.is_empty()));
     entries
 }
 
@@ -165,6 +166,13 @@ fn a_fillet_on_the_defaulted_imported_body_matches_the_explicit_one() {
         assert!(bodies[0]["volume_mm3"].as_f64().unwrap() < 500.0, "{bodies}");
         let path = crate::scratch::path(&format!("qymcad-default-fillet-{explicit}.qcad"));
         let recipe = String::from_utf8(saved_state(&mut registry, &path).remove("document.ron").unwrap()).unwrap();
+        // QymCAD 0.2 records the second the document was made (`meta.created`): two runs a second apart differ there
+        // and nowhere else, so only that number is masked.
+        let recipe = recipe
+            .lines()
+            .map(|line| if line.trim_start().starts_with("unix_seconds:") { "unix_seconds: _," } else { line })
+            .collect::<Vec<_>>()
+            .join("\n");
         std::fs::remove_file(path).unwrap();
         saved.push((recipe, call(&mut registry, "topology", json!({"body":bodies[0]["id"]}))));
     }

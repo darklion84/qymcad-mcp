@@ -7147,7 +7147,7 @@ Split faces, as the app's Split faces command: cut the faces of a body along a p
 
 ## import
 
-Import exact STEP or IGES solids as QymCAD parts using the file's component tree, names and placements. Units are normalized by OCCT to mm; scale is an additional literal correction (default 1), and scales the entire import about the file origin. The original bytes are embedded, so the external file is not needed after import. `solids` selects zero-based source solid indexes; default imports all. Imported bodies remain individually addressable by id/name for topology, select, fillet, body_boolean, batch, sketch-on-face, push_face, export and doc_info. Explicit and file-derived object names must be nonnumeric and without leading/trailing whitespace (a blank name means the default); invalid names refuse the import atomically. The reported body name resolves as an alias; if it conflicts with another object, use the body id. Returns source id, tree root feature, each body/name/index/scale/volume/bbox, warnings and rebuild diagnostics.
+Import exact STEP or IGES solids as QymCAD parts using the file's component tree, names and placements. Units are normalized by OCCT to mm; scale is an additional literal correction (default 1), and scales the entire import about the file origin. The original bytes are embedded, so the external file is not needed after import. `solids` lists zero-based source solid indexes; 0.2 imports all, so a subset is refused. Imported bodies remain individually addressable by id/name for topology, select, fillet, body_boolean, batch, sketch-on-face, push_face, export and doc_info. Explicit and file-derived object names must be nonnumeric and without leading/trailing whitespace (a blank name means the default); invalid names refuse the import atomically. The reported body name resolves as an alias; if it conflicts with another object, use the body id. Returns source id, tree root feature, each body/name/index/scale/volume/bbox, warnings and rebuild diagnostics.
 
 ```json
 {
@@ -7170,7 +7170,7 @@ Import exact STEP or IGES solids as QymCAD parts using the file's component tree
       "type": "number"
     },
     "solids": {
-      "description": "Zero-based source solid indexes to import; default imports every solid. Names, tree structure and placements are preserved.",
+      "description": "Zero-based source solid indexes; QymCAD 0.2 imports every solid, a subset is refused. Names, tree structure and placements are preserved.",
       "items": {
         "minimum": 0,
         "type": "integer"
@@ -7190,7 +7190,7 @@ Import exact STEP or IGES solids as QymCAD parts using the file's component tree
 
 ## import_mesh
 
-Import STL, OBJ, PLY, glTF/GLB, 3MF or AMF as native mesh pieces using the app's piece names, placements and group ancestry. The 16 MiB input, 64 MiB declared 3MF expansion and 200,000 decoded-triangle caps are checked before native readers and project mutation. STL/OBJ/PLY use the requested unit (default mm); glTF/GLB use metres and Y-up to millimetres and Z-up; 3MF/AMF use their declared unit. Scale is one-shot and stored as MeshPiece.scale. Saved documents embed source bytes and mesh geometry. Mesh bodies can move, export and render; booleans and fillets require stage C3 recognition.
+Import STL, OBJ, PLY, glTF/GLB, 3MF or AMF as native mesh pieces using the app's piece names, placements and group ancestry. The 16 MiB input, 64 MiB 3MF entry and 200,000 triangle caps are checked before the project changes. STL/OBJ/PLY use the requested unit (default mm); glTF/GLB use metres and Y-up to millimetres and Z-up; 3MF/AMF use their declared unit. Scale is one-shot and stored as MeshPiece.scale. Saved documents embed source bytes and mesh geometry. Mesh bodies export and render; move, booleans and fillets need recognise.
 
 ```json
 {

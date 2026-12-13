@@ -85,7 +85,7 @@ fn one() -> f64 {
 pub fn tools() -> Vec<Tool> {
     vec![tool(
         "import_mesh",
-        "Import STL, OBJ, PLY, glTF/GLB, 3MF or AMF as native mesh pieces using the app's piece names, placements and group ancestry. The 16 MiB input, 64 MiB declared 3MF expansion and 200,000 decoded-triangle caps are checked before native readers and project mutation. STL/OBJ/PLY use the requested unit (default mm); glTF/GLB use metres and Y-up to millimetres and Z-up; 3MF/AMF use their declared unit. Scale is one-shot and stored as MeshPiece.scale. Saved documents embed source bytes and mesh geometry. Mesh bodies can move, export and render; booleans and fillets require stage C3 recognition.",
+        "Import STL, OBJ, PLY, glTF/GLB, 3MF or AMF as native mesh pieces using the app's piece names, placements and group ancestry. The 16 MiB input, 64 MiB 3MF entry and 200,000 triangle caps are checked before the project changes. STL/OBJ/PLY use the requested unit (default mm); glTF/GLB use metres and Y-up to millimetres and Z-up; 3MF/AMF use their declared unit. Scale is one-shot and stored as MeshPiece.scale. Saved documents embed source bytes and mesh geometry. Mesh bodies export and render; move, booleans and fillets need recognise.",
         |st, a: ImportMeshArgs| {
             let path = checked_path(&a.path, &["stl", "obj", "ply", "gltf", "glb", "3mf", "amf"])?;
             let (format, unit) = (a.format.name(), a.unit.map(MeshUnitArg::name));

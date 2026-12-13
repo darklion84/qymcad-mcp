@@ -158,6 +158,17 @@ All notable changes to this project are documented here. The format follows
   (0.1.1: 314.16 within 0.2). A tangent patch over a 36 × 26 rim reports 948.83 mm².
 - **Incompatible:** a `split_face` edit that moves the plane out of the body fails with QymCAD's own reason ("The
   plane does not cross any face of the body …"); 0.1.1 reported "operation failed" with the server's hint.
+- Port `import` (STEP, IGES), `import_mesh` (STL, OBJ, PLY, glTF/GLB, 3MF, AMF) and `recognise` (exact, polyhedron)
+  to QymCAD 0.2's import door and its `MeshRecognised`/`MeshSolid` features, with the 0.1.1 caps and messages. The
+  file and the side files a mesh reads are embedded; a saved document reopens without them. A symbolic link, a
+  non-regular file and a file over 64 MiB (STEP/IGES) or 16 MiB (mesh) are refused. Recognition values are
+  `dimension_set` keys `tol`, `sharp`, `simplify`. `sketch_create` refuses a name with leading or trailing
+  whitespace again, as in 0.1.1.
+- **Incompatible:** `import` lands every solid of the file, as QymCAD 0.2 does; `solids` naming a subset is refused.
+  Several solids land as parts with the file's own names, numbered ("Part 1 1", "Part 1 2"; 0.1.1: the file stem),
+  under a group that takes the given name.
+- **Incompatible:** `move` of a mesh body is refused ("… is not available in QymCAD 0.2"): QymCAD 0.2's Move needs
+  an exact body. Recognise the mesh first.
 
 - Port document creation, open, inspection, parameter edits and undo to the pinned QymCAD 0.2 session. The engine
   also supports grouped redo. Model authoring tools pending the port still report their current stage.

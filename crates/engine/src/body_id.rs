@@ -132,13 +132,27 @@ impl Session {
             many => {
                 let names: Vec<String> = many
                     .iter()
-                    .map(|(key, sheet)| format!("{} ({}{})", self.body_name(*key), BodyId::from(*key), if *sheet { ", sheet" } else { "" }))
+                    .map(|(key, sheet)| {
+                        format!("{} ({}{})", self.listed_name(*key), BodyId::from(*key), if *sheet { ", sheet" } else { "" })
+                    })
                     .collect();
                 Err(Error::Invalid(format!(
                     "the active part has no solid body to default to and the document holds several bodies; pass body: one of {}",
                     names.join(", ")
                 )))
             }
+        }
+    }
+
+    /// The name `doc_info` reports for a body (`result_bodies`): its feature's for the only output of a node, else the
+    /// body's own label.
+    fn listed_name(&self, key: BodyKey) -> String {
+        let read = self.native.read();
+        let outputs = read.derived().bodies().iter().filter(|(other, body)| other.node == key.node && body.consumed_by.is_none()).count();
+        if key.slot.index > 0 || outputs > 1 {
+            self.body_name(key)
+        } else {
+            self.native_node_name(key.node)
         }
     }
 

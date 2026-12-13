@@ -198,6 +198,12 @@ impl Session {
                 FeatureKind::PushFace(_) => fields(&[("dist", FeatureField::Distance)]),
                 FeatureKind::OffsetSurface(_) => fields(&[("dist", FeatureField::OffsetDistance)]),
                 FeatureKind::Stitch(_) => fields(&[("tol", FeatureField::StitchTolerance)]),
+                FeatureKind::MeshRecognised(_) => fields(&[
+                    ("tol", FeatureField::RecogniseTolerance),
+                    ("sharp", FeatureField::SharpAngle),
+                    ("simplify", FeatureField::Simplify),
+                ]),
+                FeatureKind::MeshSolid(_) => fields(&[("simplify", FeatureField::Simplify)]),
                 FeatureKind::SplitFace(_) => fields(&[("offset", FeatureField::SplitOffset)]),
                 FeatureKind::Thread(_) => fields(&crate::thread::THREAD_KEYS),
                 FeatureKind::Hole(_) => fields(&[
@@ -389,6 +395,14 @@ impl Session {
             }
             (FeatureKind::Stitch(_), StitchTolerance) => {
                 crate::surfaces::stitch_tolerance(evaluated)?;
+            }
+            (FeatureKind::MeshRecognised(_) | FeatureKind::MeshSolid(_), RecogniseTolerance | SharpAngle | Simplify) => {
+                let key = match value.field {
+                    RecogniseTolerance => "tol",
+                    SharpAngle => "sharp",
+                    _ => "simplify",
+                };
+                crate::mesh_recognise::check_value(key, evaluated)?;
             }
             (FeatureKind::SplitFace(_), SplitOffset) if !evaluated.is_finite() => {
                 return Err(Error::Invalid(format!("split_face offset must be a finite number, got {evaluated}")));

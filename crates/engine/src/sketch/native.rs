@@ -102,10 +102,9 @@ impl Session {
     }
 
     pub(super) fn create_sketch(&mut self, plane: &PlaneRef, name: Option<&str>) -> Result<Id> {
-        if let Some(name) = name.map(str::trim).filter(|name| name.parse::<Id>().is_ok()) {
-            // A name that reads as an id would never find the sketch again (the lookup takes it for an id).
-            return Err(Error::Invalid(format!("object name `{name}` is interpreted as an id; choose a nonnumeric name")));
-        }
+        // The old server's rule (`check_object_name`): blank is the default; a name that reads as an id (the lookup
+        // would take it for one) or with leading or trailing whitespace is refused.
+        let name = Self::given_name(name)?;
         let (part, seat) = self.sketch_seat(plane)?;
         self.edit_group("sketch_create", serde_json::json!({"plane": plane, "name": name}), |s| {
             let made = s.sketch_op(SketchOp::Create(NewSketch { seat, part, origin: Point2::ORIGIN }), "sketch_create")?;

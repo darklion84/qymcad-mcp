@@ -781,17 +781,30 @@ fn mesh_import_move_batch_and_undo_over_real_stdio() {
     let mut c = Client::start();
     c.init();
     c.ok("doc_new", json!({}));
-    let batch = c.ok(
+    // QymCAD 0.2's Move needs an exact body (0.1.1 moved the mesh itself): the batch is refused whole and leaves
+    // nothing to undo; the same tetrahedron moves once recognised.
+    let (refused, why) = c.tool(
         "batch",
         json!({"steps":[
             {"tool":"import_mesh","args":{"path":path.to_str().unwrap(),"format":"stl"}},
             {"tool":"move","args":{"dx":5,"dy":-2,"dz":3}}
         ]}),
     );
+    assert!(refused && why.as_str().unwrap().contains("is not available in QymCAD 0.2"), "{why}");
+    assert!(c.ok("doc_info", json!({}))["bodies"].as_array().unwrap().is_empty());
+    assert!(c.tool("undo", json!({})).0, "the refused batch left an undo step");
+    let batch = c.ok(
+        "batch",
+        json!({"steps":[
+            {"tool":"import_mesh","args":{"path":path.to_str().unwrap(),"format":"stl"}},
+            {"tool":"recognise","args":{"mode":"polyhedron"}},
+            {"tool":"move","args":{"dx":5,"dy":-2,"dz":3}}
+        ]}),
+    );
     assert_eq!(batch["ok"], true);
     assert_eq!(batch["steps"][0]["tool"], "import_mesh");
-    assert_eq!(batch["steps"][1]["tool"], "move");
-    assert_eq!(batch["steps"][1]["reused"], false);
+    assert_eq!(batch["steps"][2]["tool"], "move");
+    assert_eq!(batch["steps"][2]["reused"], false);
     assert_eq!(batch["bodies"].as_array().unwrap().len(), 1);
     assert_eq!(batch["bodies"][0]["bbox"], json!([5.0, -2.0, 3.0, 15.0, 8.0, 13.0]));
     let undone = c.ok("undo", json!({}));

@@ -79,6 +79,14 @@ impl Session {
             return Err(Error::Invalid(format!("object name `{name}` is interpreted as an id; choose a nonnumeric name")));
         }
         let source = self.modifier_source(options.body)?;
+        // A mesh piece has no exact body, and QymCAD 0.2's Move needs one: its node fails "the body it works on is not
+        // built" (`qymcad-rebuild/src/rebuilder.rs:285`, `Wanted::NoShape`).
+        if self.native.read().derived().body(source).is_some_and(|body| body.sheet == qymcad_rebuild::Sheetness::Mesh) {
+            return Err(Error::Invalid(format!(
+                "moving mesh body {} is not available in QymCAD 0.2: Move needs an exact body; recognise it first",
+                source.node.raw()
+            )));
+        }
         let part = self.body_owner(source);
         // The app's `move_node_of`: the body's own Move node when the body is one (a Move that moves its source consumes
         // it, so the other branch never names a current body).
