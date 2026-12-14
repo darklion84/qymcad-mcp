@@ -2489,7 +2489,7 @@ Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, br
           "description": "The curves to offset (at most 1000 ids)."
         },
         "dimension_name": {
-          "description": "Name the distance (only when the offset makes exactly one dimension).",
+          "description": "Name the distance (only when the offset makes exactly one dimension); at most 256 characters, no control characters.",
           "type": [
             "string",
             "null"
@@ -2895,7 +2895,7 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
   "properties": {
     "format": {
       "$ref": "#/$defs/ImportFormatArg",
-      "description": "Import format: dxf, svg, or auto. Auto uses the file extension."
+      "description": "Import format: dxf, svg, or auto. Auto uses the file extension; `.svgz` is SVG."
     },
     "name": {
       "description": "Optional sketch name. At most 256 chars, no control chars.",
@@ -2905,7 +2905,7 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
       ]
     },
     "path": {
-      "description": "DXF or SVG file path. The server reads only this exact path.",
+      "description": "DXF or SVG file path (`.dxf`, `.svg`, or `.svgz` for a compressed SVG). The server reads only this exact path.",
       "type": "string"
     },
     "plane": {
@@ -6836,7 +6836,7 @@ Apply a native parametric boolean between two distinct current bodies in the sam
       "type": "string"
     },
     "piece_names": {
-      "description": "Optional body names for every output piece, primary first, at most 1000. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.",
+      "description": "Optional body names for every output piece, primary first, at most 1000, each at most 256 characters without control characters. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.",
       "items": {
         "type": "string"
       },
@@ -6997,7 +6997,7 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
       "description": "Offset in mm along the operation plane's normal (number or expression). Default 0; XZ points along +Y."
     },
     "piece_names": {
-      "description": "Distinct native names of every resulting piece, in result order, at most 1000. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.",
+      "description": "Distinct native names of every resulting piece, in result order, at most 1000, each at most 256 characters without control characters. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.",
       "items": {
         "type": "string"
       },

@@ -77,10 +77,10 @@ impl Session {
         let format = format
             .or_else(|| match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
                 Some("dxf") => Some(SketchImportFormat::Dxf),
-                Some("svg") => Some(SketchImportFormat::Svg),
+                Some("svg" | "svgz") => Some(SketchImportFormat::Svg),
                 _ => None,
             })
-            .ok_or_else(|| Error::Invalid("sketch import format must be dxf or svg, or path must end in .dxf or .svg".into()))?;
+            .ok_or_else(|| Error::Invalid("sketch import format must be dxf or svg, or path must end in .dxf, .svg or .svgz".into()))?;
         let bytes = read_source(path)?;
         // A compressed drawing is decompressed here within the limit, and the app gets the checked bytes.
         let bytes = if format == SketchImportFormat::Svg { crate::svg_guard::checked_svg(bytes)? } else { bytes };

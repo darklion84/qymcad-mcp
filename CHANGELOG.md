@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## Unreleased
+
+- Reading a sketch lays its closed regions out once per answer instead of once per contour: `sketch_import` and
+  `sketch_info` of a drawing of 2048 rectangles took 54 s together, now 0.3 s. The outlines are the same.
+- `sketch_import` accepts a compressed drawing named `.svgz` (with `format: svg` or `auto`); it was read only under
+  the name `.svg`.
+- **Incompatible.** An item of `piece_names` (`split`, `body_boolean`) and `dimension_name` of `sketch_edit` follow
+  the rule of `name`: at most 256 characters and no control characters.
+
 ## 0.2.0-dev.20261211 — built on QymCAD 0.2
 
 The server is now built on QymCAD v0.2.0-dev.20261211 and drives the app's own 0.2 operations. The tool list is the

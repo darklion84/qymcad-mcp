@@ -34,7 +34,8 @@ process is swept at the next start.
    (`crates/mcp/src/tools/mod.rs`). Decoding the arguments holds a `name` a tool creates or sets to one rule
    (`common::name_argument`: at most 256 characters, no control characters; not for `param_delete` and `param_set`,
    whose `name` may refer to what is there: `param_set` checks a new name itself); list arguments are held to 1000 items
-   (`common::listed`), sketch text to 4096 characters, a selection to 10 000 ids and parts.
+   (`common::listed`), sketch text to 4096 characters, a selection to 10 000 ids and parts. The elements of
+   `piece_names` and `dimension_name` follow the same name rule in their tool handlers.
 2. A modelling tool (the `MODELLING_TOOLS` list: 61 of the 74 tools) first opens a call boundary:
    `Session::begin_tool_edit`. Reads, document tools, `export`, `render`, `undo` and `batch` open none (`batch` opens
    its own).

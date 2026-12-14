@@ -26,6 +26,7 @@ mod figures;
 mod mirror_point;
 mod native;
 mod offset_edit;
+pub(crate) mod outlines;
 pub(crate) mod patterns;
 mod project;
 mod selectors;

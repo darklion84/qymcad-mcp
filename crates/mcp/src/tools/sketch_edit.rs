@@ -1,5 +1,5 @@
 //! `sketch_edit`: trim, extend, break, offset, corner and point mirror on sketch curves.
-use super::common::{err, listed, ObjRef};
+use super::common::{check_name_as, err, listed, ObjRef};
 use super::sketch::sketch_result;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -97,7 +97,7 @@ enum EditArgs {
         distance: Num,
         /// A point on the side to offset to.
         toward: [Num; 2],
-        /// Name the distance (only when the offset makes exactly one dimension).
+        /// Name the distance (only when the offset makes exactly one dimension); at most 256 characters, no control characters.
         #[serde(default)]
         dimension_name: Option<String>,
     },
@@ -174,6 +174,9 @@ pub(super) fn tools() -> Vec<Tool> {
         "Edit sketch curves, atomically, the way the QymCAD app does: op trim, extend, break, move, copy, rotate, offset, corner (fillet or chamfer), mirror_point or construction (switch curves between ordinary and construction, `to` required; returns construction: [{id, construction}]). New ends trim and extend make at a crossing are tied to the curve that cut them, and the pieces a trim leaves of a line stay on one straight; a break's split point is not tied (the halves keep only level/upright ties and can bend). Corner example: {\"op\":\"corner\",\"sketch\":\"s\",\"curves\":[12,13],\"point\":9,\"size\":{\"mode\":\"radius\",\"value\":\"r\"}}; point is the shared end point id; size modes radius, chord, arc_length (fillet; value) and symmetric (value = bevel length, not setback), two_dist, dist_angle (chamfer; first, second = setback along the first curve and the second setback or the angle in degrees from the first curve). Returns edit: created/removed/changed entity and point ids, dimensions (indices of the size dimensions it made), dropped_formulas (formula dimensions the edit removed), released_constraints (every native constraint or dimension removed/released), released_offsets, dof and free_points; move/rotate refuse when the solver leaves requested geometry in place, and all refusals roll back atomically; then the sketch and the rebuild of features built on it. A sketch left with freedom is accepted: dimension the rest with sketch_constrain.",
         |st, a: EditArgs| {
             a.listed()?;
+            if let EditArgs::Offset { dimension_name: Some(name), .. } = &a {
+                check_name_as(name, "dimension_name")?;
+            }
             let s = st.doc()?;
             let sketch = a.sketch().resolve(s)?;
             let result_kind = a.clone();

@@ -183,14 +183,34 @@ pub fn name_argument(args: &Value) -> Result<(), String> {
 
 /// [`name_argument`] for one name.
 pub fn check_name(name: &str) -> Result<(), String> {
+    check_name_as(name, "name")
+}
+
+/// [`check_name`] for a named argument other than the top-level `name`.
+pub fn check_name_as(name: &str, argument: &str) -> Result<(), String> {
     if name.chars().any(char::is_control) {
-        return Err("`name` must not contain Unicode control characters".into());
+        return Err(format!("`{argument}` must not contain Unicode control characters"));
     }
     let count = name.chars().count();
     if count > MAX_NAME_CHARS {
-        return Err(format!("`name` is {count} characters long, at most {MAX_NAME_CHARS}"));
+        return Err(format!("`{argument}` is {count} characters long, at most {MAX_NAME_CHARS}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{check_name_as, MAX_NAME_CHARS};
+
+    #[test]
+    fn named_arguments_accept_the_limit_and_reject_one_more_character() {
+        for argument in ["piece_names[2]", "dimension_name"] {
+            assert!(check_name_as(&"x".repeat(MAX_NAME_CHARS), argument).is_ok());
+            let error = check_name_as(&"x".repeat(MAX_NAME_CHARS + 1), argument).unwrap_err();
+            assert!(error.contains(argument), "{error}");
+            assert!(!error.contains("`name`"), "{error}");
+        }
+    }
 }
 
 /// Validate a file path an agent asked us to read or write (docs/SECURITY.md):

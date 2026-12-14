@@ -279,3 +279,172 @@ pub(crate) mod faults {
         DETAIL_FAILS.set(fails);
     }
 }
+
+#[cfg(test)]
+mod contour_outline_tests {
+    use super::*;
+    use crate::sketch::outlines::ContourOutlineReader;
+    use crate::sketch::{RectAnchor, RectSpec, TextSpec};
+    use crate::{LineSpec, Num, PlaneRef};
+    use qymcad_curve2::arrange::{regions_laid, Pieces};
+    use qymcad_doc::LaidCurves;
+    use qymcad_math::tol;
+    use std::collections::BTreeSet;
+
+    fn assert_reader_matches(session: &Session, sketch: crate::Id, minimum_outlines: usize, reverse: bool) -> usize {
+        let native_id = session.sketch_id(sketch).unwrap();
+        let read = session.native.read();
+        let rec = read.doc().sketch(native_id).unwrap();
+        let derived = read.derived().sketch(native_id);
+        let laid = LaidCurves::from(derived.map(|value| &value.projected));
+        let mut reader = ContourOutlineReader::new(rec, laid);
+        let mut matched = 0;
+        let mut contours = rec.contours.iter().collect::<Vec<_>>();
+        if reverse {
+            contours.reverse();
+        }
+        for contour in contours {
+            let actual = reader.outline(contour);
+            let expected = rec.contour_outline(contour, laid);
+            assert_eq!(actual, expected, "contour {}", contour.id.raw());
+            matched += usize::from(actual.is_some());
+        }
+        assert!(matched >= minimum_outlines, "expected at least {minimum_outlines} outlined contours, got {matched}");
+        matched
+    }
+
+    #[test]
+    fn shared_outline_reader_matches_native_outlines_for_each_contour_kind() {
+        let mut session = Session::new_part().unwrap();
+        let sketch = session.sketch_create(&PlaneRef::Base(crate::sketch::BaseName::XY), None).unwrap();
+        for (cx, cy, w, h) in [(0.0, 0.0, 20.0, 20.0), (0.0, 0.0, 10.0, 10.0)] {
+            session
+                .sketch_rectangle(
+                    sketch,
+                    &RectSpec {
+                        cx: Num::Value(cx),
+                        cy: Num::Value(cy),
+                        w: Num::Value(w),
+                        h: Num::Value(h),
+                        turn: Num::Value(0.0),
+                        anchor: RectAnchor::Centre,
+                        construction: false,
+                    },
+                )
+                .unwrap();
+        }
+        session
+            .sketch_line(
+                sketch,
+                &LineSpec {
+                    x1: Num::Value(30.0),
+                    y1: Num::Value(0.0),
+                    x2: Num::Value(40.0),
+                    y2: Num::Value(0.0),
+                    construction: false,
+                    dimensioned: false,
+                },
+            )
+            .unwrap();
+        session
+            .sketch_text(sketch, &TextSpec { text: "A".into(), at: [50.0, 0.0], height: 10.0, angle: 0.0, font: None, construction: false })
+            .unwrap();
+
+        let native_id = session.sketch_id(sketch).unwrap();
+        let read = session.native.read();
+        let rec = read.doc().sketch(native_id).unwrap();
+        let derived = read.derived().sketch(native_id);
+        let laid = LaidCurves::from(derived.map(|value| &value.projected));
+        assert!(rec.contours.iter().any(|contour| contour.glyph.is_some()));
+        assert!(rec.contours.iter().any(|contour| contour.closure == qymcad_doc::ContourClosure::Open));
+        assert!(rec.contours.iter().filter(|contour| contour.glyph.is_none()).count() >= 3);
+        assert!(rec.contours.iter().any(|contour| contour.glyph.is_none() && contour.parent.is_some()));
+
+        let mut reader = ContourOutlineReader::new(rec, laid);
+        for contour in rec.contours.iter() {
+            assert_eq!(reader.outline(contour), rec.contour_outline(contour, laid), "contour {}", contour.id.raw());
+        }
+    }
+
+    #[test]
+    fn shared_outline_reader_matches_native_outlines_for_region_in_edge_cases() {
+        let mut session = Session::new_part().unwrap();
+
+        let chord = session.sketch_create(&PlaneRef::Base(crate::sketch::BaseName::XY), None).unwrap();
+        session.sketch_circle(chord, &Num::Value(0.0), &Num::Value(0.0), &Num::Value(20.0), false).unwrap();
+        session
+            .sketch_line(
+                chord,
+                &LineSpec {
+                    x1: Num::Value(-8.0),
+                    y1: Num::Value(-6.0),
+                    x2: Num::Value(8.0),
+                    y2: Num::Value(-6.0),
+                    construction: false,
+                    dimensioned: false,
+                },
+            )
+            .unwrap();
+        {
+            let native_id = session.sketch_id(chord).unwrap();
+            let read = session.native.read();
+            let rec = read.doc().sketch(native_id).unwrap();
+            let boundaries =
+                rec.contours.iter().map(|contour| contour.boundary.iter().copied().collect::<BTreeSet<_>>()).collect::<Vec<_>>();
+            assert!(boundaries.iter().enumerate().any(|(i, a)| boundaries[i + 1..].contains(a)));
+            assert!(rec.contours.iter().filter(|contour| contour.mark.is_some()).count() >= 2);
+        }
+        assert_reader_matches(&session, chord, 2, false);
+
+        let tangent = session.sketch_create(&PlaneRef::Base(crate::sketch::BaseName::XY), None).unwrap();
+        session
+            .sketch_rectangle(
+                tangent,
+                &RectSpec {
+                    cx: Num::Value(0.0),
+                    cy: Num::Value(0.0),
+                    w: Num::Value(20.0),
+                    h: Num::Value(20.0),
+                    turn: Num::Value(0.0),
+                    anchor: RectAnchor::Centre,
+                    construction: false,
+                },
+            )
+            .unwrap();
+        session.sketch_circle(tangent, &Num::Value(5.0), &Num::Value(0.0), &Num::Value(10.0), false).unwrap();
+
+        assert_reader_matches(&session, tangent, 2, false);
+
+        let overlap = session.sketch_create(&PlaneRef::Base(crate::sketch::BaseName::XY), None).unwrap();
+        for cx in [-5.0, 5.0] {
+            session
+                .sketch_rectangle(
+                    overlap,
+                    &RectSpec {
+                        cx: Num::Value(cx),
+                        cy: Num::Value(0.0),
+                        w: Num::Value(10.0),
+                        h: Num::Value(10.0),
+                        turn: Num::Value(0.0),
+                        anchor: RectAnchor::Centre,
+                        construction: false,
+                    },
+                )
+                .unwrap();
+        }
+        {
+            let native_id = session.sketch_id(overlap).unwrap();
+            let read = session.native.read();
+            let rec = read.doc().sketch(native_id).unwrap();
+            let derived = read.derived().sketch(native_id);
+            let laid = LaidCurves::from(derived.map(|value| &value.projected));
+            let curves = rec.geometry_curves(laid);
+            let regions = regions_laid(&curves, tol::SKETCH_WELD, Pieces::Joined).list;
+            let tag_sets =
+                regions.iter().map(|region| region.outer.edges().iter().map(|edge| edge.tag).collect::<BTreeSet<_>>()).collect::<Vec<_>>();
+            let shared_curves = tag_sets.iter().enumerate().any(|(i, a)| tag_sets[i + 1..].iter().any(|b| !a.is_disjoint(b)));
+            assert!(shared_curves, "overlapping rectangles did not produce regions with shared curves");
+        }
+        assert_reader_matches(&session, overlap, 2, true);
+    }
+}

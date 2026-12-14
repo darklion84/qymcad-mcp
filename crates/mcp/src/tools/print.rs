@@ -1,5 +1,5 @@
 //! Printing feature tools. Native recipe edits and geometric validation live in the engine.
-use super::common::{err, listed, rebuild_json, BodyArg, ObjRef};
+use super::common::{check_name_as, err, listed, rebuild_json, BodyArg, ObjRef};
 use super::topology::SelArg;
 use super::{tool, Tool};
 use qymcad_engine::{
@@ -83,7 +83,7 @@ struct BodyBooleanArgs {
     /// Timeline feature name; numeric-looking names are refused.
     #[serde(default)]
     name: Option<String>,
-    /// Optional body names for every output piece, primary first, at most 1000. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.
+    /// Optional body names for every output piece, primary first, at most 1000, each at most 256 characters without control characters. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.
     #[serde(default)]
     piece_names: Option<Vec<String>>,
 }
@@ -164,7 +164,7 @@ struct SplitArgs {
     /// Split feature name, also used as the prefix for default native piece names. Names interpreted as numeric ids are refused.
     #[serde(default)]
     name: Option<String>,
-    /// Distinct native names of every resulting piece, in result order, at most 1000. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.
+    /// Distinct native names of every resulting piece, in result order, at most 1000, each at most 256 characters without control characters. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.
     #[serde(default)]
     piece_names: Option<Vec<String>>,
 }
@@ -211,6 +211,11 @@ pub(super) fn tools() -> Vec<Tool> {
         "Apply a native parametric boolean between two distinct current bodies in the same part. Both operands are consumed; the node is created in their owning part without changing the active part. cut computes A minus B; union and intersect are explicit. Refuses same/stale bodies, no-op cuts, empty intersections and rebuild errors atomically. Cut/intersect may create multiple named bodies; union remains one body even when it contains multiple solids. Output names are reported and resolvable; omitted names use the next unused <feature name> N suffix. A later change in output body count is refused; recreate the boolean for topology changes. Returns the feature/body, operation, consumed ids, each output body's volume/bounds and rebuild diagnostics. Cut-face edges cannot be picked by id. A sheet as A is refused.",
         |st, a: BodyBooleanArgs| {
             listed("piece_names", a.piece_names.as_ref().map_or(0, Vec::len))?;
+            if let Some(names) = &a.piece_names {
+                for (index, name) in names.iter().enumerate() {
+                    check_name_as(name, &format!("piece_names[{index}]"))?;
+                }
+            }
             let session = st.doc()?;
             let a_id = a.a.resolve(session)?;
             let b_id = a.b.resolve(session)?;
@@ -226,6 +231,11 @@ pub(super) fn tools() -> Vec<Tool> {
         "Split one body into separate bodies using a base plane, datum plane or planar face and a formula-capable offset. Base-plane offset directions are XY +Z, XZ +Y and YZ +X. Refuses a plane that cuts nothing. The piece count is fixed at creation; later edits that change it fail atomically, as do edits after which overlap no longer tells the pieces apart: recreate the split for such changes. Returns the feature/body id and every piece's native id, name, volume and bounds. Names default to <feature name> 1..n or use piece_names; names interpreted as numeric ids are refused. Use an explicit body after a split for further modelling; omitting body retains the usual current-tip behavior. Use a piece id/name in modelling tools or export bodies:[piece]. Cut-face edges cannot be picked by id. Refused on a sheet (its face still works as the plane).",
         |st, a: SplitArgs| {
             listed("piece_names", a.piece_names.as_ref().map_or(0, Vec::len))?;
+            if let Some(names) = &a.piece_names {
+                for (index, name) in names.iter().enumerate() {
+                    check_name_as(name, &format!("piece_names[{index}]"))?;
+                }
+            }
             let session = st.doc()?;
             let body = a.body.as_ref().map(|body| body.resolve(session)).transpose()?;
             let plane = a.plane.resolve(session)?;

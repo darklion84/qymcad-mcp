@@ -1,5 +1,6 @@
 //! Native sketch requests and shared reads for sketch-based features.
 
+use super::outlines::ContourOutlineReader;
 use super::{BaseName, PlaneRef};
 use crate::error::Result;
 use crate::{Error, Id, Num, Rebuild, Session};
@@ -262,11 +263,12 @@ impl Session {
         let derived = read.derived().sketch(id);
         let rec = settled_sketch(rec, derived);
         let laid = LaidCurves::from(derived.map(|d| &d.projected));
+        let mut outline_reader = ContourOutlineReader::new(rec, laid);
         let outlines: Vec<_> = rec
             .contours
             .iter()
             .filter(|contour| contour.closure == ContourClosure::Closed)
-            .filter_map(|contour| rec.contour_outline(contour, laid).map(|outline| (contour.id.raw(), outline)))
+            .filter_map(|contour| outline_reader.outline(contour).map(|outline| (contour.id.raw(), outline)))
             .collect();
         let mut result = Vec::new();
         for [x, y] in points {

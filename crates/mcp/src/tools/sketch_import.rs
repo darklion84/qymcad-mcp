@@ -8,9 +8,9 @@ use serde_json::json;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SketchImportArgs {
-    /// DXF or SVG file path. The server reads only this exact path.
+    /// DXF or SVG file path (`.dxf`, `.svg`, or `.svgz` for a compressed SVG). The server reads only this exact path.
     pub path: String,
-    /// Import format: dxf, svg, or auto. Auto uses the file extension.
+    /// Import format: dxf, svg, or auto. Auto uses the file extension; `.svgz` is SVG.
     #[serde(default)]
     pub format: ImportFormatArg,
     /// Sketch plane: XY, XZ, YZ, a datum plane reference, or a body and planar face.
@@ -38,7 +38,7 @@ fn one() -> Num {
 
 pub fn tools() -> Vec<Tool> {
     vec![tool("sketch_import", "Import DXF or SVG curves into an editable native sketch. Files larger than 16 MiB are refused. DXF drawing units are taken as mm and $INSUNITS is not applied. SVG lengths are px when unitless and use 25.4/96 mm per px; SVG flips Y to CAD-up. Scale is evaluated once and is a literal one-time transform, not a driver; text is skipped.", |st, a: SketchImportArgs| {
-        let exts = match a.format { ImportFormatArg::Dxf => &["dxf"][..], ImportFormatArg::Svg => &["svg"][..], ImportFormatArg::Auto => &["dxf", "svg"][..] };
+        let exts = match a.format { ImportFormatArg::Dxf => &["dxf"][..], ImportFormatArg::Svg => &["svg", "svgz"][..], ImportFormatArg::Auto => &["dxf", "svg", "svgz"][..] };
         let path = checked_path(&a.path, exts)?;
         let format = match a.format { ImportFormatArg::Dxf => Some(SketchImportFormat::Dxf), ImportFormatArg::Svg => Some(SketchImportFormat::Svg), ImportFormatArg::Auto => None };
         let s = st.doc()?;

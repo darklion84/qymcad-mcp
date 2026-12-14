@@ -99,6 +99,7 @@ impl Session {
 }
 
 use super::native::settled_sketch;
+use super::outlines::ContourOutlineReader;
 use super::{
     text::{TextFont, TextInfo},
     ContourInfo, IsolatedPointInfo, SketchWorldFrame,
@@ -202,11 +203,12 @@ impl Session {
             }
         });
         let laid = LaidCurves::from(derived.map(|d| &d.projected));
+        let mut outlines = ContourOutlineReader::new(rec, laid);
         let contours = rec
             .contours
             .iter()
             .filter_map(|contour| {
-                let outline = rec.contour_outline(contour, laid)?;
+                let outline = outlines.outline(contour)?;
                 Some(ContourInfo {
                     id: contour.id.raw(),
                     parent: contour.parent.map(qymcad_doc::Id::raw),
