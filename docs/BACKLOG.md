@@ -32,6 +32,9 @@ a path check.
   the outline of each contour (`crates/engine/src/sketch/detail.rs`, `sketch/native.rs`), and the app lays out the whole
   sketch again for each one (`SketchRec::contour_outline_cut`). Measured through `sketch_import` on 0.2: 1024
   rectangles 22 s, 2048 rectangles 94 s, SVG and DXF alike. Lay the sketch out once per answer.
+- The 256-character cap on a name covers the top-level `name` only: an item of `piece_names` (`split`,
+  `body_boolean`) and `dimension_name` of `sketch_edit` have no length cap of their own, and `char::is_control` lets
+  format characters (U+202E, U+200B) through in a `name`.
 - The call log stops at 64 MiB per file with one `log_limit` record; later calls of that process leave no record.
 - Log retention counts the logs of live servers started in parallel as old: past 200 files or 1 GiB, the log of a
   live but quiet server can be removed while it still writes to it.

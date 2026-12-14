@@ -86,9 +86,10 @@ log file is created with mode 0600, never through a symbolic link at its path, a
   decompressed by the server within 16 MiB (twice at most, as usvg would) and handed over decompressed. The check
   builds no tree: it reads the text once, as the app's XML reader (roxmltree) reads it, and refuses what it cannot
   read that way ("not well-formed XML near byte N") rather than leave it to the app. It refuses more than 2 000 000
-  `<` or `=` in the text (the reader reserves room for each), an element with more than 256 attributes, more than 64
-  CDATA sections, more than 256 declared entities, an entity whose value holds `<` (so an expansion makes no markup),
-  holds any reference (`&`, a character reference included), or is a parameter entity, more than 1024 references to
+  `<` or `=` in the text (the reader reserves room for each), an element with more than 256 attributes, more than 256
+  namespace declarations in the whole drawing (the reader compares those in scope pairwise), more than 64 CDATA
+  sections, more than 256 declared entities, an entity whose value holds `<` (so an expansion makes no markup), holds
+  any reference (`&`, a character reference included), or is a parameter entity, more than 1024 references to
   entities, or more than 1 MiB they could expand to. An `image` or `feImage`, whatever the prefixes, is refused unless
   every `href` of it is a `data:` URL without `&`, with a header (what stands before its first `,`) of at most 256
   bytes, and of any type but `image/svg+xml` and `text/plain` (usvg draws the raster types and leaves the others out):
@@ -96,13 +97,14 @@ log file is created with mode 0600, never through a symbolic link at its path, a
   the element, as it does for a `rect` inside `text`), and a drawing embedded as `image/svg+xml` or `text/plain` (the
   type of a URL without one; usvg parses it again for every use of it) are all refused. usvg opens no other file:
   links name elements of the same document, `xml-stylesheet` is not read, and its font database is empty.
-- **What the SVG check leaves to the app's reader** (costs of its reading, not ways past the check): a raster
-  `data:` image is decoded again for every `use` of it; namespaces declared on an element are copied to each element
-  inside it; the reader may still reserve room for up to 2 000 000 nodes and attributes; the time spent matching CSS
-  rules to elements is not bounded (upstream issue #442). The nesting depth is held by the check itself to the
-  app's 1024 levels: the app's own depth scan ends a comment at `<!-->` and can be misled into letting its parser
-  recurse past the stack. The 256-byte `data:` header protects the app too: usvg parses the same header with the
-  same crate, which compares each parameter of the type with every one before it.
+- **What the SVG check leaves to the app's reader** (costs of its reading, not ways past the check): a raster `data:`
+  image is decoded again for every `use` of it; the reader may still reserve room for up to 2 000 000 nodes and
+  attributes; it looks the prefix of every element and prefixed attribute up among the namespaces in scope, at most
+  256 (the worst 16 MiB drawing tried took 0.6 s); the time spent matching CSS rules to elements is not bounded
+  (upstream issue #442). The nesting depth is held by the check itself to the app's 1024 levels: the app's own depth
+  scan ends a comment at `<!-->` and can be misled into letting its parser recurse past the stack. The 256-byte
+  `data:` header protects the app too: usvg parses the same header with the same crate, which compares each parameter
+  of the type with every one before it.
 
 - **Mesh imports that reach other files or inflate without bound.** `import_mesh` reads at most 16 MiB, and QymCAD's
   readers follow paths written inside a mesh (glTF buffer `uri`, OBJ `mtllib`) and inflate ZIP containers (3MF, zipped

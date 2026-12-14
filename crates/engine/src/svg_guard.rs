@@ -36,6 +36,10 @@ pub(crate) const MAX_DATA_URL_HEADER: usize = 256;
 /// The most attributes of one element: the XML reader compares each attribute of an element with every one before it.
 /// An element of a drawing has a few, an Inkscape or Illustrator element a few dozen.
 pub(crate) const MAX_ELEMENT_ATTRIBUTES: usize = 256;
+/// The most namespace declarations in a drawing (`xmlns`, `xmlns:p`, and any attribute whose local name is `xmlns`,
+/// which the XML reader takes for one too): the reader compares the namespaces in scope pairwise at every element
+/// that declares one, and looks a prefix up among them one by one. A drawing declares a dozen on its root.
+pub(crate) const MAX_NAMESPACE_DECLARATIONS: usize = 256;
 
 /// The most characters of an `href` a refusal shows.
 const MAX_SHOWN_HREF: usize = 120;
@@ -95,7 +99,7 @@ fn check_xml(data: &[u8]) -> Result<()> {
     if cdata > MAX_CDATA_SECTIONS {
         return refused(format!("has {cdata} CDATA sections, more than {MAX_CDATA_SECTIONS}"));
     }
-    let mut lexer = Lexer { b, at: 0, longest: 0, declared: 0 };
+    let mut lexer = Lexer { b, at: 0, longest: 0, declared: 0, namespaces: 0 };
     lexer.document()?;
     let count = references(text);
     if lexer.declared > 0 && count > MAX_ENTITY_REFERENCES {
@@ -116,6 +120,8 @@ struct Lexer<'a> {
     /// The longest value of a declared entity, and how many were declared.
     longest: usize,
     declared: usize,
+    /// How many namespace declarations the drawing has so far.
+    namespaces: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -386,7 +392,17 @@ impl<'a> Lexer<'a> {
             if !spaced {
                 return self.bad();
             }
-            let attribute = local(self.name()?);
+            let name = self.name()?;
+            let attribute = local(name);
+            if name == b"xmlns" || name.starts_with(b"xmlns:") || attribute == b"xmlns" {
+                self.namespaces += 1;
+                if self.namespaces > MAX_NAMESPACE_DECLARATIONS {
+                    return Err(Error::Invalid(format!(
+                        "the SVG drawing declares namespaces more than {MAX_NAMESPACE_DECLARATIONS} times; nothing was read \
+                         (keep the declarations on the outermost element)"
+                    )));
+                }
+            }
             self.spaces();
             if !self.starts(b"=") {
                 return self.bad();
@@ -728,6 +744,22 @@ AAAANSUhEUg==" id="img"/>
         for (part, accepted) in [("<!---->", true), ("<!--->x-->", true), ("<![CDATA[]]>", true), ("<?>", false), ("<?x?>", true)] {
             let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{part}<rect width="5" height="5"/></svg>"#);
             assert_eq!(checked_svg(svg.into_bytes()).is_ok(), accepted, "{part}");
+        }
+    }
+
+    /// Namespace declarations are held over the whole drawing, in each form the XML reader takes for one: a dozen on
+    /// the root and one on each of 200 elements pass, the 257th is refused.
+    #[test]
+    fn namespace_declarations_are_held_over_the_drawing() {
+        let ns = r#"xmlns="http://www.w3.org/2000/svg""#;
+        let root: String = (0..12).map(|i| format!(" xmlns:n{i}=\"urn:n{i}\"")).collect();
+        let honest = format!("<svg {ns}{root}>{}</svg>", format!("<g {ns}><rect n0:a=\"1\" width=\"5\" height=\"5\"/></g>").repeat(200));
+        assert!(checked_svg(honest.into_bytes()).is_ok());
+        for declaration in ["xmlns=\"urn:x\"", "xmlns:p=\"urn:x\"", "p:xmlns=\"urn:x\""] {
+            let many = format!("<svg {ns} xmlns:p=\"urn:p\">{}</svg>", format!("<g {declaration}/>").repeat(255));
+            assert!(refused(many.into_bytes()).contains("declares namespaces more than 256 times"), "{declaration}");
+            let few = format!("<svg {ns} xmlns:p=\"urn:p\">{}</svg>", format!("<g {declaration}/>").repeat(254));
+            assert!(checked_svg(few.into_bytes()).is_ok(), "{declaration}");
         }
     }
 
