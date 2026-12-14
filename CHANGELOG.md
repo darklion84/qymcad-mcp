@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## Unreleased
+## 0.2.0-dev.20261211.1 — sketch reading in one arrangement, .svgz
 
 - Reading a sketch lays its closed regions out once per answer instead of once per contour: `sketch_import` and
   `sketch_info` of a drawing of 2048 rectangles took 54 s together, now 0.3 s. The outlines are the same.
