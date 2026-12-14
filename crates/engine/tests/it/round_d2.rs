@@ -514,7 +514,7 @@ fn d2_8_only_the_mesh_s_own_side_files_are_embedded_and_they_are_listed() {
 }
 
 /// D2-10 (R4-10): the faces of a split are read inside its call. A failing read could not be brought about through the
-/// public API (не воспроизвелось); this pins what the move must keep: the counts come with the result, and one undo takes
+/// public API (it was tried); this pins what the move must keep: the counts come with the result, and one undo takes
 /// the split back whole.
 #[test]
 fn d2_10_a_split_answers_its_faces_and_undoes_in_one_step() {

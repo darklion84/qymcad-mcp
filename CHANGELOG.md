@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## Unreleased
+## 0.2.0-dev.20261211 — built on QymCAD 0.2
 
 The server is now built on QymCAD v0.2.0-dev.20261211 and drives the app's own 0.2 operations. The tool list is the
 same 74 tools, but the same call can give another result in the places listed below (marked **Incompatible**). Files
@@ -327,10 +327,11 @@ here and are brought to format 3 (see the first section). The server and the Qym
   characters, a selection at most 10 000 ids and parts in all; a `name` a tool creates or sets has at most 256
   characters and no control characters. The limits are in the argument descriptions.
 - **Incompatible.** `sketch_import` of an SVG reads the drawing once without building a tree and refuses what it
-  cannot read as XML, an element with more than 256 attributes, more than 2 000 000 `<` or `=`, an entity holding `<`,
-  a parameter entity, more than 256 entities, any drawing embedded as an image (`data:image/svg+xml`, or
-  `text/plain`), an `image` or `feImage` naming anything but a `data:` URL, an element by `#id` included, a `data:`
-  header longer than 256 bytes, and elements nested more than 1024 levels below the outermost.
+  cannot read as XML, an element with more than 256 attributes, more than 256 namespace declarations in the whole drawing,
+  more than 2 000 000 `<` or `=`, an entity holding `<`, a parameter entity, more than 256 entities, any drawing
+  embedded as an image (`data:image/svg+xml`, or `text/plain`), an `image` or `feImage` naming anything but a `data:`
+  URL, an element by `#id` included, a `data:` header longer than 256 bytes, and elements nested more than 1024
+  levels below the outermost.
 - **Incompatible.** `import_mesh` refuses a mesh whose reader counts more than 20 000 placements (AMF: one per
   constellation and per instance; 3MF: one per build item, per object or component baked and per named part, so two
   per plain build item; glTF: one per node visit), and a 3MF or zipped AMF whose zip directory holds or declares more
