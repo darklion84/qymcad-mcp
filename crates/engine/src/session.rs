@@ -1,6 +1,7 @@
 //! Isolated, synchronous QymCAD session and its process-wide kernel runtime.
 
 use crate::error::{Error, Result};
+use crate::export_meshes::{ExportMeshes, RememberingKernels};
 use crate::files::{sweep_scratch, FileAssociation, Scratch};
 use crate::history::{ToolHistory, UNDO_LIMIT};
 use crate::Id;
@@ -87,6 +88,8 @@ pub struct Session {
     pub(crate) measured_builds: BTreeMap<qymcad_rebuild::BodyKey, crate::report::MeasuredBuild>,
     /// Feature results remembered across suppression, rollback and tool history.
     pub(crate) rebuild_memo: crate::history::RebuildMemo,
+    /// The meshes the kernel answered a mesh export with, kept for the length of that export (`export_meshes.rs`).
+    pub(crate) export_meshes: ExportMeshes,
 }
 
 impl fmt::Debug for Session {
@@ -100,11 +103,12 @@ impl Session {
     pub fn new_part() -> Result<Self> {
         let runtime = runtime()?;
         let scratch = Scratch::in_dir(&std::env::temp_dir())?;
+        let export_meshes = ExportMeshes::default();
         let native = NativeSession::new(SessionStart {
             run: RunId::of_this_process(UnixSecs::now()),
             home: Home::under(scratch.path().join("home")),
             general: GeneralSettings { autosave: AutosaveEvery::Never, undo_cap: UndoCap(NATIVE_UNDO_CAP), ..GeneralSettings::default() },
-            kernels: runtime.factory.clone(),
+            kernels: Arc::new(RememberingKernels { kernels: runtime.factory.clone(), meshes: export_meshes.clone() }),
             threads: runtime.pool.budget(),
             mode: RunMode::Inline,
             view: View::Space(Camera {
@@ -135,6 +139,7 @@ impl Session {
             volume_revision: None,
             measured_builds: BTreeMap::new(),
             rebuild_memo: crate::history::RebuildMemo::default(),
+            export_meshes,
         };
         session.settle()?;
         Ok(session)

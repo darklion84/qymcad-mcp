@@ -31,6 +31,7 @@ qymcad-phrase = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-de
 qymcad-words = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-notice = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-io = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
+qymcad-mesh = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-curve2 = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-raster = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }
 qymcad-scene = { git = "https://github.com/QymIs-Tech/QymCAD", tag = "v0.2.0-dev.20261211" }

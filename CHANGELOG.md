@@ -3,6 +3,19 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## Unreleased — a mesh export meshes each body once
+
+- A mesh export (`stl`, `3mf`, `glb`, `obj`) had QymCAD's kernel mesh every exact body twice: once for the app's
+  writer and once for the server's report and for joining the points faces share. The server now reads the meshes
+  the kernel made for the writer, so the longest step of such an export is done once: a sphere of 80,000 triangles at
+  `quality: max` took 1.7 s, now 0.9 s; of 160,000 triangles 5.5 s, now 2.8 s. The files are the same byte for byte
+  and the reports are equal. A body imported as a mesh was never meshed again and gains nothing.
+- Joining the shared points of `obj`, `3mf` and `glb` builds the joined mesh directly, without a JSON value per point
+  and per triangle, and no longer searches an edge's triangles once per pair of them.
+- `export` says in the description of `quality` what a fine preset can cost. The time is the kernel's: on a curved
+  face it grows nearly with the square of the face's triangles and the call cannot be stopped. The server sets no
+  limit of its own: the triangle count is known only when the kernel is done.
+
 ## 0.2.0-dev.20261211.1 — sketch reading in one arrangement, .svgz
 
 - Reading a sketch lays its closed regions out once per answer instead of once per contour: `sketch_import` and

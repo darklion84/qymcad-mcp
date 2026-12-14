@@ -12,12 +12,13 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
 ## Security audit, deferred (round S)
 Found by the security audit of the 0.2 port and left for later; each is a resource or durability limit, not a way past
 a path check.
-- Mesh export (OBJ, 3MF, GLB) has no limit on triangles, memory or time: the server tessellates each body again for its
-  metrics, keeps three copies of the written file in memory while joining points, and builds a JSON value per vertex
-  and per triangle (`crates/engine/src/export.rs`). Bound the triangle count, or join points without the JSON round
-  trip.
-- Export is quadratic in places: per edge in the number of triangles on it (`forward` searches the whole run), and in
-  the number of bodies (`eligible.contains`, `all.iter().find`, `refuse_clone_repeats`).
+- Mesh export has no limit on triangles, memory or time. A limit of the server's could only act when QymCAD's kernel
+  is done, since the count is not known before, and the kernel is the cost: on a curved face its time grows nearly
+  with the square of the face's triangles (a sphere of 320,000 triangles at `quality: max`: 8 s; of a million:
+  minutes and gigabytes) and its question cannot be stopped (QymCAD issue #446). The server no longer asks twice
+  (`export_meshes.rs`), at the price of one more copy of each mesh while the app writes; its own joining and writing
+  stay unbounded.
+- Export is quadratic in the number of bodies (`eligible.contains`, `all.iter().find`, `refuse_clone_repeats`).
 - `render` and `export` with `bodies` resolve each listed body with linear searches (`output_bodies.rs`, `render.rs`):
   the work is list length × results × timeline nodes, and the list has no limit and may repeat a body.
 - `select` finds each matched row by a linear search, and `evaluate_selection` counts the faces of a name per match;

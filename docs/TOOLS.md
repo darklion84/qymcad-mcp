@@ -7467,7 +7467,7 @@ Write the result bodies to a STEP (exact) or mesh file (STL/3MF/GLB/OBJ) for pri
     "quality": {
       "$ref": "#/$defs/Quality",
       "default": "standard",
-      "description": "Mesh detail for stl/3mf/glb/obj (chordal deflection): draft 0.2 mm, standard 0.05 mm (default), high 0.02 mm,\nmax 0.005 mm. Ignored for step."
+      "description": "Mesh detail for stl/3mf/glb/obj (chordal deflection): draft 0.2 mm, standard 0.05 mm (default), high 0.02 mm,\nmax 0.005 mm. Ignored for step. A finer preset can cost more than its triangles: on a curved face QymCAD's\nmesher slows nearly with the square of the face's triangles, and the call cannot be stopped. A sphere of radius\n160 mm takes 0.8 s at high and 8 s at max; one of radius 500 mm at max takes minutes and gigabytes."
     },
     "visible_only": {
       "default": false,

@@ -27,6 +27,7 @@ qymcad-phrase.workspace = true
 qymcad-words.workspace = true
 qymcad-notice.workspace = true
 qymcad-io.workspace = true
+qymcad-mesh.workspace = true
 qymcad-curve2.workspace = true
 qymcad-raster.workspace = true
 qymcad-scene.workspace = true

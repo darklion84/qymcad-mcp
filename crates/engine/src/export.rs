@@ -165,13 +165,12 @@ use qymcad_io::{write_mesh, FileUnit, FileUnitSeen, Holds, MeshNode, MeshPiece, 
 use qymcad_kernel_port::{Answer, Question};
 use qymcad_math::Length;
 use qymcad_math::{Placement, Point3, Rgb};
+use qymcad_mesh::{Mesh, Triangle};
 use qymcad_ops::VisibilityTarget;
 use qymcad_phrase::{Said, Tone};
 use qymcad_rebuild::{export_set, BodyKey, ExportShape, ExportTarget};
 use qymcad_rebuild::{Derived, ExportItem};
 use qymcad_session::{ExportAsk, FileOutcome, FileRequest, MeshDeflection, MeshDetail, ShownNames};
-use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 impl Session {
@@ -292,12 +291,17 @@ impl Session {
             ExportFormat::Glb => FormatId::Glb,
             ExportFormat::Obj => FormatId::Obj,
         };
+        // one tessellation per body: what the kernel answers the app is kept for the questions below (`export_meshes.rs`)
+        let kept = mesh.then(|| self.export_meshes.keeping());
         match self.native.file(FileRequest::Export(ExportAsk { target, format: native_format, to: staged.to_owned(), names, detail })) {
             FileOutcome::Started(_) | FileOutcome::Queued => {}
             FileOutcome::Refused(error) => return Err(file_error(path, words().say(&error.phrase()))),
             outcome => return Err(Error::Internal(format!("unexpected QymCAD export outcome: {outcome:?}"))),
         }
         self.settle()?;
+        if let Some(kept) = &kept {
+            kept.give();
+        }
         let read = self.native.read();
         let problem = read
             .board()
@@ -471,12 +475,14 @@ impl Session {
         if MISLAY.with(|flag| flag.replace(false)) {
             laid.iter_mut().for_each(|node| node.name.push_str(" (mislaid)"));
         }
-        let as_app = write_mesh(&mesh_tree(&laid, pieces)?, format).map_err(|e| words().say(&e.phrase()))?;
-        let written = std::fs::read(staged).map_err(|e| e.to_string())?;
-        if as_app != written {
-            return Err("the server could not lay the file as QymCAD did, so it could not join the points the faces \
-                        share (F-093); nothing was published. Please report this document"
-                .into());
+        {
+            let as_app = write_mesh(&mesh_tree(&laid, pieces)?, format).map_err(|e| words().say(&e.phrase()))?;
+            let written = std::fs::read(staged).map_err(|e| e.to_string())?;
+            if as_app != written {
+                return Err("the server could not lay the file as QymCAD did, so it could not join the points the faces \
+                            share (F-093); nothing was published. Please report this document"
+                    .into());
+            }
         }
         let joined: Vec<MeshPiece> = pieces.iter().map(joined).collect::<Result<_>>().map_err(|e| e.to_string())?;
         let bytes = write_mesh(&mesh_tree(&laid, &joined)?, format).map_err(|e| words().say(&e.phrase()))?;
@@ -623,22 +629,17 @@ fn mesh_tree(laid: &[Laid], pieces: &[MeshPiece]) -> std::result::Result<MeshTre
     MeshTree::new(nodes, FileUnitSeen::Stated(FileUnit::Millimetre)).map_err(|e| words().say(&e.phrase()))
 }
 
-/// `piece` with its copies of one point joined (`weld`); the triangle colours follow the triangles kept.
+/// `piece` with its copies of one point joined (`weld`); the triangle colours follow the triangles kept. The mesh is
+/// made through QymCAD's checked door (`Mesh::new`), every point with its bits. The per-point normals are left out: no
+/// mesh writer reads them.
 fn joined(piece: &MeshPiece) -> Result<MeshPiece> {
     let mesh = &piece.mesh;
     let tris: Vec<[u32; 3]> = mesh.triangles().iter().map(|t| t.corners.map(|corner| corner.get())).collect();
     let mut triangle_colours = piece.triangle_colours.clone();
     let (points, tris) = weld(mesh.vertices(), &tris, &mut triangle_colours);
-    Ok(MeshPiece { mesh: remeshed(mesh, &points, &tris)?, colour: piece.colour, triangle_colours })
-}
-
-/// A mesh of the type of `like` with `points` and `tris`, made through that type's checked door: its stored form,
-/// read back through `Mesh::new` (QymCAD's mesh crate is not a dependency of this one). The numbers pass as `f64`
-/// values, never as text, so every point keeps its bits. The per-point normals are left out: no mesh writer reads them.
-fn remeshed<M: DeserializeOwned>(_like: &M, points: &[Point3], tris: &[[u32; 3]]) -> Result<M> {
-    let tris: Vec<Value> = tris.iter().map(|corners| json!({ "corners": corners })).collect();
-    serde_json::from_value(json!({ "verts": points, "tris": tris }))
-        .map_err(|e| Error::Internal(format!("QymCAD refused a joined mesh: {e}")))
+    let mesh = Mesh::new(points, tris.into_iter().map(Triangle::from).collect())
+        .map_err(|e| Error::Internal(format!("QymCAD refused a joined mesh: {e:?}")))?;
+    Ok(MeshPiece { mesh, colour: piece.colour, triangle_colours })
 }
 
 /// Join the copies of one point into one vertex (0.1.1 `export.rs` `weld_colored`, FINDINGS F-093). The kernel meshes
@@ -727,9 +728,10 @@ fn weld(verts: &[Point3], tris: &[[u32; 3]], colours: &mut Vec<Option<Rgb>>) -> 
                     shared.insert(edge.3);
                 }
             }
-            let forward = |t: u32| run.iter().find(|e| e.3 == t).map(|e| e.4);
+            // the way each triangle runs the edge (its first entry of the run, should it have two)
+            let forward: HashMap<u32, bool> = run.iter().rev().map(|e| (e.3, e.4)).collect();
             for (a, b) in wedges(&points, &tris, &run.iter().map(|e| (e.0, e.1, e.3)).collect::<Vec<_>>()) {
-                if !shared.contains(&a) && !shared.contains(&b) && forward(a) != forward(b) {
+                if !shared.contains(&a) && !shared.contains(&b) && forward.get(&a) != forward.get(&b) {
                     join(a, b);
                 }
             }
@@ -1158,6 +1160,52 @@ mod weld_tests {
 #[cfg(test)]
 mod joined_tests {
     use super::*;
+    use serde_json::json;
+
+    /// The kernel meshes each written body once per mesh export: the app's question, whose answer the server reads
+    /// again (`export_meshes.rs`). Nothing is kept between exports, so the next one meshes anew.
+    #[test]
+    fn the_kernel_meshes_each_body_once_per_export() {
+        let mut s = Session::new_part().unwrap();
+        for x in [0, 10] {
+            let sketch = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
+            s.sketch_rectangle(sketch, &serde_json::from_value(json!({"cx":x,"w":2,"h":3})).unwrap()).unwrap();
+            s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":4,"op":"new_body"})).unwrap()).unwrap();
+        }
+        let meshed = |s: &Session| s.export_meshes.meshed.load(std::sync::atomic::Ordering::Relaxed);
+        let formats = [ExportFormat::Stl, ExportFormat::Obj, ExportFormat::ThreeMf, ExportFormat::Glb];
+        for (done, format) in formats.into_iter().enumerate() {
+            let path = crate::test_scratch::path(&format!("once.{}", format.extensions()[0]));
+            let report = s.export_visible(format, &path, Quality::Draft, None, false).unwrap();
+            assert_eq!((report.bodies.len(), report.triangles), (2, Some(24)), "{format:?}");
+            assert!(report.bodies.iter().all(|body| body.mesh_volume_mm3.is_some_and(|v| (v - 24.0).abs() < 1e-9)), "{format:?}");
+            assert_eq!(meshed(&s), 2 * (done + 1), "{format:?}");
+        }
+        let path = crate::test_scratch::path("once.step");
+        s.export_visible(ExportFormat::Step, &path, Quality::Draft, None, false).unwrap();
+        assert_eq!(meshed(&s), 8, "an exact file asks for no mesh");
+    }
+
+    /// A clone written beside its source is a repeat of the source's piece: the app asks the kernel for the source
+    /// alone, so the server's question for the clone finds nothing kept and is the kernel's. Each body is still meshed
+    /// once, and nothing kept outlives a refused export.
+    #[test]
+    fn a_clone_is_meshed_for_the_server_alone() {
+        let mut s = Session::new_part().unwrap();
+        s.part_new("knob").unwrap();
+        let sketch = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
+        s.sketch_rectangle(sketch, &serde_json::from_value(json!({"w":2,"h":3})).unwrap()).unwrap();
+        s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":4,"op":"new_body"})).unwrap()).unwrap();
+        s.part_instance(&crate::PartRef::Name("knob".into()), "knob2", Some([10.0, 0.0, 0.0]), None).unwrap();
+        let meshed = |s: &Session| s.export_meshes.meshed.load(std::sync::atomic::Ordering::Relaxed);
+        let path = crate::test_scratch::path("clone-once.3mf");
+        let report = s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap();
+        assert_eq!((report.bodies.len(), report.triangles, meshed(&s)), (2, Some(24), 2));
+        MISLAY.with(|flag| flag.set(true));
+        s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap_err();
+        assert!(matches!(*s.export_meshes.phase(), crate::export_meshes::Phase::Off), "nothing is kept after a refusal");
+        assert_eq!(meshed(&s), 4);
+    }
 
     /// The pieces written are a block's: joined, read back through QymCAD's own mesh type, every point keeps its bits.
     #[test]

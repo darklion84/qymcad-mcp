@@ -14,6 +14,7 @@ mod datum_point;
 mod dimensions;
 mod error;
 mod export;
+mod export_meshes;
 mod face_edits;
 mod features;
 mod files;
