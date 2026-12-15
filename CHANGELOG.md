@@ -43,6 +43,31 @@ All notable changes to this project are documented here. The format follows
   triangles"), to keep `tools/list` within its size budget; what it says of the mesher stays.
 - `refresh_volumes` pauses 2 ms between two rounds of questions to the kernel while it answers "not ready" or "busy",
   instead of asking again at once for up to the 30 s it waits; nothing a call returns changes.
+- **Incompatible.** A name may not hold a character that reorders or hides text: the bidirectional controls U+061C,
+  U+200E, U+200F, U+202A-U+202E and U+2066-U+2069, and the invisible U+00AD, U+200B, U+2060-U+2064, U+FEFF,
+  U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. Until now only control characters were refused, so a label could carry a
+  U+202E that turns the text after it around, or a U+200B that shows nothing. Every place that checks a name uses one
+  function (`rename::refused_in_name`): the `name` of any tool, `piece_names`, `dimension_name`, the new name of
+  `param_set`, `rename`, the names of an import, a sketch and a Part. The refusal says "control characters or
+  characters that reorder or hide text"; U+200C and U+200D stay, since Persian, the Indic scripts and emoji need them.
+  Names already in a file or in a mesh are not checked and open as before. The flags of England, Scotland and Wales
+  (emoji tag sequences) hold U+E0020-U+E007F and are refused too.
+- `undo` returns `undone.arguments` as `null` when the call's arguments were more than 256 KiB of JSON text; the tool
+  and the label are still returned, and the call is undone as any other. The undo history kept every call's arguments
+  whole, and a message may be 8 MiB, so 16 groups could hold 128 MiB only to show them again; now at most 4 MiB. The
+  arguments of a call under that size, which is every ordinary call, are returned as before. The description of
+  `undo` says so, in fewer bytes than before.
+- A mesh export of many clones takes time with their number, not with its square: `laid` found the source of each
+  clone by a search of the nodes before it and now takes it from an index kept as the nodes are walked (1,000 clones
+  after 1,000 other bodies asked 1,001,000 questions of the nodes, now 1,001). The node found, for every input, is the
+  same. The app's own writer searches the same way and is not changed.
+- `topology` and the mesh formats of `export` (the reads that ask the kernel through `ask_body`) pause 2 ms between two rounds while the
+  kernel answers "not ready" or "busy", as `refresh_volumes` does, instead of asking again at once for up to 30 s.
+  The answers and the refusals are the same.
+- Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
+  parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
+  a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line
+  that called it a gap is corrected.
 - A step of `batch` whose tool returns `notes` of its own and a rebuild with `notes` reports both: `notes` is the
   tool's and `rebuild_notes` the rebuild's. With only the rebuild's, the key is `notes`, as before. (No tool returns
   `notes` of its own today.)

@@ -7733,7 +7733,7 @@ Delete a timeline feature, sketch or datum atomically and return deleted node id
 
 ## undo
 
-Undo the last successful modelling tool call in this document, returning undone.tool, original undone.arguments and undone.label (localized created feature name, or a human action label), plus the restored parameter expressions/values, bodies and rebuild diagnostics. The params list shows what is now in effect, including parameter removal after undoing creation. Retains at most 16 calls; reports when older calls were dropped at this limit. Failed calls and read/save/export tools do not consume history. doc_new/doc_open start fresh history. Undo does not revert files written to disk; no redo.
+Undo the last successful modelling tool call in this document, returning undone.tool, undone.arguments (null past 256 KiB) and undone.label (localized created feature name, or a human action label), plus the restored parameter expressions/values, bodies and rebuild diagnostics. The params list shows what is now in effect, including parameter removal after undoing creation. Retains at most 16 calls; says when older ones were dropped. Failed calls and read/save/export tools do not consume history. doc_new/doc_open start fresh history. Undo does not revert files written to disk; no redo.
 
 ```json
 {

@@ -232,11 +232,11 @@ fn aborts_edit(tone: Tone) -> bool {
 }
 
 /// The pause between two rounds of questions to the kernel while it answers "not ready" or "busy": without it the
-/// rounds follow each other as fast as the processor allows, for up to the 30 s `refresh_volumes` waits.
-const ASK_PAUSE: Duration = Duration::from_millis(2);
+/// rounds follow each other as fast as the processor allows, for up to the 30 s `refresh_volumes` and `ask_body` wait.
+pub(crate) const ASK_PAUSE: Duration = Duration::from_millis(2);
 
 /// Runs `round` until it answers that it is done, `pause` apart.
-fn ask_rounds(pause: Duration, mut round: impl FnMut() -> bool) {
+pub(crate) fn ask_rounds(pause: Duration, mut round: impl FnMut() -> bool) {
     while !round() {
         std::thread::sleep(pause);
     }

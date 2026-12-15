@@ -1,6 +1,7 @@
 //! Topology translated from the native derived body and kernel questions.
 
 use crate::error::Result;
+use crate::report::{ask_rounds, ASK_PAUSE};
 use crate::topology::{EdgeInfo, EdgeKind, FaceInfo, FaceKind, Topology};
 use crate::{BodyId, Error, Session, TopoId};
 use qymcad_kernel_port::{Answer, Junction, Question, SurfaceKind};
@@ -21,14 +22,7 @@ impl Session {
     pub(crate) fn ask_body(&mut self, key: BodyKey, question: Question) -> Result<Option<Answer>> {
         let ask = BodyAsk { reads: vec![key], question };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            match self.native.ask_kernel(&ask) {
-                AskAnswer::Answer(answer) => return Ok(Some(answer)),
-                AskAnswer::Refused(_) => return Ok(None),
-                AskAnswer::NotReady | AskAnswer::Busy if std::time::Instant::now() < deadline => self.settle()?,
-                _ => return Err(Error::Internal("QymCAD did not answer the kernel question".into())),
-            }
-        }
+        ask_until(self, deadline, ASK_PAUSE, |session| session.native.ask_kernel(&ask), Session::settle)
     }
 
     pub(crate) fn read_topology(&mut self, key: BodyKey, adjacency: bool) -> Result<Topology> {
@@ -191,10 +185,81 @@ impl Session {
     }
 }
 
+/// Asks the kernel through `ask` until it answers or refuses. While it says "not ready" or "busy", `settle` runs and
+/// the question is asked again, `pause` apart, until `deadline`.
+fn ask_until<S>(
+    state: &mut S,
+    deadline: std::time::Instant,
+    pause: std::time::Duration,
+    mut ask: impl FnMut(&mut S) -> AskAnswer,
+    mut settle: impl FnMut(&mut S) -> Result<()>,
+) -> Result<Option<Answer>> {
+    let mut result = None;
+    ask_rounds(pause, || {
+        result = match ask(state) {
+            AskAnswer::Answer(answer) => Some(Ok(Some(answer))),
+            AskAnswer::Refused(_) => Some(Ok(None)),
+            AskAnswer::NotReady | AskAnswer::Busy if std::time::Instant::now() < deadline => settle(state).err().map(Err),
+            _ => Some(Err(Error::Internal("QymCAD did not answer the kernel question".into()))),
+        };
+        result.is_some()
+    });
+    result.expect("the rounds end with an outcome")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::ask_until;
     use crate::{ArrayDir, Placement, PrimitiveSpec, Session};
+    use qymcad_kernel_port::Answer;
+    use qymcad_rebuild::AskAnswer;
     use std::collections::{BTreeSet, HashMap};
+    use std::time::{Duration, Instant};
+
+    /// What `ask_until` is driven by in place of a session: the answers the kernel gives in turn, and what was done.
+    struct Kernel {
+        answers: Vec<AskAnswer>,
+        asked: u32,
+        settled: u32,
+    }
+
+    fn kernel(answers: Vec<AskAnswer>) -> Kernel {
+        Kernel { answers, asked: 0, settled: 0 }
+    }
+
+    fn run(kernel: &mut Kernel, deadline: Instant, pause: Duration) -> crate::error::Result<Option<Answer>> {
+        let answer = |kernel: &mut Kernel| {
+            kernel.asked += 1;
+            kernel.answers.remove(0)
+        };
+        ask_until(kernel, deadline, pause, answer, |kernel| {
+            kernel.settled += 1;
+            Ok(())
+        })
+    }
+
+    /// A kernel that answers "busy" and then "not ready" is asked three times and the session settled twice, a pause
+    /// between the rounds: a sleep is never shorter than asked, so the bound cannot fail on a loaded machine. Without
+    /// the pause the rounds followed each other as fast as the processor allows (up to the 30 s the call waits).
+    #[test]
+    fn a_kernel_that_is_not_ready_is_asked_again_after_a_pause() {
+        let mut kernel = kernel(vec![AskAnswer::Busy, AskAnswer::NotReady, AskAnswer::Answer(Answer::SolidCount(1))]);
+        let pause = Duration::from_millis(20);
+        let started = Instant::now();
+        let answer = run(&mut kernel, Instant::now() + Duration::from_secs(60), pause).unwrap();
+        assert!(matches!(answer, Some(Answer::SolidCount(1))), "{answer:?}");
+        assert_eq!((kernel.asked, kernel.settled), (3, 2));
+        assert!(started.elapsed() >= 2 * pause, "{:?}", started.elapsed());
+    }
+
+    /// Past the deadline "not ready" is the end: no further settling and no further question.
+    #[test]
+    fn a_kernel_that_is_not_ready_at_the_deadline_is_an_error() {
+        let mut kernel = kernel(vec![AskAnswer::NotReady, AskAnswer::Answer(Answer::SolidCount(1))]);
+        let error = run(&mut kernel, Instant::now(), Duration::from_millis(1)).unwrap_err();
+        assert!(error.to_string().contains("did not answer the kernel question"), "{error}");
+        assert_eq!((kernel.asked, kernel.settled), (1, 0));
+    }
 
     /// The list of edges of each face is the one the search of every line per face gave, in the same order: a line that
     /// names the face, lines in the order of the body's, each once. Checked on curved bodies (seams, a line naming one

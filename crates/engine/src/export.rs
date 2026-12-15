@@ -598,14 +598,39 @@ fn laid(view: &DocView<'_>, derived: &Derived, items: &[ExportItem], tree: bool)
         let FeatureKind::Instance(instance) = &view.node(item.body.node)?.kind else { return None };
         Some(instance.source)
     };
+    link_repeats(&mut nodes, |at| items.get(at).map(|item| item.owner), source_of);
+    nodes
+}
+
+/// Sets `repeats` of each node that carries a clone: the first earlier node that repeats nothing and carries a body of
+/// the clone's source Part, as the app searches for it. `owner_of` is the Part of an item; `source_of` the Part an
+/// item is a clone of. The first such node of each Part is kept as the nodes are walked, so no node is searched for
+/// its source (a mesh file of many clones took time with the square of them). A node that is a clone whose source
+/// stands later repeats nothing, and so can itself be the first node of its own Part for the clones after it.
+fn link_repeats<K: Ord>(nodes: &mut [Laid], mut owner_of: impl FnMut(usize) -> Option<K>, source_of: impl Fn(usize) -> Option<K>) {
+    let mut first: BTreeMap<K, usize> = BTreeMap::new();
+    for (here, node) in nodes.iter_mut().enumerate() {
+        if let Some(source) = node.item.and_then(&source_of) {
+            node.repeats = first.get(&source).copied();
+        }
+        if node.repeats.is_none() {
+            if let Some(owner) = node.item.and_then(&mut owner_of) {
+                first.entry(owner).or_insert(here);
+            }
+        }
+    }
+}
+
+/// [`link_repeats`] as it was: for each clone, a search of the nodes before it. The oracle of the tests.
+#[cfg(test)]
+fn link_repeats_by_search<K: PartialEq>(nodes: &mut [Laid], owner_of: impl Fn(usize) -> Option<K>, source_of: impl Fn(usize) -> Option<K>) {
     for here in 0..nodes.len() {
-        let Some(source) = nodes[here].item.and_then(source_of) else { continue };
+        let Some(source) = nodes[here].item.and_then(&source_of) else { continue };
         let first = nodes[..here]
             .iter()
-            .position(|node| node.repeats.is_none() && node.item.and_then(|at| items.get(at)).is_some_and(|item| item.owner == source));
+            .position(|node| node.repeats.is_none() && node.item.and_then(&owner_of).is_some_and(|owner| owner == source));
         nodes[here].repeats = first;
     }
-    nodes
 }
 
 /// A written body the app lays as a repeat of another Part's body (`Laid::repeats`): a clone beside its source.
@@ -1186,6 +1211,110 @@ mod weld_tests {
         assert_eq!(tris, [[0, 1, 2], [0, 2, 3]]);
         assert_eq!(points[0].x.to_bits(), 0.0f64.to_bits());
         assert_eq!(points[3].x, next);
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::{link_repeats, link_repeats_by_search, Laid};
+    use qymcad_math::Placement;
+    use std::cell::Cell;
+
+    /// Nodes carrying the items in `items` (`None`: a node that carries none, a group), none yet repeating.
+    fn nodes(items: &[Option<usize>]) -> Vec<Laid> {
+        items.iter().map(|&item| Laid { name: String::new(), parent: None, place: Placement::IDENTITY, item, repeats: None }).collect()
+    }
+
+    fn repeats(nodes: &[Laid]) -> Vec<Option<usize>> {
+        nodes.iter().map(|node| node.repeats).collect()
+    }
+
+    /// Both ways over `owners` (the Part of each item) and `sources` (the Part an item is a clone of): the same answer.
+    fn both(items: &[Option<usize>], owners: &[u32], sources: &[Option<u32>]) -> Vec<Option<usize>> {
+        let (owner_of, source_of) = (|at: usize| owners.get(at).copied(), |at: usize| sources.get(at).copied().flatten());
+        let (mut fast, mut slow) = (nodes(items), nodes(items));
+        link_repeats(&mut fast, owner_of, source_of);
+        link_repeats_by_search(&mut slow, owner_of, source_of);
+        assert_eq!(repeats(&fast), repeats(&slow), "items {items:?} owners {owners:?} sources {sources:?}");
+        repeats(&fast)
+    }
+
+    /// Several sources, one of several bodies, several clones of one source, a clone listed before its source, and a
+    /// clone of a clone: the node each repeats is the first earlier node that repeats nothing and carries the source.
+    #[test]
+    fn a_clone_repeats_the_first_earlier_node_of_its_source() {
+        // Items 0 and 1: the two bodies of Part 1; 2: Part 2; 3, 4, 5: clones of Part 1 (Parts 10, 11, 12); 6: a clone of
+        // Part 2; 7: a clone of Part 3 listed before Part 3's item 8; 9: a clone (Part 20) of Part 10, itself a clone.
+        let owners = [1, 1, 2, 10, 11, 12, 13, 14, 3, 20];
+        let sources = [None, None, None, Some(1), Some(1), Some(1), Some(2), Some(3), None, Some(10)];
+        let items = [Some(0), Some(1), None, Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(99)];
+        let found = both(&items, &owners, &sources);
+        // Nodes 4 to 6 (clones of Part 1) repeat node 0, the first body of Part 1; node 7 (a clone of Part 2) repeats
+        // node 3; node 8 (a clone of Part 3, listed before it) repeats nothing; node 10 (a clone of Part 10) repeats
+        // nothing either, for node 4, the only one of Part 10, repeats Part 1 and so is not a source.
+        assert_eq!(found, [None, None, None, None, Some(0), Some(0), Some(0), Some(3), None, None, None, None]);
+    }
+
+    /// A clone whose source stands later repeats nothing and, repeating nothing, is the first node of its own Part for
+    /// a later clone of that Part.
+    #[test]
+    fn a_clone_before_its_source_can_be_the_source_of_a_later_clone() {
+        // Items 0: Part 5, a clone of Part 6; 1: Part 6, a clone of Part 7; 2: Part 7; 3: Part 9, a clone of Part 6;
+        // 4: Part 8, a clone of Part 5.
+        let owners = [5, 6, 7, 9, 8];
+        let sources = [Some(6), Some(7), None, Some(6), Some(5)];
+        let found = both(&[Some(0), Some(1), Some(2), Some(3), Some(4)], &owners, &sources);
+        assert_eq!(found, [None, None, None, Some(1), Some(0)]);
+    }
+
+    /// The same answer as the search for many shapes of input: any order, clones of clones, items missing.
+    #[test]
+    fn the_index_answers_as_the_search_does() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        for _ in 0..500 {
+            let count = 1 + next(24) as usize;
+            let owners: Vec<u32> = (0..count).map(|_| next(8) as u32).collect();
+            let sources: Vec<Option<u32>> = (0..count).map(|_| (next(5) < 2).then(|| next(8) as u32)).collect();
+            let mut items: Vec<Option<usize>> = (0..count).map(Some).collect();
+            items.extend((0..next(4)).map(|_| None));
+            items.extend((0..next(3)).map(|_| Some(count + 5)));
+            for at in (1..items.len()).rev() {
+                items.swap(at, next(at as u64 + 1) as usize);
+            }
+            both(&items, &owners, &sources);
+        }
+    }
+
+    /// The work is counted, not timed: each node's Part is asked for once, however many clones follow. The search asked
+    /// for every node before each clone (here more than a million times).
+    #[test]
+    fn many_clones_of_one_source_cost_one_pass() {
+        let others = 1000;
+        let clones = 1000;
+        // Items 0..others: a Part each; item `others`: the source, Part 5000; the rest: clones of Part 5000.
+        let owners: Vec<u32> =
+            (0..others).map(|part| part as u32).chain([5000]).chain((0..clones).map(|part| 6000 + part as u32)).collect();
+        let sources: Vec<Option<u32>> = (0..=others).map(|_| None).chain((0..clones).map(|_| Some(5000))).collect();
+        let items: Vec<Option<usize>> = (0..owners.len()).map(Some).collect();
+        let mut laid = nodes(&items);
+        let asked = Cell::new(0_usize);
+        link_repeats(
+            &mut laid,
+            |at| {
+                asked.set(asked.get() + 1);
+                owners.get(at).copied()
+            },
+            |at| sources.get(at).copied().flatten(),
+        );
+        assert!(asked.get() <= laid.len(), "{} questions for {} nodes", asked.get(), laid.len());
+        assert!(laid[others + 1..].iter().all(|node| node.repeats == Some(others)));
+        assert!(laid[..=others].iter().all(|node| node.repeats.is_none()));
     }
 }
 

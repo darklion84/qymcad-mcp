@@ -188,8 +188,8 @@ pub fn check_name(name: &str) -> Result<(), String> {
 
 /// [`check_name`] for a named argument other than the top-level `name`.
 pub fn check_name_as(name: &str, argument: &str) -> Result<(), String> {
-    if name.chars().any(char::is_control) {
-        return Err(format!("`{argument}` must not contain Unicode control characters"));
+    if name.chars().any(qymcad_engine::refused_in_name) {
+        return Err(format!("`{argument}` must not contain Unicode control characters or characters that reorder or hide text"));
     }
     let count = name.chars().count();
     if count > MAX_NAME_CHARS {
@@ -200,7 +200,22 @@ pub fn check_name_as(name: &str, argument: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod name_tests {
-    use super::{check_name_as, MAX_NAME_CHARS};
+    use super::{check_name, check_name_as, MAX_NAME_CHARS};
+
+    /// A name may not hold a character that reorders or hides text, in the words used for a control character; the
+    /// joiners that Persian, the Indic scripts and emoji need stay.
+    #[test]
+    fn a_name_refuses_characters_that_reorder_or_hide_text() {
+        for name in ["gnp\u{202E}", "a\u{200B}b", "\u{FEFF}a", "x\u{2066}", "a\u{AD}b", "a\u{E0067}"] {
+            let error = check_name(name).unwrap_err();
+            assert!(
+                error.contains("must not contain Unicode control characters or characters that reorder or hide text"),
+                "{name:?}: {error}"
+            );
+            assert!(check_name_as(name, "piece_names[1]").unwrap_err().contains("`piece_names[1]`"));
+        }
+        assert!(check_name("a\u{200C}b\u{200D}c").is_ok());
+    }
 
     #[test]
     fn named_arguments_accept_the_limit_and_reject_one_more_character() {

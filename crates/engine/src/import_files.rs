@@ -355,8 +355,10 @@ impl Session {
     /// reads as an id or has leading or trailing whitespace is refused.
     pub(crate) fn given_name(name: Option<&str>) -> Result<Option<&str>> {
         let Some(name) = name.filter(|name| !name.trim().is_empty()) else { return Ok(None) };
-        if name.chars().any(char::is_control) {
-            return Err(Error::Invalid("object name must not contain Unicode control characters".into()));
+        if name.chars().any(crate::rename::refused_in_name) {
+            return Err(Error::Invalid(
+                "object name must not contain Unicode control characters or characters that reorder or hide text".into(),
+            ));
         }
         if name != name.trim() {
             return Err(Error::Invalid(format!("object name `{name}` must not have leading or trailing whitespace")));

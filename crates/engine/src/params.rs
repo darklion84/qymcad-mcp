@@ -133,3 +133,29 @@ impl Session {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app compares names by their bytes (`Ident` is compared as its text, and a formula reads a name under its own
+    /// spelling), so `h` and `H` are two parameters there. The server's refusal of a new case twin is a guard of its own
+    /// against a mistyped name (ADR 0021), and it compares by lowercase mapping: a pair that has no common lowercase
+    /// (`ss` and `ß`, `σ` and `ς`) is not guarded, and the app holds it as two names, as it holds the twins.
+    #[test]
+    fn the_app_holds_names_of_other_case_apart_and_the_server_guards_only_lowercase_twins() {
+        let mut s = Session::new_part().unwrap();
+        s.param_set("h", &1.0.into()).unwrap();
+        assert!(s.param_set("H", &10.0.into()).unwrap_err().to_string().contains("differs from it only by letter case"));
+        let twin = NewParam { name: Ident::new("H").unwrap(), value: ValueInput::Literal(10.0) };
+        s.edit(&OpRequest::Value(ValueOp::AddParam(twin)), "test", serde_json::json!(null)).unwrap();
+        s.param_set("both", &crate::value::Num::Expr("h + H".into())).unwrap();
+        let value = |s: &Session, name: &str| s.params().into_iter().find(|param| param.name == name).and_then(|param| param.value);
+        assert_eq!((value(&s, "h"), value(&s, "H"), value(&s, "both")), (Some(1.0), Some(10.0), Some(11.0)));
+        for (a, b) in [("ss", "ß"), ("σ", "ς")] {
+            s.param_set(a, &1.0.into()).unwrap();
+            s.param_set(b, &2.0.into()).unwrap();
+            assert_eq!((value(&s, a), value(&s, b)), (Some(1.0), Some(2.0)), "{a} {b}");
+        }
+    }
+}

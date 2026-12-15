@@ -108,6 +108,11 @@ fn names_have_one_rule_in_every_tool() {
     let step = json!({"tool":"extrude","args":{"sketch":"s","height":1,"name":"two\nlines"}});
     refused(&mut r, "batch", json!({"steps":[step]}), "control characters");
     call(&mut r, "plane_offset", json!({"base":"XY","dist":5,"name":"x".repeat(256)}));
+    // A character that reorders or hides text is refused in the words for a control character; a joiner is not.
+    let hidden = "characters that reorder or hide text";
+    refused(&mut r, "extrude", json!({"sketch":"s","height":1,"name":"gnp\u{202E}"}), hidden);
+    refused(&mut r, "param_set", json!({"name":"new\u{200B}","value":1}), hidden);
+    call(&mut r, "plane_offset", json!({"base":"XY","dist":6,"name":"a\u{200D}b"}));
     let list = r.list();
     let mut named = 0;
     for tool in &list {

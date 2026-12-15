@@ -7,8 +7,10 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
   execute and finish, or use a guard that finishes on drop.
 - `tools/list` is within 100 bytes of its budget of 220,000 (`crates/mcp/tests/it/tools_list_budget.rs`): the next
   longer description needs a shorter one elsewhere, or a decision to raise the budget.
-- Name collisions by letter case (`param_set`, named dimensions) compare with Unicode lowercase mapping, not full case
-  folding, so `ss` and `ß`, or `σ` and `ς`, are not treated as twins.
+- The server refuses a new parameter or named dimension that differs from an existing one only by letter case (ADR
+  0021), comparing by Unicode lowercase: `ss` and `ß`, or `σ` and `ς`, are not twins. QymCAD itself holds names of
+  another case apart (`params::tests`), so the guard is the server's own and full case folding would not mirror the
+  app. Dropping the guard to mirror the app is a decision, not a fix.
 
 ## Security audit, deferred (round S)
 Found by the security audit of the 0.2 port and left for later; each is a resource or durability limit, not a way past
@@ -19,10 +21,6 @@ a path check.
   of 320,000 triangles at `quality: max`: 8 s; of a million: minutes and gigabytes) and its question cannot be stopped
   (QymCAD issue #446). The kernel no longer meshes a body twice (`export_meshes.rs`), at the price of one more copy of
   each mesh from the app's question to the server's; the server's own joining and writing stay unbounded.
-- A mesh export of many clones is still quadratic in them: `laid` (`export.rs`), as the app's own `repeated`, searches
-  the nodes before each clone for its source.
-- `ask_body` (`topology_read.rs`) asks the kernel again after `settle()`, for up to 30 s, with no pause of its own
-  while it answers "not ready" or "busy": the shape `refresh_volumes` had before it paused between rounds.
-- Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
-  is at most 8 MiB).
-- A name may hold format characters (U+202E, U+200B): `char::is_control` does not count them.
+- A mesh export of many clones is still quadratic in the app's writer: its own `repeated`
+  (`qymcad-session/src/export.rs`) searches the nodes before each clone for its source. The server's `laid`
+  (`export.rs`) no longer does, and cannot change the app's.
