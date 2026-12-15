@@ -11,11 +11,12 @@ the original base64 string's UTF-8 bytes. Nothing is uploaded or sent anywhere b
 contents when sharing it. Set `QYMCAD_MCP_LOG=off` to disable logging, or choose another directory with that
 variable. CAD-path confinement through `QYMCAD_MCP_ROOT` does not select or confine the log directory.
 
-Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process); truncation is marked. Oversized structured fields can be
+Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process, which keeps its first file and its newest three: at most 256 MiB); truncation is marked. Oversized structured fields can be
 replaced by marked JSON-text prefixes when cutting string values cannot meet the record limit.
 Retention runs on startup and removes only matching regular `qymcad-mcp-*.jsonl` files older than 30 days,
-then the oldest files above 200 previous logs, then the oldest until all logs, a full new one included, fit in 1 GiB. A log a live process writes (it holds an
-advisory lock on it) is never removed and is counted first against those limits. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
+then the oldest files above 200 previous logs, then the oldest until all logs, a full new one included, fit in 1 GiB. A log whose advisory lock is held by a live process is
+not removed and is counted first against those limits; this needs a file system where the lock can be seen (not NFS or
+SMB), a server that takes one (not an earlier release), and covers only the file written now, not a server's earlier files. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
 
 The log directory is created readable by the user only (mode 0700, missing parents too); the default directory is
 made so again on every start, while a directory named by `QYMCAD_MCP_LOG` that already exists is left as it is. Each

@@ -39,8 +39,8 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   a marked prefix of its serialized JSON text. The strict line-size bound takes priority over retaining that
   field's original type. Cache unchanged field sizes and cap truncation at 32 iterations; if the record
   still cannot fit, return a marked envelope retaining a bounded kind and timestamp. Bound each file to 64 MiB,
-  reserving room for one final timestamped `log_limit` record before disabling further writes. Report the
-  limit once on stderr.
+  reserving room for one final timestamped `log_limit` record before the log goes on in a next file or, when it
+  cannot (see the update below), stops. Report the stop once on stderr.
 - Before opening the new file, remove matching regular `qymcad-mcp-*.jsonl` files whose mtime is older than
   30 days, then delete the oldest above a cap of 200 previous files, then the oldest until the rest plus a
   full new file fit in 1 GiB. The walk runs newest first and, once one file is rejected, removes every older
@@ -71,17 +71,26 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
 - Failures can be diagnosed from ordered requests, answers and timings independently of the client transcript.
   Abrupt exits and hangs remain diagnosable without a successful shutdown record or a Rust panic hook firing.
 - Image payloads and oversized text are intentionally omitted/truncated; this diagnostic log is not a complete
-  replay archive. After a write failure or size limit, later calls have no log records.
+  replay archive. After a write failure, or a size limit with no next file to go on in, later calls have no log records.
 - The logging module belongs to `crates/mcp`; QymCAD API calls remain entirely inside `crates/engine`.
   Timestamp, truncation, image-redaction and retention selection are pure functions with unit coverage; I/O is thin.
 
 ## Update (round C2)
 - A file at its 64 MiB limit no longer ends the log: it is closed with a `log_continues` record naming the next file
-  (`qymcad-mcp-<UTC time>-<pid>.jsonl`, the time a second or more after the file before, so the names sort in the order
-  written and fit the first's form), and the process writes on in it, which starts with a `log_continued` record. The
-  path announced at start stays the first file's. Only when the next file cannot be opened does the log stop, with the
-  `log_limit` record above.
-- Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created. Retention skips a log it
-  cannot lock and counts it first against 200 files and 1 GiB: a live server's log is never removed, and live logs
-  alone can exceed the limits. Only a lock refused as held marks a live log: where a file cannot be locked at all,
-  retention removes by age and size alone, as before, so the directory stays bounded.
+  (by name: the files stand in one directory; `qymcad-mcp-<UTC time>-<pid>.jsonl`, the time a second or more after the
+  file before, the next second when a file has that name, so the names sort in the order written and fit the first's
+  form), and the process writes on in it, which starts with a `log_continued` record (`previous`, `first`). The path
+  announced at start stays the first file's. The log stops, with the `log_limit` record above, when the next file
+  cannot be made, or when its first line or the closing line cannot be written (then the next file is removed).
+- A process keeps its first file and its newest three, removing its own files between as it goes on: at most 4 files
+  of 64 MiB each. A removed file is not an error; the `log_continued` of the oldest one kept names a file that is
+  gone. Retention of the directory still runs only when a server starts.
+- Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created; the lock is tried a few
+  times and then done without, never waited for. Retention removes a log only while it holds the lock on it (it opens
+  the file for appending, never through a link or on a FIFO, takes the lock, unlinks, lets go), and counts a log whose
+  lock is held first against 200 files and 1 GiB: a live server's log is not removed, and live logs alone can exceed
+  the limits. A writer that finds its new file unlinked by such a removal before it had the lock makes it again.
+  Only a lock refused as held marks a live log: where a file cannot be locked at all, retention removes by age and
+  size alone, as before, so the directory stays bounded.
+- Not covered: a file system where the lock of another process is not seen (NFS, SMB), a server of an earlier release
+  (it holds no lock), and a live server's earlier files (only the file written now is locked).

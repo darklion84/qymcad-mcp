@@ -5,20 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
-- The call log goes on past its 64 MiB file limit. The file is closed with a `log_continues` record that names the
-  next file (`next`, a full path), and the process writes on in that: the same name as the first file's but for a
-  later time (a second after the file before, or the time of the change if later), so it still reads
-  `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl`, matches retention and sorts after it. The new file's first record is
-  `log_continued` (`previous`, `first`). The path announced at start (the instructions, the `start` record, stderr) is
-  still the first file's. When the next file cannot be opened the log stops with one `log_limit` record, as before; no
-  tool call fails. Before, later calls of the process left no record.
-- Log retention never removes the log a live process writes. Each server holds an advisory lock
-  (`std::fs::File::try_lock`, `flock`) on the file it writes, and the retention at startup skips a log it cannot
-  lock, whatever its age, and counts it first against the limits of 200 files and 1 GiB. A live server's log that was
-  quiet for long, or older than 30 days, or past 200 files, was removed from under it. When live logs alone pass a
-  limit, every other log is removed and the live ones stay (so the directory can hold more than 200 files or 1 GiB, by
-  at most one file of 64 MiB per live server). Where a file cannot be locked at all (no locks on its file system),
-  nothing counts as live and retention removes by age and size alone, as before.
+- The call log goes on past its 64 MiB file limit. A full file ends with a `log_continues` record whose `next` is the
+  name of the next file (a name, not a path: the files stand in one directory), and the process writes on in that,
+  which starts with `log_continued` (`previous`, `first`, also names). The names keep the form
+  `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl` with a later time. The path announced at start is still the first file's.
+  A process keeps its first file and its newest three, so at most 4 files of 64 MiB: it removes its own files between
+  as it goes on, and the `log_continued` of the oldest one kept names a file that is gone. When the next file cannot
+  be made or written the log stops with one `log_limit` record, as before; no tool call fails.
+- Log retention does not remove the log a live server is writing. Each server keeps an advisory lock on the file it
+  writes (`flock`), and the retention at startup removes a log only while it holds the lock on it, so a log whose lock
+  is held stays, whatever its age, and counts first against the limits of 200 files and 1 GiB; when live logs alone
+  pass a limit, every other log goes. This holds where the lock can be seen: a local file system. It does not cover
+  a network mount where the lock of another process is not seen (NFS, SMB), a server of an earlier release (it holds
+  no lock), or the earlier files of a live server: only the file it writes now is locked, the rest are ordinary logs.
 - **Incompatible.** `topology` takes a `limit` of at most 10000 (faces, and as many edges); a larger value is
   refused before the body is read, with the bound in the message and in the description of the argument. A reply of
   more rows than that is more than a caller can read, and `faces_total`, `edges_total`, `faces_omitted` and

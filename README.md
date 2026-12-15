@@ -205,12 +205,17 @@ MIME type and `base64_bytes` (the original base64 string's UTF-8 byte length), w
 
 Logs contain tool arguments and results, including file paths, parameter values and error texts. They stay on
 local disk; nothing is sent anywhere. Each record is limited to 256 KiB and each file to 64 MiB; a full file ends
-with a `log_continues` record whose `next` is the path of the file the process writes on in (same pid, a later time in
-its name; it begins with `log_continued`). The path announced at start is the first file's. Oversized
+with a `log_continues` record whose `next` is the name (the files stand in one directory) of the file the process
+writes on in: same pid, a later time in its name; it begins with `log_continued`, which names `previous` and `first`.
+The path announced at start is the first file's. A process keeps its first file and its newest three (at most 4 files,
+256 MiB), removing its own files between as it goes on, so `previous` of the oldest kept can name a file that is gone;
+retention of the directory runs when a server starts. Oversized
 strings are cut with a truncation marker; oversized structured fields can become marked JSON-text prefixes.
 Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one included, fit in 1 GiB.
-A log a live server is writing is never removed (it holds a lock on it): it counts first against those limits, and if
-live logs alone pass them every other log goes and the live ones stay.
+A log whose lock is held by a live server is not removed: it counts first against those limits, and if live logs alone
+pass them every other log goes and the live ones stay. This holds where the lock can be seen, a local file system; not
+on a network mount (NFS, SMB), not for a server of an earlier release (no lock), and only the file a server writes now
+is locked, its earlier files are ordinary logs.
 See [ADR 0018](docs/adr/0018-call-log.md).
 
 ## Development

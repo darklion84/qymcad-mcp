@@ -1,6 +1,7 @@
 //! Local, bounded JSONL diagnostics shared by the synchronous transport and the panic hook.
 
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -38,7 +39,9 @@ struct LogWriter {
 }
 
 /// The files of one process. Each name is later than the one before, so that they sort in the order written, and has
-/// the form of the first (`file_name`), so that anything that reads a log's name reads these too.
+/// the form of the first (`file_name`), so that anything that reads a log's name reads these too. A process keeps its
+/// first file (the one announced, with the `start` record) and its newest `KEPT_FILES`; it removes its own files
+/// between, as it goes on, so that it holds at most `1 + KEPT_FILES` files whatever its run.
 struct Rollover {
     directory: PathBuf,
     pid: u32,
@@ -46,7 +49,17 @@ struct Rollover {
     current: PathBuf,
     /// The time in the current file's name.
     stamp: SystemTime,
+    /// The files after the first, oldest first, the current one last.
+    kept: VecDeque<PathBuf>,
 }
+
+const KEPT_FILES: usize = 3;
+// A name taken by a file already is tried again for each of the seconds after it, this many times.
+const NAME_TRIES: u32 = 8;
+// A new file is made again this many times when a probe of `prune` removed it before it was locked.
+const CREATE_TRIES: u32 = 3;
+// A lock a probe of `prune` holds is waited for this many times, a millisecond apart: a probe holds it for microseconds.
+const LOCK_TRIES: u32 = 50;
 
 impl Rollover {
     /// The next file: named for `now`, but never for a second not later than the current file's.
@@ -76,7 +89,7 @@ impl CallLog {
         directory: io::Result<Option<PathBuf>>,
         own: bool,
         app_note: &str,
-        open: impl FnOnce(PathBuf, u64) -> io::Result<Self>,
+        mut open: impl FnMut(PathBuf, u64) -> io::Result<Self>,
     ) -> Option<Self> {
         let result = directory.and_then(|directory| {
             let Some(directory) = directory else {
@@ -85,9 +98,9 @@ impl CallLog {
             };
             private_directory(&directory, own)?;
             prune(&directory, SystemTime::now());
-            let stamp = SystemTime::now();
-            let path = directory.join(file_name(stamp, std::process::id()));
-            let log = open(path, FILE_LIMIT)?.with_rollover(stamp, std::process::id());
+            let pid = std::process::id();
+            let (log, stamp) = create_named(&directory, pid, SystemTime::now(), |path| open(path.to_path_buf(), FILE_LIMIT))?;
+            let log = log.with_rollover(stamp, pid);
             if !log.record(start_record(app_note, log.path(), std::env::current_dir())) {
                 return Ok(None); // The writer already reported the failure once.
             }
@@ -116,7 +129,8 @@ impl CallLog {
         {
             let mut writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let directory = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
-            writer.rollover = Some(Rollover { directory, pid, first: self.path.clone(), current: self.path.clone(), stamp });
+            let (first, current, kept) = (self.path.clone(), self.path.clone(), VecDeque::new());
+            writer.rollover = Some(Rollover { directory, pid, first, current, stamp, kept });
             writer.reserve = writer.closing_reserve();
         }
         self
@@ -225,19 +239,21 @@ impl LogWriter {
     /// Close the full file with a line that names the next one, and write on in that. The new file is opened first
     /// and gets its first line before the old one is closed, so that a failure anywhere leaves the old file as it was
     /// (for `stop_at_limit`) or, when the closing line cannot be written, the log disabled. False: not continued.
+    /// Then the process's own files between its first and its newest `KEPT_FILES` are removed; that cannot fail a call.
     fn continue_in_next_file(&mut self) -> bool {
         let Some(rollover) = self.rollover.as_ref() else { return false };
-        let (stamp, path) = rollover.next(SystemTime::now());
-        let (mut next, _) = match create_file(&path) {
+        let base = SystemTime::now().max(rollover.stamp + Duration::from_secs(1));
+        let ((mut next, _), stamp) = match create_named(&rollover.directory, rollover.pid, base, create_file) {
             Ok(created) => created,
             Err(error) => {
                 note(&format!("qymcad-mcp: call log: next file not opened: {error}"));
                 return false;
             }
         };
-        let head = record_line(json!({
-            "kind": "log_continued", "previous": rollover.current.to_string_lossy(), "first": rollover.first.to_string_lossy(),
-        }));
+        let path = rollover.directory.join(file_name(stamp, rollover.pid));
+        // The files stand in one directory: names are what a reader can follow, wherever the directory is found from.
+        let head =
+            record_line(json!({"kind": "log_continued", "previous": base_name(&rollover.current), "first": base_name(&rollover.first)}));
         let closing = closing_line(self.limit, &path);
         let Some(file) = self.file.as_mut() else { return false };
         if next.write_all(&head).is_err() || self.bytes.saturating_add(closing.len() as u64) > self.limit {
@@ -245,6 +261,7 @@ impl LogWriter {
             return false;
         }
         if let Err(error) = file.write_all(&closing) {
+            let _ = fs::remove_file(&path);
             self.file = None;
             note(&format!("qymcad-mcp: call log disabled: {error}"));
             return false;
@@ -253,34 +270,80 @@ impl LogWriter {
         self.file = Some(next);
         self.bytes = head.len() as u64;
         if let Some(rollover) = self.rollover.as_mut() {
-            rollover.current = path;
+            rollover.current = path.clone();
             rollover.stamp = stamp;
+            rollover.kept.push_back(path);
+            while rollover.kept.len() > KEPT_FILES {
+                if let Some(old) = rollover.kept.pop_front() {
+                    let _ = fs::remove_file(old);
+                }
+            }
         }
         self.reserve = self.closing_reserve();
         true
     }
 }
 
-/// The last line of a file that the log goes on from: it says where.
+/// The last line of a file that the log goes on from: it says where, by name (the files stand in one directory).
 fn closing_line(limit: u64, next: &Path) -> Vec<u8> {
-    record_line(json!({"kind": "log_continues", "limit": limit, "next": next.to_string_lossy()}))
+    record_line(json!({"kind": "log_continues", "limit": limit, "next": base_name(next)}))
+}
+
+fn base_name(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Make the file named for `stamp` with `create`, or for one of the seconds after it when a file has that name
+/// already; returns what `create` made and the second it was named for.
+fn create_named<T>(
+    directory: &Path,
+    pid: u32,
+    stamp: SystemTime,
+    mut create: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(T, SystemTime)> {
+    let mut attempt = 0;
+    loop {
+        let at = stamp + Duration::from_secs(u64::from(attempt));
+        match create(&directory.join(file_name(at, pid))) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt + 1 < NAME_TRIES => attempt += 1,
+            result => return result.map(|created| (created, at)),
+        }
+    }
 }
 
 /// Create a log file: new, readable by the user only, never through a symbolic link at its path, and only a regular
 /// file; returns its length. It is locked (advisory, as long as the file is open) so that `prune` can tell a log a
-/// live process writes. `prune` holds a lock for the moment it looks at a file, so a lock refused as held is waited
-/// for. On a file system without locks nothing is held and `prune` removes by age and size alone, as it always did.
+/// live process writes. `prune` holds a lock for the moment it looks at a file, so a lock refused is tried again a few
+/// times (not waited for: nothing here may block) and then done without. And `prune` removes a log it holds the lock
+/// of: a file it removed between its creation and its lock is made again, so that a file is either locked here and
+/// kept or removed there and made anew. On a file system without locks nothing is held and `prune` removes by age and
+/// size alone, as it always did.
 fn create_file(path: &Path) -> io::Result<(File, u64)> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+    create_file_with(path, || {})
+}
+
+/// `create_file`, with `between` run after each creation and before the lock: the moment a probe can take the file.
+fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File, u64)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    for _ in 0..CREATE_TRIES {
+        let file =
+            OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+        }
+        between();
+        for attempt in 0..LOCK_TRIES {
+            match file.try_lock() {
+                Err(fs::TryLockError::WouldBlock) if attempt + 1 < LOCK_TRIES => std::thread::sleep(Duration::from_millis(1)),
+                _ => break,
+            }
+        }
+        if file.metadata()?.nlink() > 0 {
+            return Ok((file, metadata.len()));
+        }
     }
-    if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-        let _ = file.lock();
-    }
-    Ok((file, metadata.len()))
+    Err(io::Error::other(format!("{} was removed as it was made", path.display())))
 }
 
 fn start_record(app_note: &str, log_path: &Path, cwd: io::Result<PathBuf>) -> Value {
@@ -375,11 +438,14 @@ fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, liv
         .into_iter()
         .filter(|(_, mtime, size)| {
             // Once one log is rejected, every older one goes too: a newer large log never yields to an older small one.
-            full = full || now.duration_since(*mtime).unwrap_or_default() > MAX_AGE || kept >= 200 || bytes + size > TOTAL_LIMIT;
+            full = full
+                || now.duration_since(*mtime).unwrap_or_default() > MAX_AGE
+                || kept >= 200
+                || bytes.saturating_add(*size) > TOTAL_LIMIT;
             let keep = !full;
             if keep {
                 kept += 1;
-                bytes += size;
+                bytes = bytes.saturating_add(*size);
             }
             !keep
         })
@@ -389,12 +455,34 @@ fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, liv
     deleted
 }
 
+/// Open a log to take its lock: never through a link, never waiting on a FIFO, only a regular file. For appending (a
+/// write handle, which a file system may want for an exclusive lock); nothing is written.
+fn probe(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new().append(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+    }
+    Ok(file)
+}
+
 /// Whether a live process holds the log: each keeps an advisory lock on the file it writes, and a lock is released when
 /// the process ends, however it ends. A handle of this process conflicts too: a lock belongs to an open file. Only a
 /// lock refused as held says so: a file that cannot be opened or locked (no locks on its file system) is no live log,
 /// or every log there would stay for ever.
 fn held(path: &Path) -> bool {
-    matches!(File::open(path).map(|file| file.try_lock()), Ok(Err(fs::TryLockError::WouldBlock)))
+    probe(path).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+}
+
+/// Remove a log only while holding its lock, so that a server that locked it after it was looked at keeps it, and one
+/// that creates a log meanwhile finds it removed and makes it again (`create_file`). False: it is held, and stays.
+fn remove_unheld(path: &Path) -> io::Result<bool> {
+    let file = probe(path)?;
+    if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+        return Ok(false);
+    }
+    fs::remove_file(path)?; // The handle, and with it the lock, is let go after the file is unlinked.
+    Ok(true)
 }
 
 fn prune(directory: &Path, now: SystemTime) {
@@ -425,7 +513,7 @@ fn prune(directory: &Path, now: SystemTime) {
         Err(_) => failed = true,
     }
     for name in retention_selection(&files, now, live) {
-        failed |= fs::remove_file(directory.join(name)).is_err();
+        failed |= remove_unheld(&directory.join(name)).is_err();
     }
     if failed {
         note("qymcad-mcp: call log retention: some files could not be inspected or deleted");
@@ -1119,11 +1207,11 @@ mod tests {
         let directory = temp.0.join("logs");
         let limit = 2048;
         let log = small_log(&directory, limit);
-        for seq in 0..40 {
+        for seq in 0..24 {
             assert!(log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}})), "call {seq} is written");
         }
         let files = log_files(&directory);
-        assert!(files.len() >= 3, "40 records do not fit in two files of {limit} bytes: {files:?}");
+        assert!((3..=4).contains(&files.len()), "24 records need three or four files of {limit} bytes: {files:?}");
         assert_eq!(files[0], log.path(), "the path announced stays the first file's");
         let pid = std::process::id();
         let mut seqs = Vec::new();
@@ -1139,13 +1227,13 @@ mod tests {
             } else {
                 assert!(*path > files[i - 1], "each file sorts after the one before");
                 assert_eq!(records[0]["kind"], "log_continued");
-                assert_eq!(records[0]["previous"], files[i - 1].to_str().unwrap());
-                assert_eq!(records[0]["first"], files[0].to_str().unwrap());
+                assert_eq!(records[0]["previous"], base_name(&files[i - 1]), "files are named, not given by path");
+                assert_eq!(records[0]["first"], base_name(&files[0]));
             }
             let last = records.last().unwrap();
             if i + 1 < files.len() {
                 assert_eq!((last["kind"].as_str(), last["limit"].as_u64()), (Some("log_continues"), Some(limit)));
-                assert_eq!(last["next"], files[i + 1].to_str().unwrap(), "the closing record names the next file");
+                assert_eq!(last["next"], base_name(&files[i + 1]), "the closing record names the next file");
             } else {
                 assert_eq!(last["kind"], "call");
             }
@@ -1155,7 +1243,7 @@ mod tests {
                 assert!(matches!(File::open(path).unwrap().try_lock(), Err(fs::TryLockError::WouldBlock)), "{name} is the one written");
             }
         }
-        assert_eq!(seqs, (0..40).collect::<Vec<_>>(), "no call is lost, in order");
+        assert_eq!(seqs, (0..24).collect::<Vec<_>>(), "no call is lost, in order");
     }
 
     #[test]
@@ -1226,6 +1314,11 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the child ran the test: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 
     #[test]
@@ -1267,5 +1360,142 @@ mod tests {
         assert_eq!(retention_selection(&recent(20, FILE_LIMIT), now, (1, 2 * FILE_LIMIT)), names(0..7), "and 128 MiB for 13 of 64 MiB");
         assert_eq!(retention_selection(&recent(3, 1), now, (250, 0)), names(0..3), "past 200 live logs, none else stays");
         assert_eq!(retention_selection(&recent(3, 1), now, (1, TOTAL_LIMIT)), names(0..3), "past 1 GiB of live logs, none else stays");
+    }
+
+    #[test]
+    fn a_process_keeps_its_first_file_and_its_newest_three() {
+        let temp = TempDir::new();
+        let directory = temp.0.join("logs");
+        let log = small_log(&directory, 2048);
+        for seq in 0..120 {
+            assert!(log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}})), "call {seq} is written");
+        }
+        let files = log_files(&directory);
+        assert_eq!(files.len(), 1 + KEPT_FILES, "the first file and the newest three: {files:?}");
+        assert_eq!(files[0], log.path());
+        assert_eq!(read_records(&files[0])[0]["kind"], "start");
+        // The newest calls are all there, in order, and the last file is the one written.
+        let seqs: Vec<u64> = files[1..]
+            .iter()
+            .flat_map(|path| read_records(path))
+            .filter(|record| record["kind"] == "call")
+            .map(|record| record["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs.last(), Some(&119));
+        assert!(seqs.len() > 10 && seqs.windows(2).all(|pair| pair[1] == pair[0] + 1), "no gap among the newest: {seqs:?}");
+        // The record after a removed file names a file that is gone.
+        let second = read_records(&files[1]);
+        assert!(!directory.join(second[0]["previous"].as_str().unwrap()).exists());
+        assert!(log.record(json!({"kind":"stop"})), "the log goes on after the removals");
+    }
+
+    #[test]
+    fn a_closing_line_that_cannot_be_written_leaves_no_next_file() {
+        let temp = TempDir::new();
+        let directory = temp.0.join("logs");
+        fs::create_dir(&directory).unwrap();
+        let stamp = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+        let path = directory.join(file_name(stamp, std::process::id()));
+        fs::write(&path, "").unwrap();
+        // A first file the process cannot write to, and full to the room kept for its closing line: the next call goes on
+        // in a next file, which is made, and then the closing line fails.
+        let writer = LogWriter::new(File::open(&path).unwrap(), 0, 2048);
+        let log = CallLog { path, writer: Arc::new(Mutex::new(writer)) }.with_rollover(stamp, std::process::id());
+        {
+            let mut writer = log.writer.lock().unwrap();
+            writer.bytes = 2048 - writer.reserve;
+        }
+        assert!(!log.record(json!({"kind":"call", "seq":1, "args":{"value":"x".repeat(100)}})));
+        assert!(log.writer.lock().unwrap().file.is_none(), "the log is disabled");
+        assert_eq!(log_files(&directory), [log.path()], "the next file that was made is removed");
+    }
+
+    #[test]
+    fn a_probe_opens_neither_a_link_nor_a_fifo() {
+        let temp = TempDir::new();
+        let log = temp.log(FILE_LIMIT);
+        assert!(held(log.path()));
+        let link = temp.0.join("qymcad-mcp-link.jsonl");
+        std::os::unix::fs::symlink(log.path(), &link).unwrap();
+        assert!(!held(&link), "a link is not followed");
+        assert!(remove_unheld(&link).is_err());
+        assert!(link.exists() && log.path().exists());
+        let fifo = temp.0.join("qymcad-mcp-fifo.jsonl");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert!(!held(&fifo), "a FIFO is not waited on");
+        assert!(remove_unheld(&fifo).is_err());
+    }
+
+    #[test]
+    fn a_lock_held_by_a_probe_is_tried_again_a_few_times_and_never_waited_for() {
+        let temp = TempDir::new();
+        let path = temp.0.join("qymcad-mcp-probed.jsonl");
+        let mut probes = Vec::new();
+        // A probe that never lets go: an unbounded `lock()` would wait for ever.
+        let (file, _) = create_file_with(&path, || {
+            let probe = probe(&path).unwrap();
+            probe.try_lock().unwrap();
+            probes.push(probe);
+        })
+        .unwrap();
+        assert!(path.exists());
+        drop(file);
+    }
+
+    #[test]
+    fn a_writer_that_locks_first_keeps_its_file_and_retention_that_locks_first_makes_it_made_again() {
+        let temp = TempDir::new();
+        // The writer locks first: retention finds the lock held and leaves the file.
+        let (kept, _) = create_file(&temp.0.join("qymcad-mcp-kept.jsonl")).unwrap();
+        assert!(!remove_unheld(&temp.0.join("qymcad-mcp-kept.jsonl")).unwrap());
+        assert!(temp.0.join("qymcad-mcp-kept.jsonl").exists());
+        drop(kept);
+        // Retention locks first: it removes the file between its creation and its lock, and the writer makes it anew.
+        let path = temp.0.join("qymcad-mcp-raced.jsonl");
+        let mut made = 0;
+        let (file, _) = create_file_with(&path, || {
+            made += 1;
+            if made == 1 {
+                assert!(remove_unheld(&path).unwrap());
+            }
+        })
+        .unwrap();
+        assert_eq!(made, 2, "the file was made again once");
+        assert!(path.exists(), "the writer's file is linked");
+        assert!(held(&path), "and locked");
+        drop(file);
+        // Without a lock to be had the file is not made again for ever.
+        let path = temp.0.join("qymcad-mcp-always.jsonl");
+        assert!(create_file_with(&path, || {
+            remove_unheld(&path).unwrap();
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_next_name_that_exists_is_skipped() {
+        let temp = TempDir::new();
+        let pid = std::process::id();
+        // A first file named for a far time keeps the clock out of it: the next names are the seconds after it.
+        let stamp = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+        let at = |seconds| temp.0.join(file_name(stamp + Duration::from_secs(seconds), pid));
+        let log = CallLog::open(at(0), 2048).unwrap().with_rollover(stamp, pid);
+        fs::write(at(1), "taken").unwrap();
+        fs::write(at(2), "taken").unwrap();
+        for seq in 0..12 {
+            assert!(log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}})), "call {seq} is written");
+        }
+        assert_eq!(fs::read_to_string(at(1)).unwrap(), "taken");
+        assert_eq!(fs::read_to_string(at(2)).unwrap(), "taken");
+        assert_eq!(read_records(&at(0)).last().unwrap()["next"], base_name(&at(3)));
+        assert_eq!(read_records(&at(3))[0]["kind"], "log_continued");
+    }
+
+    #[test]
+    fn sizes_that_overflow_are_summed_saturating() {
+        let now = UNIX_EPOCH + Duration::from_secs(100 * 86400);
+        let files = [("qymcad-mcp-a.jsonl".to_string(), now, u64::MAX), ("qymcad-mcp-b.jsonl".to_string(), now, u64::MAX)];
+        assert_eq!(retention_selection(&files, now, (0, u64::MAX)), ["qymcad-mcp-a.jsonl", "qymcad-mcp-b.jsonl"]);
+        assert_eq!(retention_selection(&files[..1], now, (0, 0)), ["qymcad-mcp-a.jsonl"]);
     }
 }
