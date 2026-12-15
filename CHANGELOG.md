@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## Unreleased — a mesh export meshes each body once
+## 0.2.0-dev.20261211.2 — a mesh export meshes each body once
 
 - A mesh export (`stl`, `3mf`, `glb`, `obj`) had QymCAD's kernel mesh every exact body twice: once for the app's
   writer and once for the server's report and for joining the points faces share. The server now reads the meshes
