@@ -81,16 +81,25 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   file before, the next second when a file has that name, so the names sort in the order written and fit the first's
   form), and the process writes on in it, which starts with a `log_continued` record (`previous`, `first`). The path
   announced at start stays the first file's. The log stops, with the `log_limit` record above, when the next file
-  cannot be made, or when its first line or the closing line cannot be written (then the next file is removed).
+  cannot be made or its first line cannot be written (then the next file is removed). When the closing line itself
+  cannot be written the next file is removed too and the log is disabled as after any failed write, with no
+  `log_limit` record.
 - A process keeps its first file and its newest three, removing its own files between as it goes on: at most 4 files
   of 64 MiB each. A removed file is not an error; the `log_continued` of the oldest one kept names a file that is
   gone. Retention of the directory still runs only when a server starts.
-- Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created; the lock is tried a few
-  times and then done without, never waited for. Retention removes a log only while it holds the lock on it (it opens
-  the file for appending, never through a link or on a FIFO, takes the lock, unlinks, lets go), and counts a log whose
-  lock is held first against 200 files and 1 GiB: a live server's log is not removed, and live logs alone can exceed
-  the limits. A writer that finds its new file unlinked by such a removal before it had the lock makes it again.
-  Only a lock refused as held marks a live log: where a file cannot be locked at all, retention removes by age and
-  size alone, as before, so the directory stays bounded.
-- Not covered: a file system where the lock of another process is not seen (NFS, SMB), a server of an earlier release
+- Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created. The lock is never
+  waited for without a bound: it is tried 50 times a millisecond apart, and a file whose lock stays held by another
+  process is left to that process and the log takes the next name, so a writer never writes on in a file it does not
+  hold. Where the file system has no locks the file is used unlocked. Retention removes a log only while it holds
+  the lock on it (it opens the file for appending, or for reading when it may not be written to, never through a link
+  or on a FIFO, takes the lock, unlinks, lets go), and counts a log whose lock is held first against 200 files and
+  1 GiB: a live server's log is not removed, and live logs alone can exceed the limits. A lock counts as held when it
+  is refused three times a millisecond apart, so that the probe of another starting server is not taken for a live
+  one. A writer that finds its new file unlinked by such a removal before it had the lock makes it again. A process
+  removes the files of its own window the same way, under the lock.
+  Only a lock refused as held marks a live log: where a file cannot be locked at all, or may not be opened at all,
+  retention removes by age and size alone, as before, so the directory stays bounded.
+- Retention leaves room for a full log of the starting server, 256 MiB (it left one file, 64 MiB). The 1 GiB is what
+  a start leaves behind: every running server can add up to 256 MiB before the next start.
+- Not covered: a file system where the lock of another process may not be seen (NFS, SMB), a server of an earlier release
   (it holds no lock), and a live server's earlier files (only the file written now is locked).

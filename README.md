@@ -211,10 +211,11 @@ The path announced at start is the first file's. A process keeps its first file 
 256 MiB), removing its own files between as it goes on, so `previous` of the oldest kept can name a file that is gone;
 retention of the directory runs when a server starts. Oversized
 strings are cut with a truncation marker; oversized structured fields can become marked JSON-text prefixes.
-Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one included, fit in 1 GiB.
+Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB;
+servers already running can each add up to 256 MiB before the next start.
 A log whose lock is held by a live server is not removed: it counts first against those limits, and if live logs alone
 pass them every other log goes and the live ones stay. This holds where the lock can be seen, a local file system; not
-on a network mount (NFS, SMB), not for a server of an earlier release (no lock), and only the file a server writes now
+on a network mount where it may not be (NFS, SMB), not for a server of an earlier release (no lock), and only the file a server writes now
 is locked, its earlier files are ordinary logs.
 See [ADR 0018](docs/adr/0018-call-log.md).
 

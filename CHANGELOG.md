@@ -11,13 +11,16 @@ All notable changes to this project are documented here. The format follows
   `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl` with a later time. The path announced at start is still the first file's.
   A process keeps its first file and its newest three, so at most 4 files of 64 MiB: it removes its own files between
   as it goes on, and the `log_continued` of the oldest one kept names a file that is gone. When the next file cannot
-  be made or written the log stops with one `log_limit` record, as before; no tool call fails.
+  be made or written the log stops with one `log_limit` record, as before (without it, when the closing line itself
+  cannot be written); no tool call fails. Retention at startup now leaves room for such a full log: it removes the
+  oldest logs until the rest and 256 MiB fit in 1 GiB (it left 64 MiB).
 - Log retention does not remove the log a live server is writing. Each server keeps an advisory lock on the file it
   writes (`flock`), and the retention at startup removes a log only while it holds the lock on it, so a log whose lock
   is held stays, whatever its age, and counts first against the limits of 200 files and 1 GiB; when live logs alone
   pass a limit, every other log goes. This holds where the lock can be seen: a local file system. It does not cover
-  a network mount where the lock of another process is not seen (NFS, SMB), a server of an earlier release (it holds
-  no lock), or the earlier files of a live server: only the file it writes now is locked, the rest are ordinary logs.
+  a network mount where the lock of another process may not be seen (NFS, SMB), a server of an earlier release (it
+  holds no lock), or the earlier files of a live server: only the file it writes now is locked, the rest are ordinary
+  logs. The 1 GiB is what a start leaves: each running server can add up to 256 MiB before the next one.
 - **Incompatible.** `topology` takes a `limit` of at most 10000 (faces, and as many edges); a larger value is
   refused before the body is read, with the bound in the message and in the description of the argument. A reply of
   more rows than that is more than a caller can read, and `faces_total`, `edges_total`, `faces_omitted` and

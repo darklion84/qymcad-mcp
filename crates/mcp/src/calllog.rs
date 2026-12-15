@@ -54,12 +54,17 @@ struct Rollover {
 }
 
 const KEPT_FILES: usize = 3;
+/// What one process's log can come to: its first file and its newest `KEPT_FILES`, each full.
+const PROCESS_LIMIT: u64 = FILE_LIMIT * (1 + KEPT_FILES as u64);
 // A name taken by a file already is tried again for each of the seconds after it, this many times.
 const NAME_TRIES: u32 = 8;
 // A new file is made again this many times when a probe of `prune` removed it before it was locked.
 const CREATE_TRIES: u32 = 3;
 // A lock a probe of `prune` holds is waited for this many times, a millisecond apart: a probe holds it for microseconds.
 const LOCK_TRIES: u32 = 50;
+// A log counts as a live server's when its lock is refused this many times, a millisecond apart: once could be the
+// probe of another server that starts at the same moment.
+const HELD_TRIES: u32 = 3;
 
 impl Rollover {
     /// The next file: named for `now`, but never for a second not later than the current file's.
@@ -275,7 +280,8 @@ impl LogWriter {
             rollover.kept.push_back(path);
             while rollover.kept.len() > KEPT_FILES {
                 if let Some(old) = rollover.kept.pop_front() {
-                    let _ = fs::remove_file(old);
+                    // Under its lock, as retention removes: the name could by now be another server's file.
+                    let _ = remove_unheld(&old);
                 }
             }
         }
@@ -333,11 +339,18 @@ fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File,
             return Err(io::Error::other(format!("{} is not a regular file", path.display())));
         }
         between();
+        let mut refused = false;
         for attempt in 0..LOCK_TRIES {
-            match file.try_lock() {
-                Err(fs::TryLockError::WouldBlock) if attempt + 1 < LOCK_TRIES => std::thread::sleep(Duration::from_millis(1)),
-                _ => break,
+            refused = matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+            if !refused || attempt + 1 == LOCK_TRIES {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if refused {
+            // Whoever holds the lock this long may be about to remove the file: it is left to them, and the log takes
+            // the next name (`create_named`). Writing on without the lock could be writing into a removed file.
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is held by another process", path.display())));
         }
         if file.metadata()?.nlink() > 0 {
             return Ok((file, metadata.len()));
@@ -425,7 +438,7 @@ fn retention_name(name: &str) -> bool {
 const TOTAL_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// The logs to delete before a new one starts: every log older than 30 days, then the oldest beyond 200, then the
-/// oldest until the rest plus a full new file (`FILE_LIMIT`) fit in `TOTAL_LIMIT`. `files` are (name, mtime, bytes) of
+/// oldest until the rest plus a full new log (`PROCESS_LIMIT`) fit in `TOTAL_LIMIT`. `files` are (name, mtime, bytes) of
 /// the logs that may go; `live` is the count and bytes of those a live process holds, which stay and use up the limits
 /// first. When they alone pass a limit, every other log goes.
 fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, live: (usize, u64)) -> Vec<String> {
@@ -433,7 +446,7 @@ fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, liv
     // Newest first: the walk keeps files until a limit is reached and deletes everything older. A future mtime
     // counts as now, so a skewed clock cannot pin a file ahead of the real newest logs.
     candidates.sort_by(|a, b| b.1.min(now).cmp(&a.1.min(now)).then_with(|| b.0.cmp(&a.0)));
-    let (mut kept, mut bytes, mut full) = (live.0, FILE_LIMIT.saturating_add(live.1), false);
+    let (mut kept, mut bytes, mut full) = (live.0, PROCESS_LIMIT.saturating_add(live.1), false);
     let mut deleted: Vec<String> = candidates
         .into_iter()
         .filter(|(_, mtime, size)| {
@@ -456,10 +469,17 @@ fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, liv
 }
 
 /// Open a log to take its lock: never through a link, never waiting on a FIFO, only a regular file. For appending (a
-/// write handle, which a file system may want for an exclusive lock); nothing is written.
+/// write handle, which a file system may want for an exclusive lock; nothing is written), and for reading when the
+/// log may not be written to.
 fn probe(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let file = OpenOptions::new().append(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let open = |options: &mut OpenOptions| options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+    let file = match open(OpenOptions::new().append(true)) {
+        Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
+            open(OpenOptions::new().read(true))?
+        }
+        result => result?,
+    };
     if !file.metadata()?.is_file() {
         return Err(io::Error::other(format!("{} is not a regular file", path.display())));
     }
@@ -468,16 +488,30 @@ fn probe(path: &Path) -> io::Result<File> {
 
 /// Whether a live process holds the log: each keeps an advisory lock on the file it writes, and a lock is released when
 /// the process ends, however it ends. A handle of this process conflicts too: a lock belongs to an open file. Only a
-/// lock refused as held says so: a file that cannot be opened or locked (no locks on its file system) is no live log,
-/// or every log there would stay for ever.
+/// lock refused as held, and still held a moment later, says so: a file that cannot be opened or locked (no locks on
+/// its file system) is no live log, or every log there would stay for ever.
 fn held(path: &Path) -> bool {
-    probe(path).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    probe(path).is_ok_and(|file| {
+        (0..HELD_TRIES).all(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+        })
+    })
 }
 
 /// Remove a log only while holding its lock, so that a server that locked it after it was looked at keeps it, and one
 /// that creates a log meanwhile finds it removed and makes it again (`create_file`). False: it is held, and stays.
+/// A log that may not be opened at all cannot be asked for its lock: it goes as every log went before there was one.
 fn remove_unheld(path: &Path) -> io::Result<bool> {
-    let file = probe(path)?;
+    let file = match probe(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            fs::remove_file(path)?;
+            return Ok(true);
+        }
+        result => result?,
+    };
     if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
         return Ok(false);
     }
@@ -849,21 +883,21 @@ mod tests {
     #[test]
     fn retention_keeps_all_logs_under_the_total_limit_newest_first() {
         let now = UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        // 20 full files (1.25 GiB): with room for the new one, the 15 newest fit in 1 GiB.
+        // 20 full files (1.25 GiB): with room for a full new log (four files), the 12 newest fit in 1 GiB.
         let files: Vec<_> = (0..20).map(|i| (format!("qymcad-mcp-{i:02}.jsonl"), now - Duration::from_secs(100 - i), FILE_LIMIT)).collect();
         let deleted = retention_selection(&files, now, (0, 0));
-        assert_eq!(deleted, (0..5).map(|i| format!("qymcad-mcp-{i:02}.jsonl")).collect::<Vec<_>>());
+        assert_eq!(deleted, (0..8).map(|i| format!("qymcad-mcp-{i:02}.jsonl")).collect::<Vec<_>>());
         let kept: u64 = files.iter().filter(|(name, _, _)| !deleted.contains(name)).map(|(_, _, size)| size).sum();
-        assert!(kept + FILE_LIMIT <= TOTAL_LIMIT);
+        assert!(kept + PROCESS_LIMIT <= TOTAL_LIMIT);
     }
 
     #[test]
     fn retention_by_size_never_keeps_an_older_log_after_dropping_a_newer_one() {
         let now = UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        // Newest first: 14 full files and the new one leave 64 MiB. A newer double-size file does not fit; an older
+        // Newest first: 11 full files and a full new log leave 64 MiB. A newer double-size file does not fit; an older
         // 1-byte file would, but it goes too.
         let mut files: Vec<_> =
-            (0..14).map(|i| (format!("qymcad-mcp-big{i:02}.jsonl"), now - Duration::from_secs(10 + i), FILE_LIMIT)).collect();
+            (0..11).map(|i| (format!("qymcad-mcp-big{i:02}.jsonl"), now - Duration::from_secs(10 + i), FILE_LIMIT)).collect();
         files.push(("qymcad-mcp-double.jsonl".into(), now - Duration::from_secs(50), 2 * FILE_LIMIT));
         files.push(("qymcad-mcp-small.jsonl".into(), now - Duration::from_secs(100), 1));
         assert_eq!(retention_selection(&files, now, (0, 0)), ["qymcad-mcp-small.jsonl", "qymcad-mcp-double.jsonl"]);
@@ -1357,7 +1391,7 @@ mod tests {
         };
         let names = |range: std::ops::Range<u64>| range.map(|i| format!("qymcad-mcp-{i:03}.jsonl")).collect::<Vec<_>>();
         assert_eq!(retention_selection(&recent(200, 1), now, (5, 0)), names(0..5), "5 live logs leave room for 195");
-        assert_eq!(retention_selection(&recent(20, FILE_LIMIT), now, (1, 2 * FILE_LIMIT)), names(0..7), "and 128 MiB for 13 of 64 MiB");
+        assert_eq!(retention_selection(&recent(20, FILE_LIMIT), now, (1, 2 * FILE_LIMIT)), names(0..10), "and 128 MiB for 10 of 64 MiB");
         assert_eq!(retention_selection(&recent(3, 1), now, (250, 0)), names(0..3), "past 200 live logs, none else stays");
         assert_eq!(retention_selection(&recent(3, 1), now, (1, TOTAL_LIMIT)), names(0..3), "past 1 GiB of live logs, none else stays");
     }
@@ -1427,19 +1461,50 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_held_by_a_probe_is_tried_again_a_few_times_and_never_waited_for() {
+    fn a_file_whose_lock_stays_held_is_left_for_the_next_name_and_never_waited_for() {
         let temp = TempDir::new();
-        let path = temp.0.join("qymcad-mcp-probed.jsonl");
+        let stamp = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
+        let taken = temp.0.join(file_name(stamp, 7));
         let mut probes = Vec::new();
-        // A probe that never lets go: an unbounded `lock()` would wait for ever.
-        let (file, _) = create_file_with(&path, || {
-            let probe = probe(&path).unwrap();
-            probe.try_lock().unwrap();
-            probes.push(probe);
+        // A probe that never lets go of the first name: an unbounded `lock()` would wait for ever, and a writer that
+        // went on without the lock could have its file removed under it.
+        let ((file, _), at) = create_named(&temp.0, 7, stamp, |path| {
+            create_file_with(path, || {
+                if path == taken.as_path() && probes.is_empty() {
+                    let probe = probe(path).unwrap();
+                    probe.try_lock().unwrap();
+                    probes.push(probe);
+                }
+            })
         })
         .unwrap();
-        assert!(path.exists());
+        assert_eq!(at, stamp + Duration::from_secs(1), "the log takes the next name");
+        let next = temp.0.join(file_name(at, 7));
+        assert!(held(&next), "and holds the lock of the file it goes on with");
         drop(file);
+        assert!(!held(&next));
+    }
+
+    #[test]
+    fn a_log_that_may_not_be_written_is_still_asked_for_its_lock_and_removed_when_free() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        let path = temp.0.join("qymcad-mcp-readonly.jsonl");
+        let (writer, _) = create_file(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(held(&path), "a read-only log of a live writer is live");
+        assert!(!remove_unheld(&path).unwrap());
+        drop(writer);
+        assert!(!held(&path));
+        assert!(remove_unheld(&path).unwrap(), "retention removes a read-only log, as it did before there was a lock");
+        assert!(!path.exists());
+        // No bit at all: it cannot be opened (unless the tests run as root), and goes all the same.
+        let closed = temp.0.join("qymcad-mcp-closed.jsonl");
+        fs::write(&closed, b"{}\n").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!held(&closed));
+        assert!(remove_unheld(&closed).unwrap());
+        assert!(!closed.exists());
     }
 
     #[test]
