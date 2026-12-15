@@ -8,7 +8,7 @@ use qymcad_doc::{Axis3, Cardinality, ExtremeEnd, Lean, RoleFilter, TopoQuery as 
 use qymcad_math::{Angle, Unit3, Vec3};
 use qymcad_phrase::Said;
 use qymcad_rebuild::BodyKey;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn unit(dir: [f64; 3]) -> Result<Unit3> {
     let [x, y, z] = dir;
@@ -185,6 +185,47 @@ impl Session {
     }
 
     fn evaluate_selection(&self, key: BodyKey, el: Element, reference: &TopoRef) -> Result<Vec<TopoId>> {
+        let read = self.native.read();
+        let derived = read.derived();
+        let body = derived.body(key).ok_or_else(|| unbuilt_body(key))?;
+        let matches = derived.resolve(reference, key).map_err(|error| Error::Invalid(words().say(&error.phrase())))?;
+        // The faces of each name are counted once, not once per match: a body of many faces and a wide selection would
+        // otherwise cost their product.
+        let mut face_counts = BTreeMap::new();
+        let mut edge_names = BTreeSet::new();
+        if el == Element::Faces {
+            for face in body.built.faces() {
+                *face_counts.entry(face.name).or_insert(0_usize) += 1;
+            }
+        } else {
+            edge_names.extend(body.built.edges().iter().map(|edge| edge.name));
+        }
+        let mut seen = BTreeSet::new();
+        let mut ids = Vec::new();
+        for name in matches {
+            if !seen.insert(name) {
+                continue;
+            }
+            if el == Element::Faces {
+                let count = face_counts.get(&name).copied().unwrap_or(0);
+                if count > 1 {
+                    return Err(Error::Invalid(format!("ambiguous face id {}", name.bits())));
+                }
+                if count == 0 {
+                    continue;
+                }
+            } else if !edge_names.contains(&name) {
+                continue;
+            }
+            ids.push(name.into());
+        }
+        Ok(ids)
+    }
+
+    /// The answer of `evaluate_selection` as it was written first: the faces (or edges) of the body searched once per
+    /// match. The test of the one-pass version holds it to this.
+    #[cfg(test)]
+    fn evaluate_selection_by_search(&self, key: BodyKey, el: Element, reference: &TopoRef) -> Result<Vec<TopoId>> {
         let read = self.native.read();
         let derived = read.derived();
         let body = derived.body(key).ok_or_else(|| unbuilt_body(key))?;
@@ -524,5 +565,45 @@ impl Session {
         };
         reference.expect = Cardinality::One;
         Ok((reference, *id, storage))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ArrayDir, PrimitiveSpec};
+
+    /// The one-pass count answers as the search per match did, on a body of several faces and edges, for a selection
+    /// of every kind of match: all the ids, some that are no element of the body, a native query of faces, one of edges.
+    #[test]
+    fn counting_the_faces_once_answers_as_the_search_per_match_did() {
+        let mut s = Session::new_part().unwrap();
+        s.primitive(&PrimitiveSpec::Prism { r: 10.0.into(), h: 5.0.into(), n: 12.0.into() }, &crate::Placement::Origin, None).unwrap();
+        let dir = |dx: f64, count: f64| ArrayDir { dx: dx.into(), dy: 0.0.into(), dz: 0.0.into(), count: count.into() };
+        s.linear_array(None, &dir(30.0, 4.0), None, None).unwrap();
+        let key = s.body_or_current(None).unwrap();
+        let topology = s.read_topology(key, false).unwrap();
+        assert!(topology.faces.len() >= 4 * 14, "{}", topology.faces.len());
+        let all_faces: Vec<TopoId> = topology.faces.iter().map(|face| face.id).collect();
+        let all_edges: Vec<TopoId> = topology.edges.iter().map(|edge| edge.id).collect();
+        let mut stray = all_faces.clone();
+        stray.push(TopoId(7));
+        let queries = [
+            (Element::Faces, picks(all_faces.iter().copied())),
+            (Element::Faces, picks(stray)),
+            (Element::Faces, picks(all_faces.iter().rev().step_by(3).copied())),
+            (Element::Faces, Q::Largest),
+            (Element::Faces, Q::Extreme { axis: Axis3::Z, end: ExtremeEnd::Greatest }),
+            (Element::Edges, picks(all_edges.iter().copied())),
+            (Element::Edges, picks(all_edges.iter().step_by(2).copied())),
+            (Element::Edges, Q::Adjacent { faces: Box::new(Q::Whole) }),
+        ];
+        for (el, query) in queries {
+            let reference = TopoRef { query, expect: Cardinality::Any };
+            let now = s.evaluate_selection(key, el, &reference);
+            let before = s.evaluate_selection_by_search(key, el, &reference);
+            assert_eq!(format!("{now:?}"), format!("{before:?}"), "{el:?} {reference:?}");
+            assert!(now.is_ok(), "{now:?}");
+        }
     }
 }

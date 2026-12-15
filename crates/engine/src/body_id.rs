@@ -6,8 +6,9 @@ use qymcad_doc::BodySlot;
 use qymcad_rebuild::BodyKey;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum BodyId {
     Node(Id),
@@ -17,6 +18,40 @@ pub enum BodyId {
         /// Output slot of the producing node.
         slot: u32,
     },
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The searches of the timeline for a body's node made on this thread, one per `body_key` and one per `body_keys`.
+    pub(crate) static TIMELINE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The timeline's nodes by id, taken once: what [`Session::body_key`] finds with a search of the timeline per call.
+pub(crate) struct BodyKeys<'a> {
+    session: &'a Session,
+    nodes: HashMap<Id, qymcad_doc::Id<qymcad_doc::Node>>,
+}
+
+impl BodyKeys<'_> {
+    /// What [`Session::body_key`] answers for `id`.
+    pub(crate) fn key(&self, id: BodyId) -> Result<BodyKey> {
+        let (node, slot) = match id {
+            BodyId::Node(node) => (node, 0),
+            BodyId::Piece { node, slot } => (node, slot),
+        };
+        let read = self.session.native.read();
+        let key = self
+            .nodes
+            .get(&node)
+            .map(|node| BodyKey { node: *node, slot: BodySlot { index: slot } })
+            .filter(|key| read.derived().body(*key).is_some());
+        key.ok_or_else(|| Error::NotFound(format!("body {node} (slot {slot})")))
+    }
+
+    /// What [`Session::require_current_body`] answers for `id`.
+    pub(crate) fn current(&self, id: BodyId) -> Result<BodyKey> {
+        self.session.require_unconsumed(self.key(id)?)
+    }
 }
 
 impl From<Id> for BodyId {
@@ -66,6 +101,8 @@ impl Session {
     }
 
     pub(crate) fn body_key(&self, id: BodyId) -> Result<BodyKey> {
+        #[cfg(test)]
+        TIMELINE_SEARCHES.with(|n| n.set(n.get() + 1));
         let (node, slot) = match id {
             BodyId::Node(node) => (node, 0),
             BodyId::Piece { node, slot } => (node, slot),
@@ -80,6 +117,18 @@ impl Session {
             .map(|node| BodyKey { node, slot: BodySlot { index: slot } })
             .filter(|key| read.derived().body(*key).is_some());
         key.ok_or_else(|| Error::NotFound(format!("body {node} (slot {slot})")))
+    }
+
+    /// [`Self::body_key`] for many ids: the timeline is read once, not once per id.
+    pub(crate) fn body_keys(&self) -> BodyKeys<'_> {
+        #[cfg(test)]
+        TIMELINE_SEARCHES.with(|n| n.set(n.get() + 1));
+        let read = self.native.read();
+        let mut nodes = HashMap::new();
+        for node in read.doc().timeline().nodes().ids() {
+            nodes.entry(node.raw()).or_insert(node);
+        }
+        BodyKeys { session: self, nodes }
     }
 
     /// The last current solid body of `part` (any part when `None`): a sheet is never the body a feature lands on by

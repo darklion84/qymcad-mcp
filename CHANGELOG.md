@@ -5,6 +5,28 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+- **Incompatible.** `topology` takes a `limit` of at most 10000 (faces, and as many edges); a larger value is
+  refused before the body is read, with the bound in the message and in the description of the argument. A reply of
+  more rows than that is more than a caller can read, and `faces_total`, `edges_total`, `faces_omitted` and
+  `edges_omitted` say how much a filter or a smaller `limit` leaves out. A `limit` up to 10000, and none, answer as
+  before.
+- `select` and `topology` read a large body in one pass over its rows. `select` found each matched row by a search of
+  all the rows, and counted the faces of each name once per match; `topology` with `adjacency: true` searched every
+  native line for every face, before `limit` cut the rows. On a body of 9,600 faces and 19,200 edges (1,600 blocks
+  from one drawing) `select` of every face took 1.95 s, now 0.25 s, of every edge 1.93 s, now 0.37 s, and `topology`
+  with `adjacency` took 61 s, now 0.21 s; on one of 21,600 faces `select` of every face took 9.1 s, now 0.65 s. The
+  rows, their order and the refusals are the same.
+- `render` and `export` with `bodies` look the list up in one pass: the timeline was searched once per listed body
+  and, for `render`, once per result row for each of them (162,100 searches for 1,000 listed ids of 300 bodies, now
+  1), and `export` searched its sets of bodies once per body. `render` of that list took 0.88 s, now 0.05 s;
+  `export` of it took 0.18 s, now 0.14 s, the rest being the kernel's meshing and the writing. The list was and is
+  limited to 1,000 items (`bodies`); a body named twice is drawn and written once, as before. The reports, the
+  pictures and the files are the same.
+- `refresh_volumes` pauses 2 ms between two rounds of questions to the kernel while it answers "not ready" or "busy",
+  instead of asking again at once for up to the 30 s it waits; nothing a call returns changes.
+- A step of `batch` whose tool returns `notes` of its own and a rebuild with `notes` reports both: `notes` is the
+  tool's and `rebuild_notes` the rebuild's. With only the rebuild's, the key is `notes`, as before. (No tool returns
+  `notes` of its own today.)
 - Notes on 0.2.0-dev.20261211.2, after a second review; no tool call answers differently. A clone written beside its
   source was meshed once before that release and still is (the app writes it as its source placed again, so only
   the server asks for it); "every exact body twice" below holds for the other exact bodies. The times given there

@@ -9,6 +9,7 @@ use crate::BodyId;
 use qymcad_doc::{AnyId, BodyRef, ItemRef};
 use qymcad_rebuild::BodyKey;
 use qymcad_scene::{HiddenBecause, Shown};
+use std::collections::{HashMap, HashSet};
 
 /// A current body an output takes.
 pub(crate) struct Chosen {
@@ -33,12 +34,14 @@ impl Session {
             return Err(Error::Rebuild(errors.iter().map(ToString::to_string).collect()));
         }
         let results = self.result_bodies();
+        // The timeline is read once for every body named below, not once per body.
+        let keys = self.body_keys();
         let palette = qymcad_scheme::light();
         // Why each current body is not shown, by the scene's own rule (no view-state ticks).
         let hidden_because: Vec<Option<HiddenBecause>> = self.with_scene_input(&[], &palette, |input| {
             results
                 .iter()
-                .map(|row| match self.body_key(row.body_id()) {
+                .map(|row| match keys.key(row.body_id()) {
                     Ok(key) => match qymcad_scene::shown(input, ItemRef::Body(BodyRef::from(key))) {
                         Shown::Yes(_) => None,
                         Shown::No(why) => Some(why),
@@ -49,7 +52,7 @@ impl Session {
         });
         let hidden_refused = || Error::Invalid(format!("{doing} hidden bodies is not available in QymCAD 0.2"));
         let chosen = |row: &crate::BodyInfo| -> Result<Chosen> {
-            Ok(Chosen { id: row.body_id(), key: self.body_key(row.body_id())?, bbox_world: row.bbox_world })
+            Ok(Chosen { id: row.body_id(), key: keys.key(row.body_id())?, bbox_world: row.bbox_world })
         };
         let Some(asked) = bodies else {
             if results.is_empty() {
@@ -68,14 +71,19 @@ impl Session {
         if asked.is_empty() {
             return Err(Error::Invalid("`bodies` is empty; omit it to use every result body".into()));
         }
+        // Each result row by its key, the first row when several have one: a search of the rows per listed body would
+        // cost the length of the list times the number of rows.
+        let mut row_of: HashMap<BodyKey, (&crate::BodyInfo, &Option<HiddenBecause>)> = HashMap::new();
+        for (row, why) in results.iter().zip(&hidden_because) {
+            if let Ok(key) = keys.key(row.body_id()) {
+                row_of.entry(key).or_insert((row, why));
+            }
+        }
         let mut drawn: Vec<Chosen> = Vec::new();
+        let mut taken: HashSet<BodyKey> = HashSet::new();
         for &id in asked {
-            let key = self.require_current_body(id)?;
-            let (row, why) = results
-                .iter()
-                .zip(&hidden_because)
-                .find(|(row, _)| self.body_key(row.body_id()).is_ok_and(|k| k == key))
-                .ok_or_else(|| Error::Invalid(format!("{id} is not a current result body")))?;
+            let key = keys.current(id)?;
+            let (row, why) = row_of.get(&key).copied().ok_or_else(|| Error::Invalid(format!("{id} is not a current result body")))?;
             if let Some(why) = why {
                 if !visible_only {
                     return Err(hidden_refused());
@@ -90,7 +98,7 @@ impl Session {
                 };
                 return Err(Error::Invalid(format!("body {} (`{}`) is hidden{part}; show it first", row.body_id(), row.name)));
             }
-            if !drawn.iter().any(|c| c.key == key) {
+            if taken.insert(key) {
                 drawn.push(chosen(row)?);
             }
         }

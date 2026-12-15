@@ -9,6 +9,7 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// The full selection grammar. It is sent once, in the description of `select`; every other schema carries
 /// only `SEL_BRIEF` (tools/list budget: this text used to be repeated in nine schemas).
@@ -509,9 +510,23 @@ pub struct TopologyArgs {
     /// Also list each face's edge ids and each edge's two face ids (default false).
     #[serde(default)]
     pub adjacency: bool,
-    /// At most this many faces and this many edges (default 60).
+    /// At most this many faces and this many edges (default 60, at most 10000).
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+/// The largest `limit` of `topology`. The reply holds that many faces and that many edges in one message, so a limit
+/// past this is no request a caller can read; the body's own totals say how much is omitted.
+const MAX_TOPOLOGY_LIMIT: usize = 10_000;
+
+/// The rows `ids` name, in the order of `ids`: the first row of an id when several share it, an id no row has dropped.
+/// One pass over the rows, not one search of them per id.
+fn rows_of<'a, T>(rows: &'a [T], ids: &[TopoId], id_of: impl Fn(&T) -> TopoId) -> Vec<&'a T> {
+    let mut by_id = HashMap::with_capacity(rows.len());
+    for row in rows {
+        by_id.entry(id_of(row)).or_insert(row);
+    }
+    ids.iter().filter_map(|id| by_id.get(id).copied()).collect()
 }
 
 fn yes() -> bool {
@@ -591,6 +606,9 @@ pub fn tools() -> Vec<Tool> {
             |st, a: TopologyArgs| {
                 listed("face_kind", a.face_kind.as_ref().map_or(0, Vec::len))?;
                 listed("edge_kind", a.edge_kind.as_ref().map_or(0, Vec::len))?;
+                if let Some(limit) = a.limit.filter(|limit| *limit > MAX_TOPOLOGY_LIMIT) {
+                    return Err(format!("`limit` is {limit}, at most {MAX_TOPOLOGY_LIMIT} faces and as many edges; filter with face_kind, edge_kind, facing or along"));
+                }
                 let s = st.doc()?;
                 let body = body_of(s, &a.body)?;
                 let t = s.topology(body, a.adjacency).map_err(err)?;
@@ -618,11 +636,11 @@ pub fn tools() -> Vec<Tool> {
                 let t = s.topology(Some(body), false).map_err(err)?;
                 let mut out = match el {
                     Element::Faces => {
-                        let rows: Vec<_> = ids.iter().filter_map(|i| t.faces.iter().find(|f| f.id == *i)).collect();
+                        let rows = rows_of(&t.faces, &ids, |f| f.id);
                         json!({ "body": body, "count": ids.len(), "faces": rows })
                     }
                     Element::Edges => {
-                        let rows: Vec<_> = ids.iter().filter_map(|i| t.edges.iter().find(|e| e.id == *i)).collect();
+                        let rows = rows_of(&t.edges, &ids, |e| e.id);
                         json!({ "body": body, "count": ids.len(), "edges": rows })
                     }
                 };

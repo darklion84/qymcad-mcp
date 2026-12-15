@@ -126,6 +126,18 @@ impl Session {
         for face in body.built.faces() {
             *counts.entry(face.name).or_insert(0_u32) += 1;
         }
+        // The edges of each face, found in one pass over the lines: a search of every line per face would cost their
+        // product. A face's edges stay in the order of the lines, each line once however often it names the face.
+        let mut edges_of_face: BTreeMap<_, Vec<TopoId>> = BTreeMap::new();
+        if adjacency {
+            for line in native_lines.iter().filter(|line| edge_names.contains(&line.name)) {
+                for (at, face) in line.faces.iter().enumerate() {
+                    if !line.faces[..at].contains(face) {
+                        edges_of_face.entry(*face).or_default().push(line.name.into());
+                    }
+                }
+            }
+        }
         let mut faces: Vec<_> = body
             .built
             .faces()
@@ -163,13 +175,7 @@ impl Session {
                         }
                     }),
                     center: (kind == FaceKind::Sphere).then(|| axis.map(|axis| xyz(axis.origin))).flatten(),
-                    edges: adjacency.then(|| {
-                        native_lines
-                            .iter()
-                            .filter(|line| edge_names.contains(&line.name) && line.faces.contains(&face.name))
-                            .map(|line| line.name.into())
-                            .collect()
-                    }),
+                    edges: adjacency.then(|| edges_of_face.get(&face.name).cloned().unwrap_or_default()),
                 }
             })
             .collect();
@@ -182,5 +188,53 @@ impl Session {
             .into_iter()
             .collect();
         Ok(Topology { body: BodyId::from(key), body_name: self.body_name(key), coordinate_frame: "part_local", faces, edges, warnings })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ArrayDir, Placement, PrimitiveSpec, Session};
+    use std::collections::{BTreeSet, HashMap};
+
+    /// The list of edges of each face is the one the search of every line per face gave, in the same order: a line that
+    /// names the face, lines in the order of the body's, each once. Checked on curved bodies (seams, a line naming one
+    /// face) and on a pattern of copies.
+    #[test]
+    fn the_edges_of_a_face_are_those_the_search_of_every_line_gave() {
+        let dir = |count: f64| ArrayDir { dx: 30.0.into(), dy: 0.0.into(), dz: 0.0.into(), count: count.into() };
+        let bodies = [
+            PrimitiveSpec::Cylinder { r: 10.0.into(), h: 5.0.into() },
+            PrimitiveSpec::Sphere { r: 10.0.into() },
+            PrimitiveSpec::Torus { major: 10.0.into(), minor: 3.0.into() },
+            PrimitiveSpec::Cone { r1: 10.0.into(), r2: 0.0.into(), h: 5.0.into() },
+            PrimitiveSpec::Prism { r: 10.0.into(), h: 5.0.into(), n: 12.0.into() },
+        ];
+        for spec in bodies {
+            let curved = !matches!(spec, PrimitiveSpec::Prism { .. });
+            let mut s = Session::new_part().unwrap();
+            s.primitive(&spec, &Placement::Origin, None).unwrap();
+            if !curved {
+                s.linear_array(None, &dir(4.0), None, None).unwrap();
+            }
+            let key = s.body_or_current(None).unwrap();
+            let topology = s.read_topology(key, true).unwrap();
+            let read = s.native.read();
+            let body = read.derived().body(key).unwrap();
+            let edge_names: BTreeSet<_> = body.built.edges().iter().map(|edge| edge.name).collect();
+            let rows: HashMap<_, _> = topology.faces.iter().map(|face| (face.id, face)).collect();
+            assert_eq!(rows.len(), body.built.faces().len());
+            let mut listed = 0;
+            for face in body.built.faces() {
+                let old: Vec<crate::TopoId> = body
+                    .lines
+                    .iter()
+                    .filter(|line| edge_names.contains(&line.name) && line.faces.contains(&face.name))
+                    .map(|line| line.name.into())
+                    .collect();
+                listed += old.len();
+                assert_eq!(rows[&face.name.into()].edges.as_ref(), Some(&old), "{spec:?}");
+            }
+            assert!(listed >= 1, "{spec:?}: {listed}");
+        }
     }
 }

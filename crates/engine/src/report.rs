@@ -231,6 +231,17 @@ fn aborts_edit(tone: Tone) -> bool {
     tone == Tone::Error
 }
 
+/// The pause between two rounds of questions to the kernel while it answers "not ready" or "busy": without it the
+/// rounds follow each other as fast as the processor allows, for up to the 30 s `refresh_volumes` waits.
+const ASK_PAUSE: Duration = Duration::from_millis(2);
+
+/// Runs `round` until it answers that it is done, `pause` apart.
+fn ask_rounds(pause: Duration, mut round: impl FnMut() -> bool) {
+    while !round() {
+        std::thread::sleep(pause);
+    }
+}
+
 impl Session {
     pub(crate) fn health(&self) -> Health {
         let read = self.native.read();
@@ -585,7 +596,10 @@ impl Session {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !pending.is_empty() {
+        ask_rounds(ASK_PAUSE, || {
+            if pending.is_empty() {
+                return true;
+            }
             pending.retain(|(key, ask)| match self.native.ask_kernel(ask) {
                 AskAnswer::Answer(Answer::Volume(volume)) if volume.mm3.is_finite() => {
                     self.volumes.insert(*key, volume.mm3);
@@ -606,10 +620,8 @@ impl Session {
                 AskAnswer::NotReady | AskAnswer::Busy => true,
                 _ => false,
             });
-            if pending.is_empty() || Instant::now() >= deadline || self.settle().is_err() {
-                break;
-            }
-        }
+            pending.is_empty() || Instant::now() >= deadline || self.settle().is_err()
+        });
         self.volume_revision = Some(self.native.read().head().rev);
     }
 
@@ -721,5 +733,32 @@ mod tests {
         for tone in [Tone::Info, Tone::Done, Tone::Warning, Tone::Refusal] {
             assert!(!aborts_edit(tone), "{tone:?}");
         }
+    }
+
+    /// A kernel that always answers "busy" is asked a few times in a tenth of a second, not millions of times.
+    #[test]
+    fn a_busy_kernel_is_asked_again_after_a_pause() {
+        let started = Instant::now();
+        let mut asked = 0_u32;
+        ask_rounds(ASK_PAUSE, || {
+            asked += 1;
+            started.elapsed() >= Duration::from_millis(100)
+        });
+        // One round per pause at most (2 ms): 50 in 100 ms. Without the pause a round costs microseconds.
+        assert!(asked <= 51, "{asked} rounds in {:?}", started.elapsed());
+        assert!(asked >= 2, "{asked}");
+    }
+
+    /// Nothing pending: the first round is the last, and nothing waits.
+    #[test]
+    fn a_finished_round_does_not_wait() {
+        let started = Instant::now();
+        let mut asked = 0_u32;
+        ask_rounds(Duration::from_secs(10), || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

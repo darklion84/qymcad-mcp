@@ -118,6 +118,15 @@ fn step_error(index: usize, step: &Step, reason: &str) -> String {
     format!("batch step {} (`{}`): {reason}; nothing was changed", index + 1, step.tool)
 }
 
+/// The notes of a step's rebuild go to `notes`; when the tool has notes of its own they stay there and the rebuild's
+/// go to `rebuild_notes`, so neither is lost.
+fn keep_rebuild_notes(entry: &mut Value, result: &Value) {
+    if let Some(notes) = result["rebuild"].get("notes") {
+        let key = if entry.get("notes").is_some() { "rebuild_notes" } else { "notes" };
+        entry[key] = notes.clone();
+    }
+}
+
 fn execute(tools: &[Tool], state: &mut State, batch: &BatchArgs, handlers: &[&Tool]) -> Result<Value, String> {
     let mut steps = Vec::with_capacity(batch.steps.len());
     let mut made: Vec<u64> = Vec::new();
@@ -154,9 +163,7 @@ fn execute(tools: &[Tool], state: &mut State, batch: &BatchArgs, handlers: &[&To
                 entry[key] = result[key].clone();
             }
         }
-        if let Some(notes) = result["rebuild"].get("notes") {
-            entry["notes"] = notes.clone();
-        }
+        keep_rebuild_notes(&mut entry, &result);
         if batch.verbose {
             entry["result"] = result;
         }
@@ -168,4 +175,28 @@ fn execute(tools: &[Tool], state: &mut State, batch: &BatchArgs, handlers: &[&To
         out["assembly"] = report.assembly;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tool's own notes and the rebuild's both reach the entry; with only one of them the key is `notes`, as before.
+    #[test]
+    fn a_step_keeps_its_own_notes_and_the_rebuilds() {
+        let result = json!({"notes": ["of the tool"], "rebuild": {"notes": ["of the rebuild"]}});
+        let mut entry = json!({"step": 1});
+        entry["notes"] = result["notes"].clone();
+        keep_rebuild_notes(&mut entry, &result);
+        assert_eq!(entry["notes"], json!(["of the tool"]));
+        assert_eq!(entry["rebuild_notes"], json!(["of the rebuild"]));
+
+        let mut entry = json!({"step": 1});
+        keep_rebuild_notes(&mut entry, &json!({"rebuild": {"notes": ["of the rebuild"]}}));
+        assert_eq!(entry, json!({"step": 1, "notes": ["of the rebuild"]}));
+
+        let mut entry = json!({"step": 1, "notes": ["of the tool"]});
+        keep_rebuild_notes(&mut entry, &json!({"notes": ["of the tool"], "rebuild": {}}));
+        assert_eq!(entry, json!({"step": 1, "notes": ["of the tool"]}));
+    }
 }

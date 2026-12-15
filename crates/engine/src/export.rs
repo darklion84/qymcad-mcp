@@ -171,7 +171,7 @@ use qymcad_phrase::{Said, Tone};
 use qymcad_rebuild::{export_set, BodyKey, ExportShape, ExportTarget};
 use qymcad_rebuild::{Derived, ExportItem};
 use qymcad_session::{ExportAsk, FileOutcome, FileRequest, MeshDeflection, MeshDetail, ShownNames};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Session {
     pub fn export_visible(
@@ -208,17 +208,21 @@ impl Session {
             let read = self.native.read();
             let set = export_set(&read.doc(), read.derived(), ExportTarget::Everything);
             let eligible: Vec<BodyKey> = set.items.iter().map(|item| item.body).collect();
-            let skipped: Vec<_> =
-                self.result_bodies().iter().map(|b| b.body_id()).filter(|id| !eligible.iter().any(|k| BodyId::from(*k) == *id)).collect();
+            let eligible_ids: HashSet<BodyId> = eligible.iter().map(|key| BodyId::from(*key)).collect();
+            let skipped: Vec<_> = self.result_bodies().iter().map(|b| b.body_id()).filter(|id| !eligible_ids.contains(id)).collect();
             (eligible, skipped)
         };
         if bodies.is_none() && !visible_only && !skipped_hidden.is_empty() {
             return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
         }
+        // The sets are searched per listed body, so they are taken once: a list of many bodies would otherwise cost its
+        // length times the number of bodies.
+        let keys = self.body_keys();
+        let eligible_keys: HashSet<BodyKey> = eligible.iter().copied().collect();
         let mut listed = Vec::new();
         for id in bodies.into_iter().flatten() {
-            let key = self.require_current_body(*id)?;
-            if !eligible.contains(&key) {
+            let key = keys.current(*id)?;
+            if !eligible_keys.contains(&key) {
                 if !visible_only {
                     return Err(Error::Invalid("exporting hidden bodies is not available in QymCAD 0.2".into()));
                 }
@@ -229,7 +233,8 @@ impl Session {
         // QymCAD 0.2 writes the shown set (`export_set`): the shown bodies left out of the list are hidden for the write
         // by the tree's own visibility request and the step is taken back after it, whatever the write did.
         self.refuse_clone_repeats(if bodies.is_some() { &listed } else { &eligible })?;
-        let others: Vec<BodyKey> = eligible.into_iter().filter(|key| bodies.is_some() && !listed.contains(key)).collect();
+        let listed_keys: HashSet<BodyKey> = listed.iter().copied().collect();
+        let others: Vec<BodyKey> = eligible.into_iter().filter(|key| bodies.is_some() && !listed_keys.contains(key)).collect();
         let stage = Scratch::in_dir(self.scratch.path())?;
         let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
         let report = self.with_bodies_hidden(&others, |s| s.export_shown(format, path, &staged, quality, skipped_hidden))?;
@@ -246,11 +251,25 @@ impl Session {
         let doc = read.doc();
         let derived = read.derived();
         let owner = |key: &BodyKey| derived.body(*key).map(|body| body.owner);
+        // The three counts below are made once, as the tallies of the written bodies and of the current bodies of each
+        // node: a count per clone would cost the number of clones times the number of bodies.
+        let mut by_owner = HashMap::new();
+        let mut by_node = HashMap::new();
+        for key in written {
+            if let Some(owner) = owner(key) {
+                *by_owner.entry(owner).or_insert(0_usize) += 1;
+            }
+            *by_node.entry(key.node).or_insert(0_usize) += 1;
+        }
+        let mut outputs_of = HashMap::new();
+        for (key, _) in derived.bodies().iter().filter(|(_, body)| body.consumed_by.is_none()) {
+            *outputs_of.entry(key.node).or_insert(0_usize) += 1;
+        }
         for key in written {
             let Some(FeatureKind::Instance(instance)) = doc.node(key.node).map(|node| &node.kind) else { continue };
-            let of_source = written.iter().filter(|other| owner(other) == Some(instance.source)).count();
-            let of_clone = written.iter().filter(|other| other.node == key.node).count();
-            let outputs = derived.bodies().iter().filter(|(other, body)| other.node == key.node && body.consumed_by.is_none()).count();
+            let of_source = by_owner.get(&instance.source).copied().unwrap_or(0);
+            let of_clone = by_node.get(&key.node).copied().unwrap_or(0);
+            let outputs = outputs_of.get(&key.node).copied().unwrap_or(0);
             if of_source == 0 || (of_source == 1 && of_clone == 1 && outputs == 1) {
                 continue;
             }
@@ -336,10 +355,20 @@ impl Session {
         // F-093: the meshes the file is laid from, by item, for the formats whose triangles share points by index
         let joins = matches!(format, ExportFormat::Obj | ExportFormat::ThreeMf | ExportFormat::Glb);
         let mut pieces: Vec<Option<MeshPiece>> = Vec::new();
+        // The first row of each body and the first repeat of each body, taken once: a search of either per written body
+        // would cost the square of their number.
+        let mut row_of = HashMap::new();
+        for row in &all {
+            row_of.entry(row.body_id()).or_insert(row);
+        }
+        let mut repeat_of = HashMap::new();
+        for repeat in &repeats {
+            repeat_of.entry(repeat.body).or_insert(repeat);
+        }
         for item in &set.items {
-            let body = all
-                .iter()
-                .find(|row| row.body_id() == BodyId::from(item.body))
+            let body = row_of
+                .get(&BodyId::from(item.body))
+                .copied()
                 .ok_or_else(|| Error::Internal(format!("exported body {} is not a current body", BodyId::from(item.body))))?;
             let fate = fate(mesh, item.shape);
             if let Fate::LeftOut(reason) = fate {
@@ -392,7 +421,7 @@ impl Session {
             let doc = read.doc();
             let part_colour = |owner| doc.colours().parts.get(&owner).map(|rgb| [rgb.r, rgb.g, rgb.b]);
             let mut color_rgb = if report.colors { part_colour(item.owner) } else { Some(body.color_rgb) };
-            if let Some(repeat) = repeats.iter().find(|repeat| repeat.body == item.body) {
+            if let Some(repeat) = repeat_of.get(&item.body).copied() {
                 let source_colour = part_colour(repeat.of_owner);
                 let mut lost = Vec::new();
                 if source_colour != color_rgb {

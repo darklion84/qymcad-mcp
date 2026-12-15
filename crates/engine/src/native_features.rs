@@ -24,6 +24,11 @@ pub(crate) fn extrude_down(value: f64, creation: bool) -> Result<f64> {
 impl Session {
     pub(crate) fn require_current_body(&self, id: BodyId) -> Result<BodyKey> {
         let key = self.body_key(id)?;
+        self.require_unconsumed(key)
+    }
+
+    /// `key` itself, or the refusal for a body a later feature consumed.
+    pub(crate) fn require_unconsumed(&self, key: BodyKey) -> Result<BodyKey> {
         if self.native.read().derived().body(key).is_some_and(|body| body.consumed_by.is_some()) {
             let current = self
                 .current_body_for(self.native.read().context().active())

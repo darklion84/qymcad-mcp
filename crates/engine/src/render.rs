@@ -18,6 +18,7 @@ use qymcad_view::{orbit_of, scene_extent, Camera, Projection, Scale, ScreenPoint
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashSet;
 
 /// A view direction. Orthographic; +Z is up in every side view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -108,7 +109,7 @@ impl Session {
         }
         let chosen = self.output_bodies(bodies, visible_only, "rendering")?;
         let palette = qymcad_scheme::light();
-        let wanted: Vec<BodyRef> = chosen.drawn.iter().map(|b| BodyRef::from(b.key)).collect();
+        let wanted: HashSet<BodyRef> = chosen.drawn.iter().map(|b| BodyRef::from(b.key)).collect();
         // The other bodies are put aside by view-state ticks, as the tree's eye does without touching the document.
         let hand: Vec<HandShown> = {
             let read = self.native.read();
@@ -120,9 +121,10 @@ impl Session {
         };
         let scene = self.with_scene_input(&hand, &palette, |input| qymcad_scene::scene_of(input, &mut SceneCache::default()));
         // The caption names what the scene holds, not what was asked for.
+        let in_scene: HashSet<ItemRef> = scene.items().iter().map(|item| item.item()).collect();
         let drawn: Vec<&crate::output_bodies::Chosen> =
-            chosen.drawn.iter().filter(|b| scene.items().iter().any(|item| item.item() == ItemRef::Body(b.key.into()))).collect();
-        if let Some(missing) = chosen.drawn.iter().find(|b| !drawn.iter().any(|d| d.key == b.key)) {
+            chosen.drawn.iter().filter(|b| in_scene.contains(&ItemRef::Body(b.key.into()))).collect();
+        if let Some(missing) = chosen.drawn.iter().find(|b| !in_scene.contains(&ItemRef::Body(b.key.into()))) {
             return Err(Error::Internal(format!("QymCAD did not draw body {}", missing.id)));
         }
         let whole = qymcad_raster::whole_scene(&scene).ok_or_else(|| Error::Invalid("the selected bodies have no display mesh".into()))?;
