@@ -16,7 +16,7 @@ replaced by marked JSON-text prefixes when cutting string values cannot meet the
 Retention runs on startup and removes only matching regular `qymcad-mcp-*.jsonl` files older than 30 days,
 then the oldest files above 200 previous logs, then the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB; servers already running can each add up to 256 MiB before the next start. A log whose advisory lock is held by a live process is
 not removed and is counted first against those limits; this needs a file system where the lock can be seen (a network mount such as NFS or
-SMB may not show it), a server that takes one (not an earlier release), and covers only the file written now, not a server's earlier files. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
+SMB may not show it), a server that takes one (not an earlier release) and a log this user may open (not another user's in a shared directory), and covers only the file written now, not a server's earlier files. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
 
 The log directory is created readable by the user only (mode 0700, missing parents too); the default directory is
 made so again on every start, while a directory named by `QYMCAD_MCP_LOG` that already exists is left as it is. Each

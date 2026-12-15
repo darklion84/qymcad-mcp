@@ -17,10 +17,11 @@ All notable changes to this project are documented here. The format follows
 - Log retention does not remove the log a live server is writing. Each server keeps an advisory lock on the file it
   writes (`flock`), and the retention at startup removes a log only while it holds the lock on it, so a log whose lock
   is held stays, whatever its age, and counts first against the limits of 200 files and 1 GiB; when live logs alone
-  pass a limit, every other log goes. This holds where the lock can be seen: a local file system. It does not cover
-  a network mount where the lock of another process may not be seen (NFS, SMB), a server of an earlier release (it
-  holds no lock), or the earlier files of a live server: only the file it writes now is locked, the rest are ordinary
-  logs. The 1 GiB is what a start leaves: each running server can add up to 256 MiB before the next one.
+  pass a limit, every other log goes. This holds where the lock can be seen: a local file system. It does not cover a
+  network mount where the lock of another process may not be seen (NFS, SMB), a server of an earlier release (it holds
+  no lock), a log of another user that this user may not open (a shared directory), or the earlier files of a live
+  server: only the file it writes now is locked, the rest are ordinary logs. The 1 GiB is what a start leaves: each
+  running server can add up to 256 MiB before the next one.
 - **Incompatible.** `topology` takes a `limit` of at most 10000 (faces, and as many edges); a larger value is
   refused before the body is read, with the bound in the message and in the description of the argument. A reply of
   more rows than that is more than a caller can read, and `faces_total`, `edges_total`, `faces_omitted` and

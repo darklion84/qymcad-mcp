@@ -102,4 +102,9 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
 - Retention leaves room for a full log of the starting server, 256 MiB (it left one file, 64 MiB). The 1 GiB is what
   a start leaves behind: every running server can add up to 256 MiB before the next start.
 - Not covered: a file system where the lock of another process may not be seen (NFS, SMB), a server of an earlier release
-  (it holds no lock), and a live server's earlier files (only the file written now is locked).
+  (it holds no lock), a live server's earlier files (only the file written now is locked), and a log that may not
+  be opened, such as another user's in a shared directory: it cannot be asked for its lock, and leaving it would let
+  the directory grow without bound, so it goes by age and size as every log did. The directory is meant for one user
+  (the server makes it with mode 0700).
+- A file of a process's window whose lock is held at the moment of its removal (the probe of a starting server) stays
+  until the log next goes on: for that while a process holds one file more than four.

@@ -215,7 +215,7 @@ Startup removes matching logs older than 30 days, then keeps at most 200 previou
 servers already running can each add up to 256 MiB before the next start.
 A log whose lock is held by a live server is not removed: it counts first against those limits, and if live logs alone
 pass them every other log goes and the live ones stay. This holds where the lock can be seen, a local file system; not
-on a network mount where it may not be (NFS, SMB), not for a server of an earlier release (no lock), and only the file a server writes now
+on a network mount where it may not be (NFS, SMB), not for a server of an earlier release (no lock), not for another user's log that may not be opened, and only the file a server writes now
 is locked, its earlier files are ordinary logs.
 See [ADR 0018](docs/adr/0018-call-log.md).
 

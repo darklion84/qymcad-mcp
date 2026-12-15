@@ -278,12 +278,17 @@ impl LogWriter {
             rollover.current = path.clone();
             rollover.stamp = stamp;
             rollover.kept.push_back(path);
+            let mut held = Vec::new();
             while rollover.kept.len() > KEPT_FILES {
                 if let Some(old) = rollover.kept.pop_front() {
-                    // Under its lock, as retention removes: the name could by now be another server's file.
-                    let _ = remove_unheld(&old);
+                    // Under its lock, as retention removes: the name could by now be another server's file. One whose
+                    // lock is held this moment (the probe of a starting server) is tried again when the log next goes on.
+                    if matches!(remove_unheld(&old), Ok(false)) {
+                        held.push(old);
+                    }
                 }
             }
+            held.into_iter().rev().for_each(|old| rollover.kept.push_front(old));
         }
         self.reserve = self.closing_reserve();
         true
@@ -1479,25 +1484,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(at, stamp + Duration::from_secs(1), "the log takes the next name");
-        let next = temp.0.join(file_name(at, 7));
-        assert!(held(&next), "and holds the lock of the file it goes on with");
+        assert!(taken.exists(), "the file whose lock is held is left to its holder");
+        assert!(held(&temp.0.join(file_name(at, 7))), "and the log holds the lock of the file it goes on with");
         drop(file);
-        assert!(!held(&next));
     }
 
+    /// The logs that are let go here never had a lock: whether a lock was let go is asked in a child process, since a
+    /// process started by another test holds copies of this one's open files for a moment.
     #[test]
     fn a_log_that_may_not_be_written_is_still_asked_for_its_lock_and_removed_when_free() {
         use std::os::unix::fs::PermissionsExt;
         let temp = TempDir::new();
-        let path = temp.0.join("qymcad-mcp-readonly.jsonl");
-        let (writer, _) = create_file(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(held(&path), "a read-only log of a live writer is live");
-        assert!(!remove_unheld(&path).unwrap());
+        let live = temp.0.join("qymcad-mcp-live.jsonl");
+        let (writer, _) = create_file(&live).unwrap();
+        fs::set_permissions(&live, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(held(&live), "a read-only log of a live writer is live");
+        assert!(!remove_unheld(&live).unwrap());
+        assert!(live.exists());
         drop(writer);
-        assert!(!held(&path));
-        assert!(remove_unheld(&path).unwrap(), "retention removes a read-only log, as it did before there was a lock");
-        assert!(!path.exists());
+        let readonly = temp.0.join("qymcad-mcp-readonly.jsonl");
+        fs::write(&readonly, b"{}\n").unwrap();
+        fs::set_permissions(&readonly, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(!held(&readonly));
+        assert!(remove_unheld(&readonly).unwrap(), "retention removes a read-only log, as it did before there was a lock");
+        assert!(!readonly.exists());
         // No bit at all: it cannot be opened (unless the tests run as root), and goes all the same.
         let closed = temp.0.join("qymcad-mcp-closed.jsonl");
         fs::write(&closed, b"{}\n").unwrap();
@@ -1505,6 +1515,36 @@ mod tests {
         assert!(!held(&closed));
         assert!(remove_unheld(&closed).unwrap());
         assert!(!closed.exists());
+    }
+
+    #[test]
+    fn a_file_of_the_window_whose_lock_is_held_is_removed_when_the_log_next_goes_on() {
+        let temp = TempDir::new();
+        let directory = temp.0.join("logs");
+        let log = small_log(&directory, 2048);
+        let (mut probe_at, mut probes, mut most) = (None, Vec::new(), 0);
+        for call in 0..240 {
+            assert!(log.record(json!({"kind": "call", "n": call, "pad": "p".repeat(300)})));
+            let files = log_files(&directory);
+            // Hold the first file after the first, as the probe of a starting server would for a moment.
+            if files.len() == 3 && probe_at.is_none() {
+                let probe = probe(&files[1]).unwrap();
+                // A process another test starts may hold a copy of the writer's old handle for a moment.
+                assert!((0..1000).any(|_| probe.try_lock().is_ok() || {
+                    std::thread::sleep(Duration::from_millis(1));
+                    false
+                }));
+                probes.push(probe);
+                probe_at = Some(call);
+            }
+            if probe_at.is_some_and(|at| call == at + 80) {
+                assert_eq!(files.len(), 2 + KEPT_FILES, "the held file stays, and only it: {files:?}");
+                probes.clear();
+            }
+            most = most.max(files.len());
+        }
+        assert_eq!(most, 2 + KEPT_FILES, "a held file adds one to the window while it is held");
+        assert_eq!(log_files(&directory).len(), 1 + KEPT_FILES, "and is removed when the log goes on after it is let go");
     }
 
     #[test]
