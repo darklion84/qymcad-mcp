@@ -176,11 +176,12 @@ impl KernelSession for Remembering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qymcad_math::Length;
-    use qymcad_mesh::Mesh;
+    use qymcad_math::{Length, Point3};
+    use qymcad_mesh::{FaceTriangles, Mesh, Triangle, TriangleIndex};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A kernel that counts its export meshes and may run something while it makes one.
+    /// A kernel that counts its export meshes and may run something while it makes one. Each mesh is its own: one
+    /// triangle as wide as the count, on a face named by the count.
     #[derive(Default)]
     struct Counting {
         made: Arc<AtomicUsize>,
@@ -189,11 +190,15 @@ mod tests {
 
     impl KernelSession for Counting {
         fn ask(&self, _: &Question) -> Result<Answer, KernelRefusal> {
-            self.made.fetch_add(1, Ordering::Relaxed);
+            let made = self.made.fetch_add(1, Ordering::Relaxed) as u64 + 1;
             if let Some(run) = self.meanwhile.lock().unwrap().take() {
                 run();
             }
-            Ok(Answer::ExportMesh(Built::new(Mesh::default(), Vec::new(), Vec::new()).unwrap()))
+            let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+            let corners = vec![point(0.0, 0.0), point(made as f64, 0.0), point(0.0, 1.0)];
+            let mesh = Mesh::new(corners, vec![Triangle::from([0, 1, 2])]).unwrap();
+            let face = FaceTriangles { name: NameId::from_bits(made), triangles: vec![TriangleIndex::new(0)] };
+            Ok(Answer::ExportMesh(Built::new(mesh, vec![face], Vec::new()).unwrap()))
         }
         fn quality(&self) -> GeomQuality {
             unimplemented!()
@@ -243,6 +248,11 @@ mod tests {
         Question::ExportMesh { body: BodyKey::from_bits(body), deflection: Length::mm(0.2) }
     }
 
+    fn built(answer: Answer) -> Built<NameId> {
+        let Answer::ExportMesh(built) = answer else { panic!("not an export mesh: {answer:?}") };
+        built
+    }
+
     #[test]
     fn an_answer_is_kept_while_the_app_writes_and_given_once() {
         let (kernel, meshes, made) = remembering();
@@ -251,15 +261,16 @@ mod tests {
         kernel.ask(&mesh_of(1)).unwrap();
         assert_eq!(made(), 2, "nothing is kept outside an export");
         let kept = meshes.keeping();
-        kernel.ask(&mesh_of(1)).unwrap();
+        let for_the_app = built(kernel.ask(&mesh_of(1)).unwrap());
         assert_eq!(made(), 3);
         kept.give();
         kernel.ask(&mesh_of(2)).unwrap();
         assert_eq!(made(), 4, "another body is the kernel's");
         kernel.ask(&Question::ExportMesh { body: BodyKey::from_bits(1), deflection: Length::mm(0.05) }).unwrap();
         assert_eq!(made(), 5, "another deflection is the kernel's");
-        kernel.ask(&mesh_of(1)).unwrap();
+        let given = built(kernel.ask(&mesh_of(1)).unwrap());
         assert_eq!(made(), 5, "the kept answer is given");
+        assert_eq!(given, for_the_app, "whole: the mesh and its faces");
         kernel.ask(&mesh_of(1)).unwrap();
         assert_eq!(made(), 6, "and given once");
         drop(kept);
@@ -278,6 +289,22 @@ mod tests {
         next.give();
         kernel.ask(&mesh_of(1)).unwrap();
         assert_eq!(made.load(Ordering::Relaxed), 2, "the next export does not see it");
+    }
+
+    /// An export refused after the app wrote ends while giving, with answers the server never asked for.
+    #[test]
+    fn nothing_kept_outlives_an_export_that_ends_while_giving() {
+        let (kernel, meshes, made) = remembering();
+        let kept = meshes.keeping();
+        kernel.ask(&mesh_of(1)).unwrap();
+        kernel.ask(&mesh_of(2)).unwrap();
+        kept.give();
+        kernel.ask(&mesh_of(1)).unwrap();
+        assert!(matches!(&*meshes.phase(), Phase::Giving(kept) if kept.len() == 1));
+        drop(kept);
+        assert!(matches!(*meshes.phase(), Phase::Off));
+        kernel.ask(&mesh_of(2)).unwrap();
+        assert_eq!(made.load(Ordering::Relaxed), 3, "the answer left is not given later");
     }
 
     /// A question asked in one export and answered when the next one keeps is not kept for the next.

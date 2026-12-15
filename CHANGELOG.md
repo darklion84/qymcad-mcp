@@ -5,12 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
-- Notes on 0.2.0-dev.20261211.2, after a second review; no call answers differently. A clone written beside its
+- Notes on 0.2.0-dev.20261211.2, after a second review; no tool call answers differently. A clone written beside its
   source was meshed once before that release and still is (the app writes it as its source placed again, so only
   the server asks for it); "every exact body twice" below holds for the other exact bodies. The times given there
-  and in the description of `quality` are measurements on one machine (macOS arm64): those of radius 160 mm are of
-  the kernel's call alone, those of radius 500 mm of a whole export. The copy of a kept mesh is made outside the
-  lock, and the tests name which body the kernel meshed and for whom.
+  and in the description of `quality` are measurements on one machine (macOS arm64): those below (spheres of radius
+  40 and 80 mm at `max`) and those of radius 500 mm are of a whole export, those of radius 160 mm of the kernel's
+  call alone. The copy of a kept mesh is made outside the lock, and the tests name which body the kernel meshed and
+  for whom.
 
 ## 0.2.0-dev.20261211.2 — a mesh export meshes each body once
 

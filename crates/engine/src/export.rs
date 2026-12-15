@@ -1207,10 +1207,15 @@ mod joined_tests {
         let bodies: Vec<_> = s.result_bodies().iter().map(|b| s.body_key(b.body_id()).unwrap().kernel().unwrap()).collect();
         let clone = *bodies.iter().find(|body| **body != source).unwrap();
         let meshed = |s: &Session| s.export_meshes.meshed.lock().unwrap().clone();
+        for format in [ExportFormat::Stl, ExportFormat::Obj, ExportFormat::Glb, ExportFormat::ThreeMf] {
+            s.export_meshes.meshed.lock().unwrap().clear();
+            let path = crate::test_scratch::path(&format!("clone-once.{}", format.extensions()[0]));
+            let report = s.export_visible(format, &path, Quality::Draft, None, false).unwrap();
+            assert_eq!((report.bodies.len(), report.triangles), (2, Some(24)), "{format:?}");
+            let expected = [(source, true), (clone, false)];
+            assert_eq!(meshed(&s), expected, "{format:?}: the source for the app, the clone for the server");
+        }
         let path = crate::test_scratch::path("clone-once.3mf");
-        let report = s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap();
-        assert_eq!((report.bodies.len(), report.triangles), (2, Some(24)));
-        assert_eq!(meshed(&s), [(source, true), (clone, false)], "the source for the app, the clone for the server");
         MISLAY.with(|flag| flag.set(true));
         let error = s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap_err().to_string();
         assert!(error.contains("could not lay the file as QymCAD did"), "{error}");
