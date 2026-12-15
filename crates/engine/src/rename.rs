@@ -9,24 +9,29 @@ use qymcad_doc::{AnyId, ComponentKind, ItemRef, Name};
 use serde::Serialize;
 use serde_json::json;
 
-/// Whether a name may not hold `c`: a control character, or one that reorders or hides text, which a label shows as
-/// something other than what it holds (U+202E turns the text after it around; U+200B and U+FEFF show nothing). The
-/// bidirectional controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069; the invisible U+00AD, U+200B,
-/// U+2060-U+2064, U+FEFF, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. U+200C and U+200D stay: Persian, the Indic
-/// scripts and emoji need them. The one rule of every name the server is given (a name that comes from a file is not
-/// held to it).
+/// Whether a name may not hold `c`: a control character, or one that reorders, breaks or hides text, which a label
+/// shows as something other than what it holds (U+202E turns the text after it around; U+200B and U+FEFF show nothing).
+/// The bidirectional controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069; the line and paragraph
+/// separators U+2028 and U+2029; the invisible U+00AD, U+115F, U+1160, U+180E, U+200B, U+2060-U+2064, U+3164, U+FEFF,
+/// U+FFA0, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. U+200C and U+200D stay: Persian, the Indic scripts and emoji
+/// need them. The one rule of every name the server is given (a name that comes from a file is not held to it).
 pub fn refused_in_name(c: char) -> bool {
     c.is_control()
         || matches!(
             u32::from(c),
             0xAD | 0x61C
+                | 0x115F
+                | 0x1160
+                | 0x180E
                 | 0x200B
                 | 0x200E
                 | 0x200F
-                | 0x202A..=0x202E
+                | 0x2028..=0x202E
                 | 0x2060..=0x2064
                 | 0x2066..=0x2069
+                | 0x3164
                 | 0xFEFF
+                | 0xFFA0
                 | 0xFFF9..=0xFFFB
                 | 0xE0001
                 | 0xE0020..=0xE007F
@@ -217,12 +222,16 @@ mod name_tests {
         let listed = [
             (0xAD, 0xAD),
             (0x61C, 0x61C),
+            (0x115F, 0x1160),
+            (0x180E, 0x180E),
             (0x200B, 0x200B),
             (0x200E, 0x200F),
-            (0x202A, 0x202E),
+            (0x2028, 0x202E),
             (0x2060, 0x2064),
             (0x2066, 0x2069),
+            (0x3164, 0x3164),
             (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
             (0xFFF9, 0xFFFB),
             (0xE0001, 0xE0001),
             (0xE0020, 0xE007F),

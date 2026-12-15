@@ -119,7 +119,7 @@ fn names_have_one_rule_in_every_tool() {
         // `param_delete` names what is there (R11-6); every other `name` is created or set.
         if let Some(name) = tool["inputSchema"]["properties"].get("name").filter(|_| tool["name"] != "param_delete") {
             named += 1;
-            assert!(name["description"].as_str().unwrap_or_default().contains("At most 256 chars, no control chars."), "{}", tool["name"]);
+            assert!(name["description"].as_str().unwrap_or_default().contains("Max 256 chars; no control/hidden."), "{}", tool["name"]);
         }
     }
     assert!(named > 20, "{named} tools take a name");

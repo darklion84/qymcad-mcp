@@ -219,7 +219,7 @@ Set a native sketch, feature or sketch-item driving dimension's value/formula an
   "description": "Atomic dimension value/formula and name edit.",
   "properties": {
     "name": {
-      "description": "Case-sensitive sketch/feature driver name; empty clears the name. At least value or name is required. At most 256 chars, no control chars.",
+      "description": "Case-sensitive sketch/feature driver name; empty clears the name. At least value or name is required. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -266,7 +266,7 @@ Create or change a named parameter and rebuild everything that depends on it. Us
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Parameter name: letters, digits, `_`, starting with a letter. Case-sensitive (`H` and `h` are different names; a\nnew name differing from an existing one only by case is refused). At most 256 chars, no control chars.",
+      "description": "Parameter name: letters, digits, `_`, starting with a letter. Case-sensitive (`H` and `h` are different names; a\nnew name differing from an existing one only by case is refused). Max 256 chars; no control/hidden.",
       "type": "string"
     },
     "value": {
@@ -396,7 +396,7 @@ Create an empty sketch on a plane: "XY", "XZ", "YZ", {"plane": <datum plane>} or
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Name to refer to the sketch later. Names interpreted as numeric ids are refused. At most 256 chars, no control chars.",
+      "description": "Name to refer to the sketch later. Names interpreted as numeric ids are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -2898,7 +2898,7 @@ Import DXF or SVG curves into an editable native sketch. Files larger than 16 Mi
       "description": "Import format: dxf, svg, or auto. Auto uses the file extension; `.svgz` is SVG."
     },
     "name": {
-      "description": "Optional sketch name. At most 256 chars, no control chars.",
+      "description": "Optional sketch name. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3053,7 +3053,7 @@ Translate or rotate a body using native Move. Give at least one of dx/dy/dz (par
       "description": "Incremental translation along part Z, mm (number or expression); omitted axes default to zero. Excludes rotation."
     },
     "name": {
-      "description": "Name for the native Move node; renames a reused node when supplied. Numeric-id names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the native Move node; renames a reused node when supplied. Numeric-id names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3184,7 +3184,7 @@ Create a datum plane offset from a base or datum plane, with optional native Til
       "description": "Offset distance, mm (number or expression), finite within ±100000: toward +Z from XY, +Y from XZ, +X from YZ, or along a datum base's current (tilted) normal. Applied before this plane's own tilt."
     },
     "name": {
-      "description": "Name for the new datum plane (timeline node), usable instead of its id later. Default: QymCAD's generic name. Names interpreted as numeric ids are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new datum plane (timeline node), usable instead of its id later. Default: QymCAD's generic name. Names interpreted as numeric ids are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3338,7 +3338,7 @@ Extrude sketch contours: add material (the first add creates the part's body), c
       "description": "Distance, mm (number or expression). Not needed with `through`."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3534,7 +3534,7 @@ Revolve sketch contours about an axis in the sketch plane: add material (the fir
       "description": "normal (default): right-hand rule about the axis direction (about sketch_y on XY, +X turns towards −Z); \\\nreverse; symmetric (half each way)."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3724,7 +3724,7 @@ Sweep closed profile contours of a sketch along a path: a contour of another ske
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -3872,7 +3872,7 @@ Loft a solid (or, with surface and op new_body, a sheet) through closed section 
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4018,7 +4018,7 @@ Round edges of a body. `edges` is a selection: ids from topology, or a descripti
       "description": "Existing Fillet feature id/name to re-pick. With this set, `edges` is required and all other value fields are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4180,7 +4180,7 @@ Bevel edges of a body: `dist` alone is symmetric; `d2` gives Two distances; `ang
       "type": "boolean"
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4404,7 +4404,7 @@ Drill holes by planar `face` or `sketch` (exactly one): plain, counterbore or co
       "description": "plain (default), counterbore (dia2 × depth2 at the face), countersink (cone from dia2 at the face down to\nthe diameter over depth2)."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4551,7 +4551,7 @@ Hollow a solid with walls of `thickness`, removing `open_faces` (a sheet is refu
       "description": "Existing Shell feature id/name to re-pick. With this set, `body`, `thickness`, `side` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4695,7 +4695,7 @@ Move one planar face along its outward normal by `dist` (negative = into the bod
       "description": "Existing PushFace feature id/name to re-pick. With this set, `body`, `dist` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4799,7 +4799,7 @@ Tilt faces by `angle` about a planar neutral face using native Draft, as the app
       ]
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -4918,7 +4918,7 @@ Grow a plate of `thickness` on one face (planar or curved) outward along its nor
       "description": "Existing Thicken feature id/name to re-pick. With this set, `body`, `thickness` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused; not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5008,7 +5008,7 @@ Remove a non-empty set of faces and heal the body using native RemoveFace. Selec
       "description": "Existing RemoveFace feature id/name to re-pick instead of creating a node. The whole face set is replaced."
     },
     "name": {
-      "description": "Name for a new RemoveFace feature. Ignored when re-picking. At most 256 chars, no control chars.",
+      "description": "Name for a new RemoveFace feature. Ignored when re-picking. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5087,7 +5087,7 @@ Copy faces of a body into a NEW SHEET body (an open surface, sheet:true, volume 
       "description": "Existing Copy faces feature id/name to re-pick. With this set, `body` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5184,7 +5184,7 @@ Move faces of a body (solid or sheet) along their normals into a NEW SHEET body,
       "description": "Existing Offset surface feature id/name to re-pick. With this set, `body`, `distance` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5271,7 +5271,7 @@ Replace faces of a solid with a sheet that closes them, as the app's Replace fac
       "description": "Existing Replace face feature id/name to re-pick: give `faces` and/or `surface`. With this set, `body` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5329,7 +5329,7 @@ Join two or more sheet bodies into ONE body, as the app's Stitch. Every part is 
       "description": "Existing Stitch feature id/name to re-pick. With this set, `tolerance` and `name` are refused."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not accepted with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5413,7 +5413,7 @@ Cut a SHEET by a body and keep one piece, as the app's Trim: the piece nearest `
       ]
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5520,7 +5520,7 @@ Span a surface over boundary edges into a NEW one-face SHEET, as the app's Patch
       ]
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. Not with `feature`. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Not with `feature`. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5635,7 +5635,7 @@ Copy the WHOLE body `count` times along (dx, dy, dz), optionally also along a `s
       "description": "Step along Z between copies, mm (number or expression; default 0)."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5751,7 +5751,7 @@ Copy the WHOLE body `count` times about an axis (default Part Z), including all 
       "description": "Number of copies including the original (number or expression). At most 1000 copies per array in total\n(all directions multiplied), also when a parameter edit changes it."
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5875,7 +5875,7 @@ Mirror the whole body about a base plane, a datum plane or a planar face; `keep`
       "type": "boolean"
     },
     "name": {
-      "description": "Name for the new feature, usable as its id; numeric names are refused. At most 256 chars, no control chars.",
+      "description": "Name for the new feature, usable as its id; numeric names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -5990,7 +5990,7 @@ Create a datum point, as the app's Datum point command does: by coordinates `at`
       ]
     },
     "name": {
-      "description": "Name for the point (timeline node and the app's tree row), usable instead of its id later. At most 256 chars, no control chars.",
+      "description": "Name for the point (timeline node and the app's tree row), usable instead of its id later. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -6143,7 +6143,7 @@ Create a datum axis, as the app's Datum axis command does. Exactly one of: `edge
       "description": "A cylindrical or conical face of the active Part's body (its last solid): the axis follows the face."
     },
     "name": {
-      "description": "Name for the axis (timeline node and the app's tree row), usable instead of its id later. At most 256 chars, no control chars.",
+      "description": "Name for the axis (timeline node and the app's tree row), usable instead of its id later. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -6705,7 +6705,7 @@ Cut a native parametric thread from exactly one circular rim of the current stoc
       "description": "Required thread length, mm (number or expression), within the selected cylindrical stock span."
     },
     "name": {
-      "description": "Name of the new thread feature/body, usable instead of its id later. Names interpreted as numeric ids are refused. At most 256 chars, no control chars.",
+      "description": "Name of the new thread feature/body, usable instead of its id later. Names interpreted as numeric ids are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -6824,7 +6824,7 @@ Apply a native parametric boolean between two distinct current bodies in the sam
       "description": "Current tool body B, by id or name. Both inputs are consumed by the result."
     },
     "name": {
-      "description": "Timeline feature name; numeric-looking names are refused. At most 256 chars, no control chars.",
+      "description": "Timeline feature name; numeric-looking names are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -6985,7 +6985,7 @@ Split one body into separate bodies using a base plane, datum plane or planar fa
       "description": "Source body id or name. Default: the current unconsumed body. Use an explicit body after a split."
     },
     "name": {
-      "description": "Split feature name, also used as the prefix for default native piece names. Names interpreted as numeric ids are refused. At most 256 chars, no control chars.",
+      "description": "Split feature name, also used as the prefix for default native piece names. Names interpreted as numeric ids are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -7122,7 +7122,7 @@ Split faces, as the app's Split faces command: cut the faces of a body along a p
       "description": "Body to cut, by id or name. Default: the current unconsumed body of the active Part."
     },
     "name": {
-      "description": "Name of the Split faces feature; names interpreted as numeric ids are refused. At most 256 chars, no control chars.",
+      "description": "Name of the Split faces feature; names interpreted as numeric ids are refused. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -7154,7 +7154,7 @@ Import exact STEP or IGES solids as QymCAD parts using the file's component tree
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Optional import group/part name; empty or blank means the file's name. Numeric-looking names and leading/trailing whitespace are refused; internal spaces are allowed. At most 256 chars, no control chars.",
+      "description": "Optional import group/part name; empty or blank means the file's name. Numeric-looking names and leading/trailing whitespace are refused; internal spaces are allowed. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -7228,7 +7228,7 @@ Import STL, OBJ, PLY, glTF/GLB, 3MF or AMF as native mesh pieces using the app's
       "description": "Format, or `auto` to use the exact extension rule. Explicit formats must agree with the extension."
     },
     "name": {
-      "description": "Optional import group name. At most 256 chars, no control chars.",
+      "description": "Optional import group name. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -7316,7 +7316,7 @@ Recognise an imported mesh body as a closed B-rep solid. Exact mode uses the app
       "description": "Recognition mode. Exact is the default; polyhedron preserves the faceted mesh."
     },
     "name": {
-      "description": "Optional name for the recognised feature and body. At most 256 chars, no control chars.",
+      "description": "Optional name for the recognised feature and body. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -7886,7 +7886,7 @@ Rename exactly one native feature, sketch, body or Part label without rebuilding
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "New label: Unicode controls and numeric ids are refused; surrounding whitespace is trimmed. Case and localisation keys are retained. Duplicates are allowed. At most 256 chars, no control chars.",
+      "description": "New label: Unicode controls and numeric ids are refused; surrounding whitespace is trimmed. Case and localisation keys are retained. Duplicates are allowed. Max 256 chars; no control/hidden.",
       "type": "string"
     },
     "target": {
@@ -7978,7 +7978,7 @@ Create and activate a native multi-body Part directly under the root Assembly. T
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Name of the new root-child Part. Creates and activates a fresh Part; use rename for the initial Part. At most 256 chars, no control chars.",
+      "description": "Name of the new root-child Part. Creates and activates a fresh Part; use rename for the initial Part. Max 256 chars; no control/hidden.",
       "type": "string"
     }
   },
@@ -8413,7 +8413,7 @@ Create a native Rigid or Slider between exactly one current planar face on each 
       "description": "align aligns connector frames (a Revolute's B edge frame lands on A's, so the Part snaps onto the hinge);\nas_built captures the existing relative pose before the first solve (a Revolute then needs collinear edges)."
     },
     "name": {
-      "description": "Refused: QymCAD 0.2 names joints itself (\"Slider 1\"); use the returned id or name. At most 256 chars, no control chars.",
+      "description": "Refused: QymCAD 0.2 names joints itself (\"Slider 1\"); use the returned id or name. Max 256 chars; no control/hidden.",
       "type": [
         "string",
         "null"
@@ -8678,7 +8678,7 @@ The app's tree action Make a clone: a new root-child Part whose one native PartI
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Required name of the new root-child Part; must differ from every existing component name. At most 256 chars, no control chars.",
+      "description": "Required name of the new root-child Part; must differ from every existing component name. Max 256 chars; no control/hidden.",
       "type": "string"
     },
     "rotation": {
@@ -8775,7 +8775,7 @@ The app's tree Copy then Paste here of a Part: a deep copy of every body with an
   "additionalProperties": false,
   "properties": {
     "name": {
-      "description": "Required name of the new root-child Part; must differ from every existing component name. At most 256 chars, no control chars.",
+      "description": "Required name of the new root-child Part; must differ from every existing component name. Max 256 chars; no control/hidden.",
       "type": "string"
     },
     "rotation": {

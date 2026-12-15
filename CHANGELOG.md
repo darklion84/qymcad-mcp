@@ -49,8 +49,11 @@ All notable changes to this project are documented here. The format follows
   function (`rename::refused_in_name`): the `name` of any tool, `piece_names`, `dimension_name`, the new name of
   `param_set`, `rename`, the names of an import, a sketch and a Part. The refusal says "control characters or
   characters that reorder or hide text"; U+200C and U+200D stay, since Persian, the Indic scripts and emoji need them.
-  Names already in a file or in a mesh are not checked and open as before. The flags of England, Scotland and Wales
-  (emoji tag sequences) hold U+E0020-U+E007F and are refused too.
+  Names already in a file or in a mesh are not checked and open as before, but sending such a name back is refused
+  even when it is the object's own (a `rename` to the same name was a no-op). The flags of England, Scotland and
+  Wales (emoji tag sequences) hold U+E0020-U+E007F and are refused too, and so are the line and paragraph separators
+  U+2028 and U+2029 and the fillers U+115F, U+1160, U+180E, U+3164 and U+FFA0. The schemas say it shortly ("no
+  control/hidden"), within the size budget of `tools/list`.
 - `undo` returns `undone.arguments` as `null` when the call's arguments were more than 256 KiB of JSON text; the tool
   and the label are still returned, and the call is undone as any other. The undo history kept every call's arguments
   whole, and a message may be 8 MiB, so 16 groups could hold 128 MiB only to show them again; now at most 4 MiB. The
@@ -60,9 +63,10 @@ All notable changes to this project are documented here. The format follows
   clone by a search of the nodes before it and now takes it from an index kept as the nodes are walked (1,000 clones
   after 1,000 other bodies asked 1,001,000 questions of the nodes, now 1,001). The node found, for every input, is the
   same. The app's own writer searches the same way and is not changed.
-- `topology` and the mesh formats of `export` (the reads that ask the kernel through `ask_body`) pause 2 ms between two rounds while the
-  kernel answers "not ready" or "busy", as `refresh_volumes` does, instead of asking again at once for up to 30 s.
-  The answers and the refusals are the same.
+- Every read that asks the kernel through `ask_body` (`topology`, selections, joints, `recognise`, the checks after an
+  edit, the mesh formats of `export`) pauses 2 ms between two rounds while the kernel answers "not ready" or "busy",
+  as `refresh_volumes` does, instead of asking again at once for up to 30 s. The answers and the refusals are the
+  same.
 - Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
   parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
   a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line

@@ -167,7 +167,7 @@ pub fn listed(what: &str, len: usize) -> Result<(), String> {
 pub const MAX_NAME_CHARS: usize = 256;
 
 /// What every tool says of its `name` argument; [`name_argument`] holds every tool to it.
-pub const NAME_RULE: &str = "At most 256 chars, no control chars.";
+pub const NAME_RULE: &str = "Max 256 chars; no control/hidden.";
 
 /// Tools whose `name` refers to what is already there rather than creating or setting a name (R11-6): a parameter of
 /// a file written by the app may have any name. `param_set` holds a NEW parameter's name to the rule itself.
