@@ -26,6 +26,3 @@ a path check.
 - Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
   is at most 8 MiB).
 - A name may hold format characters (U+202E, U+200B): `char::is_control` does not count them.
-- The call log stops at 64 MiB per file with one `log_limit` record; later calls of that process leave no record.
-- Log retention counts the logs of live servers started in parallel as old: past 200 files or 1 GiB, the log of a
-  live but quiet server can be removed while it still writes to it.

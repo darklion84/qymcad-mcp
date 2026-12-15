@@ -74,3 +74,14 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   replay archive. After a write failure or size limit, later calls have no log records.
 - The logging module belongs to `crates/mcp`; QymCAD API calls remain entirely inside `crates/engine`.
   Timestamp, truncation, image-redaction and retention selection are pure functions with unit coverage; I/O is thin.
+
+## Update (round C2)
+- A file at its 64 MiB limit no longer ends the log: it is closed with a `log_continues` record naming the next file
+  (`qymcad-mcp-<UTC time>-<pid>.jsonl`, the time a second or more after the file before, so the names sort in the order
+  written and fit the first's form), and the process writes on in it, which starts with a `log_continued` record. The
+  path announced at start stays the first file's. Only when the next file cannot be opened does the log stop, with the
+  `log_limit` record above.
+- Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created. Retention skips a log it
+  cannot lock and counts it first against 200 files and 1 GiB: a live server's log is never removed, and live logs
+  alone can exceed the limits. Only a lock refused as held marks a live log: where a file cannot be locked at all,
+  retention removes by age and size alone, as before, so the directory stays bounded.

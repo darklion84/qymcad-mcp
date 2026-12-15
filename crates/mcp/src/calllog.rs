@@ -31,6 +31,29 @@ struct LogWriter {
     file: Option<File>,
     bytes: u64,
     limit: u64,
+    /// Where the log goes on when the file is full; none: it stops there.
+    rollover: Option<Rollover>,
+    /// Bytes kept free at the end of the file for the line that closes it.
+    reserve: u64,
+}
+
+/// The files of one process. Each name is later than the one before, so that they sort in the order written, and has
+/// the form of the first (`file_name`), so that anything that reads a log's name reads these too.
+struct Rollover {
+    directory: PathBuf,
+    pid: u32,
+    first: PathBuf,
+    current: PathBuf,
+    /// The time in the current file's name.
+    stamp: SystemTime,
+}
+
+impl Rollover {
+    /// The next file: named for `now`, but never for a second not later than the current file's.
+    fn next(&self, now: SystemTime) -> (SystemTime, PathBuf) {
+        let stamp = now.max(self.stamp + Duration::from_secs(1));
+        (stamp, self.directory.join(file_name(stamp, self.pid)))
+    }
 }
 
 impl CallLog {
@@ -62,8 +85,9 @@ impl CallLog {
             };
             private_directory(&directory, own)?;
             prune(&directory, SystemTime::now());
-            let path = directory.join(file_name(SystemTime::now(), std::process::id()));
-            let log = open(path, FILE_LIMIT)?;
+            let stamp = SystemTime::now();
+            let path = directory.join(file_name(stamp, std::process::id()));
+            let log = open(path, FILE_LIMIT)?.with_rollover(stamp, std::process::id());
             if !log.record(start_record(app_note, log.path(), std::env::current_dir())) {
                 return Ok(None); // The writer already reported the failure once.
             }
@@ -83,15 +107,19 @@ impl CallLog {
     /// someone else's, is neither appended to nor taken over), never through a symbolic link at its path, and only a
     /// regular file (a FIFO there is not waited on).
     fn open(path: PathBuf, limit: u64) -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file =
-            OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+        let (file, bytes) = create_file(&path)?;
+        Ok(Self { path, writer: Arc::new(Mutex::new(LogWriter::new(file, bytes, limit))) })
+    }
+
+    /// Let the log go on in further files of this process when this one, named for `stamp`, is full.
+    fn with_rollover(self, stamp: SystemTime, pid: u32) -> Self {
+        {
+            let mut writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let directory = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            writer.rollover = Some(Rollover { directory, pid, first: self.path.clone(), current: self.path.clone(), stamp });
+            writer.reserve = writer.closing_reserve();
         }
-        let bytes = metadata.len();
-        Ok(Self { path, writer: Arc::new(Mutex::new(LogWriter { file: Some(file), bytes, limit })) })
+        self
     }
 
     /// File announced at startup; also usable when constructing client instructions.
@@ -139,30 +167,120 @@ impl CallLog {
 }
 
 impl LogWriter {
+    fn new(file: File, bytes: u64, limit: u64) -> Self {
+        let reserve = LOG_LIMIT_ENVELOPE_BYTES + u64::from(limit.checked_ilog10().unwrap_or(0) + 1);
+        Self { file: Some(file), bytes, limit, rollover: None, reserve }
+    }
+
+    /// Room for the longer of the two lines that can close a file: the one that names the next file (its name has
+    /// the width of every later name) and `log_limit`, which is the shorter.
+    fn closing_reserve(&self) -> u64 {
+        let Some(rollover) = &self.rollover else { return self.reserve };
+        closing_line(self.limit, &rollover.next(rollover.stamp).1).len() as u64
+    }
+
+    fn fits(&self, line: &[u8]) -> bool {
+        self.bytes.saturating_add(line.len() as u64).saturating_add(self.reserve) <= self.limit
+    }
+
     fn write(&mut self, line: &[u8]) -> bool {
+        if self.file.is_none() {
+            return false;
+        }
+        // Normal writes keep the room for the closing line; an existing append file may already be full.
+        if self.fits(line) || (self.continue_in_next_file() && self.fits(line)) {
+            return self.append(line);
+        }
+        self.stop_at_limit();
+        false
+    }
+
+    fn append(&mut self, line: &[u8]) -> bool {
         let Some(file) = self.file.as_mut() else { return false };
-        let reserved_bytes = LOG_LIMIT_ENVELOPE_BYTES + u64::from(self.limit.checked_ilog10().unwrap_or(0) + 1);
-        let at_limit = self.bytes.saturating_add(line.len() as u64).saturating_add(reserved_bytes) > self.limit;
-        let final_line = if at_limit { record_line(json!({"kind": "log_limit", "limit": self.limit})) } else { Vec::new() };
-        let writing = if at_limit { final_line.as_slice() } else { line };
-        // Reserve the final line on normal writes; an existing append file may already be full.
-        let result = if self.bytes.saturating_add(writing.len() as u64) <= self.limit { file.write_all(writing) } else { Ok(()) };
-        match result {
+        match file.write_all(line) {
+            Ok(()) => {
+                self.bytes += line.len() as u64;
+                true
+            }
             Err(error) => {
                 self.file = None;
                 note(&format!("qymcad-mcp: call log disabled: {error}"));
-            }
-            Ok(()) if at_limit => {
-                self.file = None;
-                note(&format!("qymcad-mcp: call log disabled: file limit ({} bytes)", self.limit));
-            }
-            Ok(()) => {
-                self.bytes += writing.len() as u64;
-                return true;
+                false
             }
         }
-        false
     }
+
+    /// The last line of a full file when no next file can be written.
+    fn stop_at_limit(&mut self) {
+        let Some(file) = self.file.as_mut() else { return };
+        let line = record_line(json!({"kind": "log_limit", "limit": self.limit}));
+        let result = if self.bytes.saturating_add(line.len() as u64) <= self.limit { file.write_all(&line) } else { Ok(()) };
+        self.file = None;
+        match result {
+            Err(error) => note(&format!("qymcad-mcp: call log disabled: {error}")),
+            Ok(()) => note(&format!("qymcad-mcp: call log disabled: file limit ({} bytes)", self.limit)),
+        }
+    }
+
+    /// Close the full file with a line that names the next one, and write on in that. The new file is opened first
+    /// and gets its first line before the old one is closed, so that a failure anywhere leaves the old file as it was
+    /// (for `stop_at_limit`) or, when the closing line cannot be written, the log disabled. False: not continued.
+    fn continue_in_next_file(&mut self) -> bool {
+        let Some(rollover) = self.rollover.as_ref() else { return false };
+        let (stamp, path) = rollover.next(SystemTime::now());
+        let (mut next, _) = match create_file(&path) {
+            Ok(created) => created,
+            Err(error) => {
+                note(&format!("qymcad-mcp: call log: next file not opened: {error}"));
+                return false;
+            }
+        };
+        let head = record_line(json!({
+            "kind": "log_continued", "previous": rollover.current.to_string_lossy(), "first": rollover.first.to_string_lossy(),
+        }));
+        let closing = closing_line(self.limit, &path);
+        let Some(file) = self.file.as_mut() else { return false };
+        if next.write_all(&head).is_err() || self.bytes.saturating_add(closing.len() as u64) > self.limit {
+            let _ = fs::remove_file(&path);
+            return false;
+        }
+        if let Err(error) = file.write_all(&closing) {
+            self.file = None;
+            note(&format!("qymcad-mcp: call log disabled: {error}"));
+            return false;
+        }
+        note(&format!("qymcad-mcp: call log continues: {}", path.display()));
+        self.file = Some(next);
+        self.bytes = head.len() as u64;
+        if let Some(rollover) = self.rollover.as_mut() {
+            rollover.current = path;
+            rollover.stamp = stamp;
+        }
+        self.reserve = self.closing_reserve();
+        true
+    }
+}
+
+/// The last line of a file that the log goes on from: it says where.
+fn closing_line(limit: u64, next: &Path) -> Vec<u8> {
+    record_line(json!({"kind": "log_continues", "limit": limit, "next": next.to_string_lossy()}))
+}
+
+/// Create a log file: new, readable by the user only, never through a symbolic link at its path, and only a regular
+/// file; returns its length. It is locked (advisory, as long as the file is open) so that `prune` can tell a log a
+/// live process writes. `prune` holds a lock for the moment it looks at a file, so a lock refused as held is waited
+/// for. On a file system without locks nothing is held and `prune` removes by age and size alone, as it always did.
+fn create_file(path: &Path) -> io::Result<(File, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other(format!("{} is not a regular file", path.display())));
+    }
+    if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+        let _ = file.lock();
+    }
+    Ok((file, metadata.len()))
 }
 
 fn start_record(app_note: &str, log_path: &Path, cwd: io::Result<PathBuf>) -> Value {
@@ -244,13 +362,15 @@ fn retention_name(name: &str) -> bool {
 const TOTAL_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// The logs to delete before a new one starts: every log older than 30 days, then the oldest beyond 200, then the
-/// oldest until the rest plus a full new file (`FILE_LIMIT`) fit in `TOTAL_LIMIT`. `files` are (name, mtime, bytes).
-fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime) -> Vec<String> {
+/// oldest until the rest plus a full new file (`FILE_LIMIT`) fit in `TOTAL_LIMIT`. `files` are (name, mtime, bytes) of
+/// the logs that may go; `live` is the count and bytes of those a live process holds, which stay and use up the limits
+/// first. When they alone pass a limit, every other log goes.
+fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime, live: (usize, u64)) -> Vec<String> {
     let mut candidates: Vec<_> = files.iter().filter(|(name, _, _)| retention_name(name)).collect();
     // Newest first: the walk keeps files until a limit is reached and deletes everything older. A future mtime
     // counts as now, so a skewed clock cannot pin a file ahead of the real newest logs.
     candidates.sort_by(|a, b| b.1.min(now).cmp(&a.1.min(now)).then_with(|| b.0.cmp(&a.0)));
-    let (mut kept, mut bytes, mut full) = (0usize, FILE_LIMIT, false);
+    let (mut kept, mut bytes, mut full) = (live.0, FILE_LIMIT.saturating_add(live.1), false);
     let mut deleted: Vec<String> = candidates
         .into_iter()
         .filter(|(_, mtime, size)| {
@@ -269,9 +389,18 @@ fn retention_selection(files: &[(String, SystemTime, u64)], now: SystemTime) -> 
     deleted
 }
 
+/// Whether a live process holds the log: each keeps an advisory lock on the file it writes, and a lock is released when
+/// the process ends, however it ends. A handle of this process conflicts too: a lock belongs to an open file. Only a
+/// lock refused as held says so: a file that cannot be opened or locked (no locks on its file system) is no live log,
+/// or every log there would stay for ever.
+fn held(path: &Path) -> bool {
+    matches!(File::open(path).map(|file| file.try_lock()), Ok(Err(fs::TryLockError::WouldBlock)))
+}
+
 fn prune(directory: &Path, now: SystemTime) {
     let mut failed = false;
     let mut files = Vec::new();
+    let mut live = (0usize, 0u64);
     match fs::read_dir(directory) {
         Ok(entries) => {
             for entry in entries {
@@ -283,6 +412,10 @@ fn prune(directory: &Path, now: SystemTime) {
                     let name = entry.file_name();
                     let Some(name) = name.to_str().filter(|name| retention_name(name)) else { return Ok(()) };
                     let metadata = entry.metadata()?;
+                    if held(&entry.path()) {
+                        live = (live.0 + 1, live.1.saturating_add(metadata.len()));
+                        return Ok(());
+                    }
                     files.push((name.to_owned(), metadata.modified()?, metadata.len()));
                     Ok(())
                 });
@@ -291,7 +424,7 @@ fn prune(directory: &Path, now: SystemTime) {
         }
         Err(_) => failed = true,
     }
-    for name in retention_selection(&files, now) {
+    for name in retention_selection(&files, now, live) {
         failed |= fs::remove_file(directory.join(name)).is_err();
     }
     if failed {
@@ -446,7 +579,7 @@ mod tests {
         if let Some(directory) = std::env::var_os(CHILD_DIR) {
             let log = CallLog::start_with(Ok(Some(PathBuf::from(directory))), true, "app note", |path, limit| {
                 fs::write(&path, "")?;
-                let writer = LogWriter { file: Some(File::open(&path)?), bytes: 0, limit };
+                let writer = LogWriter::new(File::open(&path)?, 0, limit);
                 Ok(CallLog { path, writer: Arc::new(Mutex::new(writer)) })
             });
             assert!(log.is_none(), "failed startup record must not return an active log");
@@ -613,13 +746,14 @@ mod tests {
         for i in 0..202 {
             files.push((format!("qymcad-mcp-{i:03}.jsonl"), now - MAX_AGE + Duration::from_secs(i), 1));
         }
-        let deleted = retention_selection(&files, now);
+        let deleted = retention_selection(&files, now, (0, 0));
         assert_eq!(deleted, ["qymcad-mcp-old.jsonl", "qymcad-mcp-000.jsonl", "qymcad-mcp-001.jsonl"]);
         let kept: Vec<_> = files.into_iter().filter(|(name, _, _)| !deleted.contains(name)).collect();
-        assert!(retention_selection(&kept, now).is_empty(), "200 existing files retained before new file is created");
+        assert!(retention_selection(&kept, now, (0, 0)).is_empty(), "200 existing files retained before new file is created");
         assert!(retention_selection(
             &[("qymcad-mcp-boundary.jsonl".into(), now - MAX_AGE, 1), ("qymcad-mcp-future.jsonl".into(), now + MAX_AGE, 1)],
-            now
+            now,
+            (0, 0)
         )
         .is_empty());
     }
@@ -629,7 +763,7 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(100 * 86400);
         // 20 full files (1.25 GiB): with room for the new one, the 15 newest fit in 1 GiB.
         let files: Vec<_> = (0..20).map(|i| (format!("qymcad-mcp-{i:02}.jsonl"), now - Duration::from_secs(100 - i), FILE_LIMIT)).collect();
-        let deleted = retention_selection(&files, now);
+        let deleted = retention_selection(&files, now, (0, 0));
         assert_eq!(deleted, (0..5).map(|i| format!("qymcad-mcp-{i:02}.jsonl")).collect::<Vec<_>>());
         let kept: u64 = files.iter().filter(|(name, _, _)| !deleted.contains(name)).map(|(_, _, size)| size).sum();
         assert!(kept + FILE_LIMIT <= TOTAL_LIMIT);
@@ -644,7 +778,7 @@ mod tests {
             (0..14).map(|i| (format!("qymcad-mcp-big{i:02}.jsonl"), now - Duration::from_secs(10 + i), FILE_LIMIT)).collect();
         files.push(("qymcad-mcp-double.jsonl".into(), now - Duration::from_secs(50), 2 * FILE_LIMIT));
         files.push(("qymcad-mcp-small.jsonl".into(), now - Duration::from_secs(100), 1));
-        assert_eq!(retention_selection(&files, now), ["qymcad-mcp-small.jsonl", "qymcad-mcp-double.jsonl"]);
+        assert_eq!(retention_selection(&files, now, (0, 0)), ["qymcad-mcp-small.jsonl", "qymcad-mcp-double.jsonl"]);
     }
 
     #[test]
@@ -727,7 +861,7 @@ mod tests {
         let temp = TempDir::new();
         let path = temp.0.join("readonly.jsonl");
         fs::write(&path, "").unwrap();
-        let writer = LogWriter { file: Some(File::open(&path).unwrap()), bytes: 0, limit: FILE_LIMIT };
+        let writer = LogWriter::new(File::open(&path).unwrap(), 0, FILE_LIMIT);
         let log = CallLog { path, writer: Arc::new(Mutex::new(writer)) };
         assert!(!log.record(json!({"kind":"call"})));
         assert!(log.writer.lock().unwrap().file.is_none());
@@ -962,5 +1096,176 @@ mod tests {
             201,
             "new process log is not included in the 200-file retention cap"
         );
+    }
+
+    /// The names of the log files in `directory`, in the order they sort.
+    fn log_files(directory: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        paths
+    }
+
+    fn read_records(path: &Path) -> Vec<Value> {
+        fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn small_log(directory: &Path, limit: u64) -> CallLog {
+        CallLog::start_with(Ok(Some(directory.to_path_buf())), false, "app note", |path, _| CallLog::open(path, limit)).unwrap()
+    }
+
+    #[test]
+    fn a_full_log_goes_on_in_a_next_file_that_the_last_record_names() {
+        let temp = TempDir::new();
+        let directory = temp.0.join("logs");
+        let limit = 2048;
+        let log = small_log(&directory, limit);
+        for seq in 0..40 {
+            assert!(log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}})), "call {seq} is written");
+        }
+        let files = log_files(&directory);
+        assert!(files.len() >= 3, "40 records do not fit in two files of {limit} bytes: {files:?}");
+        assert_eq!(files[0], log.path(), "the path announced stays the first file's");
+        let pid = std::process::id();
+        let mut seqs = Vec::new();
+        for (i, path) in files.iter().enumerate() {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let time = name.strip_prefix("qymcad-mcp-").and_then(|name| name.strip_suffix(&format!("-{pid}.jsonl"))).unwrap();
+            assert!(time.len() == 16 && time.as_bytes()[8] == b'T' && time.ends_with('Z'), "a name of the first file's form: {name}");
+            assert!(fs::metadata(path).unwrap().len() <= limit);
+            let records = read_records(path);
+            if i == 0 {
+                assert_eq!(records[0]["kind"], "start");
+                assert_eq!(records[0]["log_path"], files[0].to_str().unwrap());
+            } else {
+                assert!(*path > files[i - 1], "each file sorts after the one before");
+                assert_eq!(records[0]["kind"], "log_continued");
+                assert_eq!(records[0]["previous"], files[i - 1].to_str().unwrap());
+                assert_eq!(records[0]["first"], files[0].to_str().unwrap());
+            }
+            let last = records.last().unwrap();
+            if i + 1 < files.len() {
+                assert_eq!((last["kind"].as_str(), last["limit"].as_u64()), (Some("log_continues"), Some(limit)));
+                assert_eq!(last["next"], files[i + 1].to_str().unwrap(), "the closing record names the next file");
+            } else {
+                assert_eq!(last["kind"], "call");
+            }
+            assert!(records.iter().all(|record| record["kind"] != "log_limit"));
+            seqs.extend(records.iter().filter(|record| record["kind"] == "call").map(|record| record["seq"].as_u64().unwrap()));
+            if i + 1 == files.len() {
+                assert!(matches!(File::open(path).unwrap().try_lock(), Err(fs::TryLockError::WouldBlock)), "{name} is the one written");
+            }
+        }
+        assert_eq!(seqs, (0..40).collect::<Vec<_>>(), "no call is lost, in order");
+    }
+
+    #[test]
+    fn when_no_next_file_can_be_opened_the_log_stops_at_its_limit_and_calls_go_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        let directory = temp.0.join("logs");
+        let log = small_log(&directory, 2048);
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o500)).unwrap();
+        if File::create(directory.join("probe")).is_ok() {
+            return; // Root creates a file in a directory that is not writable.
+        }
+        let written: Vec<_> = (0..40).map(|seq| log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}}))).collect();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(log_files(&directory), [log.path()], "no second file");
+        let records = read_records(log.path());
+        assert_eq!(records.last().unwrap()["kind"], "log_limit");
+        assert!(fs::metadata(log.path()).unwrap().len() <= 2048);
+        let calls = records.iter().filter(|record| record["kind"] == "call").count();
+        assert!(calls > 0 && calls < 40);
+        assert_eq!(written.iter().filter(|written| **written).count(), calls, "a call that was not written is reported, not failed");
+        assert!(!log.record(json!({"kind":"stop"})));
+    }
+
+    #[test]
+    fn a_log_is_locked_by_its_writer_against_a_second_handle_of_the_same_process() {
+        let temp = TempDir::new();
+        let log = temp.log(FILE_LIMIT);
+        log.record(json!({"kind":"call", "seq":1}));
+        // The writer opened the file in append mode; a handle opened apart conflicts, for reading or for appending.
+        for other in [File::open(log.path()).unwrap(), OpenOptions::new().append(true).open(log.path()).unwrap()] {
+            assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            assert!(matches!(other.try_lock_shared(), Err(fs::TryLockError::WouldBlock)));
+        }
+    }
+
+    /// That a lock is let go is checked in a process of its own: a test of this one that starts a program passes the
+    /// files it has open to it until it runs the program, and a lock goes with the last handle of its open file.
+    #[test]
+    fn a_lock_is_let_go_when_the_log_is_closed_or_gone_on_from() {
+        const CHILD_DIR: &str = "QYMCAD_TEST_LOCK_DIR";
+        let free = |path: &Path| File::open(path).unwrap().try_lock().is_ok();
+        if let Some(directory) = std::env::var_os(CHILD_DIR) {
+            let directory = PathBuf::from(directory);
+            let log = CallLog::open(directory.join("closed.jsonl"), FILE_LIMIT).unwrap();
+            assert!(!free(log.path()));
+            let path = log.path().to_path_buf();
+            drop(log);
+            assert!(free(&path), "the lock goes with the writer's handle");
+            let log = small_log(&directory.join("logs"), 2048);
+            for seq in 0..40 {
+                log.record(json!({"kind":"call", "seq":seq, "args":{"value":"x".repeat(100)}}));
+            }
+            let files = log_files(&directory.join("logs"));
+            assert!(files.len() >= 3);
+            let (last, before) = files.split_last().unwrap();
+            assert!(before.iter().all(|path| free(path)), "a file the log has gone on from is let go");
+            assert!(!free(last));
+            drop(log);
+            assert!(free(last));
+            return;
+        }
+        let temp = TempDir::new();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "calllog::tests::a_lock_is_let_go_when_the_log_is_closed_or_gone_on_from", "--nocapture"])
+            .env(CHILD_DIR, &temp.0)
+            .env("QYMCAD_MCP_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn retention_never_removes_the_log_a_live_process_writes() {
+        let temp = TempDir::new();
+        let now = SystemTime::now();
+        let set_mtime = |path: &Path, mtime: SystemTime| {
+            File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+        };
+        // The oldest log, past the age limit and quiet, but held by its server.
+        let live = CallLog::open(temp.0.join("qymcad-mcp-live.jsonl"), FILE_LIMIT).unwrap();
+        live.record(json!({"kind":"call", "seq":1}));
+        set_mtime(live.path(), now - MAX_AGE - Duration::from_secs(10));
+        let old = temp.0.join("qymcad-mcp-old.jsonl");
+        fs::write(&old, "old").unwrap();
+        set_mtime(&old, now - MAX_AGE - Duration::from_secs(5));
+        for i in 0..201 {
+            let path = temp.0.join(format!("qymcad-mcp-{i:03}.jsonl"));
+            fs::write(&path, "recent").unwrap();
+            set_mtime(&path, now - Duration::from_secs(1000 - i));
+        }
+        prune(&temp.0, now);
+        assert!(!old.exists(), "a log nobody holds goes by the age limit");
+        assert!(live.path().exists(), "the live log stays though it is the oldest and past the age limit");
+        assert!(live.record(json!({"kind":"call", "seq":2})));
+        assert_eq!(read_records(live.path()).len(), 2);
+        assert_eq!(log_files(&temp.0).len(), 200, "the live log counts among the 200");
+        assert!(!temp.0.join("qymcad-mcp-001.jsonl").exists() && temp.0.join("qymcad-mcp-002.jsonl").exists());
+    }
+
+    #[test]
+    fn live_logs_use_up_the_limits_first_and_alone_they_remove_every_other_log() {
+        let now = UNIX_EPOCH + Duration::from_secs(100 * 86400);
+        let recent = |n: u64, size: u64| -> Vec<_> {
+            (0..n).map(|i| (format!("qymcad-mcp-{i:03}.jsonl"), now - Duration::from_secs(1000 - i), size)).collect()
+        };
+        let names = |range: std::ops::Range<u64>| range.map(|i| format!("qymcad-mcp-{i:03}.jsonl")).collect::<Vec<_>>();
+        assert_eq!(retention_selection(&recent(200, 1), now, (5, 0)), names(0..5), "5 live logs leave room for 195");
+        assert_eq!(retention_selection(&recent(20, FILE_LIMIT), now, (1, 2 * FILE_LIMIT)), names(0..7), "and 128 MiB for 13 of 64 MiB");
+        assert_eq!(retention_selection(&recent(3, 1), now, (250, 0)), names(0..3), "past 200 live logs, none else stays");
+        assert_eq!(retention_selection(&recent(3, 1), now, (1, TOTAL_LIMIT)), names(0..3), "past 1 GiB of live logs, none else stays");
     }
 }

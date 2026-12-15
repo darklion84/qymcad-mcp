@@ -198,14 +198,19 @@ match, and every response after initialize is byte-identical with logging on or 
 
 Read the records in order: `call` saves received arguments before a tool runs, and `result` saves its answer
 and elapsed milliseconds with the same `seq`. The last `call` without a matching `result` identifies the call
-that crashed or hung, provided logging had not stopped because of an I/O failure or the size limit. Records also
+that crashed or hung, provided logging had not stopped because of an I/O failure or the size limit with no next file
+to go on in. Records also
 include startup, initialization, JSON-RPC errors, Rust panics and transport shutdown. Image results contain
 MIME type and `base64_bytes` (the original base64 string's UTF-8 byte length), with image data omitted.
 
 Logs contain tool arguments and results, including file paths, parameter values and error texts. They stay on
-local disk; nothing is sent anywhere. Each record is limited to 256 KiB and each file to 64 MiB. Oversized
+local disk; nothing is sent anywhere. Each record is limited to 256 KiB and each file to 64 MiB; a full file ends
+with a `log_continues` record whose `next` is the path of the file the process writes on in (same pid, a later time in
+its name; it begins with `log_continued`). The path announced at start is the first file's. Oversized
 strings are cut with a truncation marker; oversized structured fields can become marked JSON-text prefixes.
 Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one included, fit in 1 GiB.
+A log a live server is writing is never removed (it holds a lock on it): it counts first against those limits, and if
+live logs alone pass them every other log goes and the live ones stay.
 See [ADR 0018](docs/adr/0018-call-log.md).
 
 ## Development
