@@ -162,18 +162,18 @@ by the boundary checks.
   would read any other path itself (an `#id` included). The zip of a 3MF or zipped AMF is counted before the reader
   opens it (`files::zip_directory_within`, as for `doc_open`). `recognise` turns a mesh body into a solid
   with the app's own recognition (`MeshRecognised`, `MeshSolid`) and refuses a result that is not one closed solid.
-- **Export** (`export.rs`): shown bodies, placed in the world, are written by the app's writers into private
-  staging in the session's temporary folder and then renamed over the target (copied first into a directory beside
-  the target when it is on another volume). An existing file is replaced without a `.bak`, and its permissions are
-  not kept. A `bodies` list is honoured by hiding the other bodies with one native
-  visibility step and taking that step back afterwards, on success and on failure. QymCAD writes every point once per
-  face in the mesh formats, which slicers read as open edges: for OBJ, 3MF and GLB the server joins each body's
-  coincident points (`weld`), after checking against the app's own file that it laid the nodes the way the app did.
-  The kernel meshes each body once per export: the session's kernel is opened through `export_meshes.rs`, which keeps
-  what the kernel answered the app's writer and gives it to the server's own question for the same mesh (a clone the
-  app writes as its source placed again is meshed for the server alone).
-  It refuses a file that would hold a clone of a several-body Part together with its source (the app writes every
-  such body as the source's first), and any document with a regeneration error.
+- **Export** (`export.rs`): shown bodies, placed in the world, are written by the app's writers into private staging
+  in the session's temporary folder and then renamed over the target (copied first into a directory beside the target
+  when it is on another volume). An existing file is replaced without a `.bak`, and its permissions are not kept. A
+  `bodies` list is honoured by hiding the other bodies with one native visibility step and taking that step back
+  afterwards, on success and on failure. QymCAD writes every point once per face in the mesh formats, which slicers
+  read as open edges: for OBJ, 3MF and GLB the server joins each body's coincident points (`weld`), after checking
+  against the app's own file that it laid the nodes the way the app did. The kernel meshes each exact body once per
+  mesh export: the session's kernel is opened through `export_meshes.rs`, which keeps what the kernel answered the
+  app's writer and gives it to the server's own question for the same mesh (a clone the app writes as its source
+  placed again is meshed for the server alone). It refuses a file that would hold a clone of a several-body Part
+  together with its source (the app writes every such body as the source's first), and any document with a
+  regeneration error.
 - **Render** (`render.rs`, `output_bodies.rs`): the app's scene, camera and CPU renderer draw the shown bodies in a
   standard view; the server only chooses the inputs.
 
@@ -189,7 +189,7 @@ is kept by the session outside the document and its history; the server restores
 ## Engine modules (`crates/engine/src`)
 | Module | Owns |
 |---|---|
-| `lib.rs` | the facade's exports; `QYMCAD_VERSION`, kept equal to the workspace version by a test |
+| `lib.rs` | the facade's exports; `QYMCAD_VERSION`, kept to the workspace version without its server fix number by a test |
 | `session.rs` | `Session`: the native session, process-wide kernel runtime, scratch and home, `settle`, `run` |
 | `history.rs` | call boundary, rollback, undo groups, step budget, `feature_delete` with its dependency closure |
 | `report.rs` | `Rebuild` and `BodyInfo` wire forms, `Health` and its comparison, kernel measurements of bodies |
@@ -197,7 +197,7 @@ is kept by the session outside the document and its history; the server restores
 | `profile_rebind.rs` | profiles across a relaid sketch pattern; edits that strand a profile or a projection |
 | `files.rs` | open of a private copy, staged save and publish, backups, scratch directories, lineage and empty-save guards |
 | `export.rs` | export through the app's writers, selection by visibility, weld of coincident points, clone guard |
-| `export_meshes.rs` | the kernel's export meshes kept for the length of one export, so each body is meshed once |
+| `export_meshes.rs` | the kernel's export meshes kept for the length of one export, so each exact body is meshed once |
 | `import_files.rs`, `import_tool.rs`, `mesh_import.rs`, `mesh_recognise.rs`, `sketch_import.rs` | file reads under limits, the import door and its questions; STEP/IGES, mesh pieces, recognition, DXF/SVG |
 | `render.rs`, `output_bodies.rs` | PNG pictures with the app's renderer; which bodies the output tools draw |
 | `info.rs`, `params.rs`, `dimensions.rs`, `value.rs`, `error.rs` | `doc_info`, parameters, dimension selectors and edits, `Num` (a number or an expression), errors |

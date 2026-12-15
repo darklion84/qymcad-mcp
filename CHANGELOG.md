@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## Unreleased
+
+- Notes on 0.2.0-dev.20261211.2, after a second review; no call answers differently. A clone written beside its
+  source was meshed once before that release and still is (the app writes it as its source placed again, so only
+  the server asks for it); "every exact body twice" below holds for the other exact bodies. The times given there
+  and in the description of `quality` are measurements on one machine (macOS arm64): those of radius 160 mm are of
+  the kernel's call alone, those of radius 500 mm of a whole export. The copy of a kept mesh is made outside the
+  lock, and the tests name which body the kernel meshed and for whom.
+
 ## 0.2.0-dev.20261211.2 — a mesh export meshes each body once
 
 - A mesh export (`stl`, `3mf`, `glb`, `obj`) had QymCAD's kernel mesh every exact body twice: once for the app's

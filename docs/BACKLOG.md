@@ -12,12 +12,12 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
 ## Security audit, deferred (round S)
 Found by the security audit of the 0.2 port and left for later; each is a resource or durability limit, not a way past
 a path check.
-- Mesh export has no limit on triangles, memory or time. A limit of the server's could only act when QymCAD's kernel
-  is done, since the count is not known before, and the kernel is the cost: on a curved face its time grows nearly
-  with the square of the face's triangles (a sphere of 320,000 triangles at `quality: max`: 8 s; of a million:
-  minutes and gigabytes) and its question cannot be stopped (QymCAD issue #446). The server no longer asks twice
-  (`export_meshes.rs`), at the price of one more copy of each mesh while the app writes; its own joining and writing
-  stay unbounded.
+- The server sets no budget of triangles, memory or time for a mesh export (the app's writers have their own format
+  limits). A budget could only act when QymCAD's kernel is done, since the count is not known before, and the kernel
+  is the cost: on a curved face its time grows nearly with the square of the face's triangles (a sphere of 320,000
+  triangles at `quality: max`: 8 s; of a million: minutes and gigabytes) and its question cannot be stopped (QymCAD
+  issue #446). The kernel no longer meshes a body twice (`export_meshes.rs`), at the price of one more copy of each
+  mesh from the app's question to the server's; the server's own joining and writing stay unbounded.
 - Export is quadratic in the number of bodies (`eligible.contains`, `all.iter().find`, `refuse_clone_repeats`).
 - `render` and `export` with `bodies` resolve each listed body with linear searches (`output_bodies.rs`, `render.rs`):
   the work is list length × results × timeline nodes, and the list has no limit and may repeat a body.

@@ -1162,7 +1162,7 @@ mod joined_tests {
     use super::*;
     use serde_json::json;
 
-    /// The kernel meshes each written body once per mesh export: the app's question, whose answer the server reads
+    /// The kernel meshes each written body once per mesh export, for the app's question; the server reads that answer
     /// again (`export_meshes.rs`). Nothing is kept between exports, so the next one meshes anew.
     #[test]
     fn the_kernel_meshes_each_body_once_per_export() {
@@ -1172,18 +1172,24 @@ mod joined_tests {
             s.sketch_rectangle(sketch, &serde_json::from_value(json!({"cx":x,"w":2,"h":3})).unwrap()).unwrap();
             s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":4,"op":"new_body"})).unwrap()).unwrap();
         }
-        let meshed = |s: &Session| s.export_meshes.meshed.load(std::sync::atomic::Ordering::Relaxed);
+        let bodies: Vec<_> = s.result_bodies().iter().map(|b| s.body_key(b.body_id()).unwrap().kernel().unwrap()).collect();
+        let for_the_app: Vec<_> = bodies.iter().map(|body| (*body, true)).collect();
+        let meshed = |s: &Session| s.export_meshes.meshed.lock().unwrap().clone();
         let formats = [ExportFormat::Stl, ExportFormat::Obj, ExportFormat::ThreeMf, ExportFormat::Glb];
         for (done, format) in formats.into_iter().enumerate() {
             let path = crate::test_scratch::path(&format!("once.{}", format.extensions()[0]));
             let report = s.export_visible(format, &path, Quality::Draft, None, false).unwrap();
             assert_eq!((report.bodies.len(), report.triangles), (2, Some(24)), "{format:?}");
             assert!(report.bodies.iter().all(|body| body.mesh_volume_mm3.is_some_and(|v| (v - 24.0).abs() < 1e-9)), "{format:?}");
-            assert_eq!(meshed(&s), 2 * (done + 1), "{format:?}");
+            let mut last = meshed(&s).split_off(2 * done);
+            last.sort();
+            let mut expected = for_the_app.clone();
+            expected.sort();
+            assert_eq!(last, expected, "{format:?}: each body once, for the app");
         }
         let path = crate::test_scratch::path("once.step");
         s.export_visible(ExportFormat::Step, &path, Quality::Draft, None, false).unwrap();
-        assert_eq!(meshed(&s), 8, "an exact file asks for no mesh");
+        assert_eq!(meshed(&s).len(), 8, "an exact file asks for no mesh");
     }
 
     /// A clone written beside its source is a repeat of the source's piece: the app asks the kernel for the source
@@ -1196,15 +1202,20 @@ mod joined_tests {
         let sketch = s.sketch_create(&crate::PlaneRef::Base(crate::BaseName::XY), None).unwrap();
         s.sketch_rectangle(sketch, &serde_json::from_value(json!({"w":2,"h":3})).unwrap()).unwrap();
         s.extrude(&serde_json::from_value(json!({"sketch":sketch,"height":4,"op":"new_body"})).unwrap()).unwrap();
+        let source = s.body_key(s.result_bodies()[0].body_id()).unwrap().kernel().unwrap();
         s.part_instance(&crate::PartRef::Name("knob".into()), "knob2", Some([10.0, 0.0, 0.0]), None).unwrap();
-        let meshed = |s: &Session| s.export_meshes.meshed.load(std::sync::atomic::Ordering::Relaxed);
+        let bodies: Vec<_> = s.result_bodies().iter().map(|b| s.body_key(b.body_id()).unwrap().kernel().unwrap()).collect();
+        let clone = *bodies.iter().find(|body| **body != source).unwrap();
+        let meshed = |s: &Session| s.export_meshes.meshed.lock().unwrap().clone();
         let path = crate::test_scratch::path("clone-once.3mf");
         let report = s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap();
-        assert_eq!((report.bodies.len(), report.triangles, meshed(&s)), (2, Some(24), 2));
+        assert_eq!((report.bodies.len(), report.triangles), (2, Some(24)));
+        assert_eq!(meshed(&s), [(source, true), (clone, false)], "the source for the app, the clone for the server");
         MISLAY.with(|flag| flag.set(true));
-        s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap_err();
+        let error = s.export_visible(ExportFormat::ThreeMf, &path, Quality::Draft, None, false).unwrap_err().to_string();
+        assert!(error.contains("could not lay the file as QymCAD did"), "{error}");
         assert!(matches!(*s.export_meshes.phase(), crate::export_meshes::Phase::Off), "nothing is kept after a refusal");
-        assert_eq!(meshed(&s), 4);
+        assert_eq!(meshed(&s).len(), 4);
     }
 
     /// The pieces written are a block's: joined, read back through QymCAD's own mesh type, every point keeps its bits.
