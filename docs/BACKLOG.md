@@ -19,6 +19,8 @@ a path check.
   of 320,000 triangles at `quality: max`: 8 s; of a million: minutes and gigabytes) and its question cannot be stopped
   (QymCAD issue #446). The kernel no longer meshes a body twice (`export_meshes.rs`), at the price of one more copy of
   each mesh from the app's question to the server's; the server's own joining and writing stay unbounded.
+- A mesh export of many clones is still quadratic in them: `laid` (`export.rs`), as the app's own `repeated`, searches
+  the nodes before each clone for its source.
 - `ask_body` (`topology_read.rs`) asks the kernel again after `settle()`, for up to 30 s, with no pause of its own
   while it answers "not ready" or "busy": the shape `refresh_volumes` had before it paused between rounds.
 - Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message

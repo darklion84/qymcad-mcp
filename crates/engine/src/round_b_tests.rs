@@ -51,3 +51,23 @@ fn export_looks_a_list_of_bodies_up_with_one_search_of_the_timeline() {
     assert_eq!(report.bodies.len(), 100);
     assert!(used <= 5, "{used} searches of the timeline for 1000 listed bodies");
 }
+
+/// A clone named twice in the list is written once, as any body named twice is: the repeats of the list were counted
+/// as bodies of the clone, and the export was refused as if the clone had several.
+#[test]
+fn a_clone_named_twice_is_written_once() {
+    let mut s = Session::new_part().unwrap();
+    s.part_new("knob").unwrap();
+    s.primitive(&PrimitiveSpec::Box { dx: 5.0.into(), dy: 5.0.into(), dz: 5.0.into() }, &Placement::Origin, None).unwrap();
+    s.part_instance(&crate::PartRef::Name("knob".into()), "knob2", Some([10.0, 0.0, 0.0]), None).unwrap();
+    let ids: Vec<BodyId> = s.result_bodies().iter().map(|body| body.body_id()).collect();
+    assert_eq!(ids.len(), 2);
+    let once = s
+        .export_bodies(ExportFormat::Stl, &crate::test_scratch::path("clone-listed-once.stl"), Quality::default(), Some(&ids), false)
+        .unwrap();
+    let list = [ids[0], ids[1], ids[1], ids[0]];
+    let path = crate::test_scratch::path("clone-listed-twice.stl");
+    let twice = s.export_bodies(ExportFormat::Stl, &path, Quality::default(), Some(&list), false).unwrap();
+    assert_eq!(twice.bodies.len(), 2);
+    assert_eq!((twice.triangles, twice.bytes), (once.triangles, once.bytes));
+}

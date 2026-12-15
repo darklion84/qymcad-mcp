@@ -735,18 +735,18 @@ mod tests {
         }
     }
 
-    /// A kernel that always answers "busy" is asked a few times in a tenth of a second, not millions of times.
+    /// A kernel that answers "busy" twice is asked three times, a pause apart: a sleep is never shorter than asked.
     #[test]
     fn a_busy_kernel_is_asked_again_after_a_pause() {
+        let pause = Duration::from_millis(20);
         let started = Instant::now();
         let mut asked = 0_u32;
-        ask_rounds(ASK_PAUSE, || {
+        ask_rounds(pause, || {
             asked += 1;
-            started.elapsed() >= Duration::from_millis(100)
+            asked == 3
         });
-        // One round per pause at most (2 ms): 50 in 100 ms. Without the pause a round costs microseconds.
-        assert!(asked <= 51, "{asked} rounds in {:?}", started.elapsed());
-        assert!(asked >= 2, "{asked}");
+        assert_eq!(asked, 3);
+        assert!(started.elapsed() >= 2 * pause, "{:?}", started.elapsed());
     }
 
     /// Nothing pending: the first round is the last, and nothing waits.

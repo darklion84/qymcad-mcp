@@ -22,6 +22,11 @@ All notable changes to this project are documented here. The format follows
   `export` of it took 0.18 s, now 0.14 s, the rest being the kernel's meshing and the writing. The list was and is
   limited to 1,000 items (`bodies`); a body named twice is drawn and written once, as before. The reports, the
   pictures and the files are the same.
+- `export` with a clone and its source in `bodies` and one of them named twice was refused as if the clone's Part had
+  several bodies ("writes every body of such a clone as the first body of its source"): the repeats of the list were
+  counted as bodies. A body named twice is now one body there too.
+- The description of `export`'s `quality` lost its opening clause ("A finer preset can cost more than its
+  triangles"), to keep `tools/list` within its size budget; what it says of the mesher stays.
 - `refresh_volumes` pauses 2 ms between two rounds of questions to the kernel while it answers "not ready" or "busy",
   instead of asking again at once for up to the 30 s it waits; nothing a call returns changes.
 - A step of `batch` whose tool returns `notes` of its own and a rebuild with `notes` reports both: `notes` is the

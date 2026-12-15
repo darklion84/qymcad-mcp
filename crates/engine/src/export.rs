@@ -219,7 +219,9 @@ impl Session {
         // length times the number of bodies.
         let keys = self.body_keys();
         let eligible_keys: HashSet<BodyKey> = eligible.iter().copied().collect();
+        // A body named twice is listed once: a repeat is no second body of its Part (`refuse_clone_repeats` counts them).
         let mut listed = Vec::new();
+        let mut listed_keys: HashSet<BodyKey> = HashSet::new();
         for id in bodies.into_iter().flatten() {
             let key = keys.current(*id)?;
             if !eligible_keys.contains(&key) {
@@ -228,12 +230,13 @@ impl Session {
                 }
                 return Err(Error::Invalid(format!("body {} (`{}`) is hidden; show it first", BodyId::from(key), self.body_name(key))));
             }
-            listed.push(key);
+            if listed_keys.insert(key) {
+                listed.push(key);
+            }
         }
         // QymCAD 0.2 writes the shown set (`export_set`): the shown bodies left out of the list are hidden for the write
         // by the tree's own visibility request and the step is taken back after it, whatever the write did.
         self.refuse_clone_repeats(if bodies.is_some() { &listed } else { &eligible })?;
-        let listed_keys: HashSet<BodyKey> = listed.iter().copied().collect();
         let others: Vec<BodyKey> = eligible.into_iter().filter(|key| bodies.is_some() && !listed_keys.contains(key)).collect();
         let stage = Scratch::in_dir(self.scratch.path())?;
         let staged = stage.path().join(format!("export.{}", format.extensions()[0]));
