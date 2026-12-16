@@ -52,9 +52,9 @@ All notable changes to this project are documented here. The format follows
   found, for every input, is the same. The app's own writer searches the same way and is not changed.
 - Every read that asks the kernel through `ask_body` (`topology`, selections, joints, `recognise`, the checks after an
   edit, the mesh formats of `export`) pauses 2 ms between two rounds while the kernel answers "not ready" or "busy",
-  as `refresh_volumes` does, instead of asking again at once. Nothing else of the loop is changed: an answer or a refusal ends it, a settling that fails ends it with that error, and a "not ready" or
-  "busy" that comes after the 30 s ends it with the error of no answer, each as before, a round now beginning a pause
-  after the one before it.
+  as `refresh_volumes` does, instead of asking again at once. Nothing else of the loop is changed: an answer or a
+  refusal ends it, a settling that fails ends it with that error, and a "not ready" or "busy" that comes after the
+  30 s ends it with the error of no answer, each as before, a round now beginning a pause after the one before it.
 - Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
   parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
   a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line

@@ -11,16 +11,6 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
   0021), comparing by Unicode lowercase: `ss` and `ß`, or `σ` and `ς`, are not twins. QymCAD itself holds names of
   another case apart (`params::tests`), so the guard is the server's own and full case folding would not mirror the
   app. Dropping the guard to mirror the app is a decision, not a fix.
-- `topology`'s `limit` has no upper bound (`tools/topology.rs`): a caller that asks for every row of a body of 10^5
-  faces gets a reply of tens of MiB in one message. The body is read whole, in one pass, whatever the `limit`; what a
-  huge `limit` adds is the size of the reply. A bound would refuse or cut short what the release answers: a decision,
-  not a fix.
-- Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
-  is at most 8 MiB of text, so 128 MiB of text; parsed, it takes more). Not keeping large ones would change what `undo` returns (`undone.arguments`):
-  a decision, not a fix.
-- A name may hold format characters (U+202E turns the text after it around, U+200B shows nothing): `char::is_control`
-  does not count them, and the app takes them. Refusing them is incompatible (a name a release took, and the emoji
-  flags that are spelt with tag characters, would be refused): a decision, not a fix.
 - The call log's directory is trimmed only when a server starts (ADR 0018): until the next start every running
   server can add up to 256 MiB (448 MiB one that cannot remove its own files), so 1 GiB is what a start leaves, not a
   ceiling. Trimming when a log goes on into a next file would hold it closer; live logs alone can still pass it.
@@ -40,3 +30,16 @@ a path check.
 - A mesh export of many clones is still quadratic in the app's writer: its own `repeated`
   (`qymcad-session/src/export.rs`) searches the nodes before each clone for its source. The server's `laid`
   (`export.rs`) no longer does, and cannot change the app's.
+
+## Decided: left as the releases have it
+Weighed on 2026-12-16; each stays as it is. A change would refuse or alter what a release answers.
+- `topology`'s `limit` has no upper bound (`tools/topology.rs`): a caller that asks for every row of a body of 10^5
+  faces gets a reply of tens of MiB in one message. The body is read whole, in one pass, whatever the `limit`; what a
+  huge `limit` adds is the size of the reply. A bound would refuse or cut short what the release answers, and a reply
+  that large is not expected often.
+- Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
+  is at most 8 MiB of text, so 128 MiB of text; parsed, it takes more). Not keeping large ones would change what
+  `undo` returns (`undone.arguments`).
+- A name may hold format characters (U+202E turns the text after it around, U+200B shows nothing): `char::is_control`
+  does not count them, and the app takes them. Refusing them would refuse a name a release took, and the emoji flags
+  that are spelt with tag characters.
