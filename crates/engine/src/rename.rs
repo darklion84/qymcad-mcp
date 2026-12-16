@@ -15,8 +15,7 @@ use serde_json::json;
 /// separators U+2028 and U+2029; the invisible U+00AD, U+115F, U+1160, U+200B, U+2060-U+2064, U+206A-U+206F (format
 /// controls no longer in use), U+3164, U+FEFF, U+FFA0, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. Three that show
 /// nothing stay, because words are spelt with them: U+200C and U+200D (Persian, the Indic scripts, emoji) and U+180E
-/// (Mongolian). The one rule of every name a tool is given (a name that comes from a file is not held to it, nor is a
-/// call of the engine that does not come through a tool).
+/// (Mongolian). The one rule of every name a tool is given (a name that comes from a file is not held to it).
 pub fn refused_in_name(c: char) -> bool {
     c.is_control()
         || matches!(

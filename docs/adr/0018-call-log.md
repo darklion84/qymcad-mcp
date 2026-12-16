@@ -89,7 +89,9 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   inode: the name can by then be another server's file), and without asking for a lock, since the file is its own and
   closed. A file already gone is not an error; the `log_continued` of the oldest one kept names a file that is gone.
   A file that cannot be removed stays listed and is tried again the next time; with six files after the first left
-  the log does not go on and stops with `log_limit`, so a process never holds more than 7 files (448 MiB).
+  the log does not go on and stops with `log_limit`, so a process never holds more than 7 files (448 MiB) of those
+  it made and wrote on in. Room is made before the next file: when that then cannot be made, the log ends with one
+  file of history less.
   Retention of the directory still runs only when a server starts.
 - Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created. The lock is never
   waited for without a bound: it is tried 50 times a millisecond apart, and a file whose lock stays held by another
@@ -117,4 +119,5 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
 - Left as they are: retention is one pass over what a start sees (two servers that start together each count the
   same logs; a log locked between the look and the removal is not replaced by another); a write that fails part way
   can leave a partial last line or an empty next file; a name given up because its lock stayed held leaves an empty
-  file for retention; any error of the lock other than "held" is taken as a file system without locks.
+  file for retention; any error of the lock other than "held" is taken as a file system without locks; retention
+  leaves room for 4 files of the starting server, not for the 7 of one that cannot remove its own.

@@ -103,10 +103,15 @@ impl Rollover {
 /// and the name may since be another's. No lock is asked for: the file is this process's own and closed.
 fn remove_own(path: &Path, id: FileId) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if file_id(&metadata) == id => fs::remove_file(path),
+        Ok(metadata) if file_id(&metadata) == id => gone_is_removed(fs::remove_file(path)),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// A file that someone else removed first is removed.
+fn gone_is_removed(result: io::Result<()>) -> io::Result<()> {
+    result.or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
 }
 
 impl CallLog {
@@ -367,8 +372,9 @@ fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File,
     for _ in 0..CREATE_TRIES {
         let file =
             OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-        // Whatever the umask took away: a log its own user cannot open could not be asked for its lock.
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // Whatever the umask took away: a log its own user cannot open could not be asked for its lock. Where the file
+        // system has no modes to set, the log is written all the same.
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::other(format!("{} is not a regular file", path.display())));
@@ -568,10 +574,11 @@ fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
         return Ok(false);
     }
     let id = file_id(&file.metadata()?);
-    if fs::symlink_metadata(path).is_ok_and(|named| file_id(&named) == id) {
-        fs::remove_file(path)?; // The handle, and with it the lock, is let go after the file is unlinked.
-    } else {
-        let _ = file.unlock();
+    match fs::symlink_metadata(path) {
+        // The handle, and with it the lock, is let go after the unlink.
+        Ok(named) if file_id(&named) == id => gone_is_removed(fs::remove_file(path))?,
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => drop(file.unlock()),
     }
     Ok(true)
 }
@@ -1541,8 +1548,8 @@ mod tests {
         drop(file);
     }
 
-    /// The logs that are let go here never had a lock: whether a lock was let go is asked in a child process, since a
-    /// process started by another test holds copies of this one's open files for a moment.
+    /// The logs removed here never had a writer's lock: a process started by another test holds copies of this one's
+    /// open files for a moment, and with them a writer's lock after the writer is dropped.
     #[test]
     fn a_log_that_may_not_be_written_is_still_asked_for_its_lock_and_removed_when_free() {
         use std::os::unix::fs::PermissionsExt;
@@ -1611,7 +1618,9 @@ mod tests {
         }
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         let _ = fs::remove_file(closed.join("none"));
-        // One of them is by now another's file of the same name: it is not this process's to remove.
+        // One of them is by now another's file of the same name: it is not this process's to remove. (The old one
+        // is held open, so that the new one cannot be given its inode again.)
+        let _old = File::open(&kept[0].0).unwrap();
         fs::remove_file(&kept[0].0).unwrap();
         fs::write(&kept[0].0, b"another's\n").unwrap();
         assert!(rollover.make_room());
