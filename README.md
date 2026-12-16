@@ -95,7 +95,7 @@ startup the server warns when the installed QymCAD.app is a different release.
 
 | qymcad-mcp | QymCAD release | OpenCASCADE |
 |---|---|---|
-| 0.2.0-dev.20261211 and its fixes `.1`, `.2` | v0.2.0-dev.20261211 | 8.0.1, QymCAD's fork (built by `scripts/build-occt.sh`) |
+| 0.2.0-dev.20261211 and its fixes `.1`, `.2`, `.3` | v0.2.0-dev.20261211 | 8.0.1, QymCAD's fork (built by `scripts/build-occt.sh`) |
 | 0.1.1-dev.20261026 and its fixes `.1` … `.22` | v0.1.1-dev.20261026 | 7.9.3 (Homebrew) |
 | 0.1.0 (numbered before this scheme) | v0.1.0-dev.20261001 | 7.9.3 (Homebrew) |
 

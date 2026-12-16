@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## Unreleased
+## 0.2.0-dev.20261211.3 — the call log goes on past 64 MiB, large bodies are read in one pass
 
 - The call log goes on past its 64 MiB file limit. A full file ends with a `log_continues` record whose `next` is the
   name of the next file (a name, not a path: the files stand in one directory), and the process writes on in that,
