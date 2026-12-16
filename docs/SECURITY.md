@@ -11,7 +11,7 @@ the original base64 string's UTF-8 bytes. Nothing is uploaded or sent anywhere b
 contents when sharing it. Set `QYMCAD_MCP_LOG=off` to disable logging, or choose another directory with that
 variable. CAD-path confinement through `QYMCAD_MCP_ROOT` does not select or confine the log directory.
 
-Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process, which keeps its first file and its newest three: at most 256 MiB); truncation is marked. Oversized structured fields can be
+Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process, which keeps its first file and its newest three: 256 MiB, and never more than 7 files when it cannot remove its own); truncation is marked. Oversized structured fields can be
 replaced by marked JSON-text prefixes when cutting string values cannot meet the record limit.
 Retention runs on startup and removes only matching regular `qymcad-mcp-*.jsonl` files older than 30 days,
 then the oldest files above 200 previous logs, then the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB; servers already running can each add up to 256 MiB before the next start. A log whose advisory lock is held by a live process is

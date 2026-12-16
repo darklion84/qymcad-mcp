@@ -97,7 +97,7 @@ enum EditArgs {
         distance: Num,
         /// A point on the side to offset to.
         toward: [Num; 2],
-        /// Name the distance (only when the offset makes exactly one dimension); at most 256 characters, no control characters.
+        /// Name the distance (only when the offset makes exactly one dimension); at most 256 characters, no control/hidden.
         #[serde(default)]
         dimension_name: Option<String>,
     },

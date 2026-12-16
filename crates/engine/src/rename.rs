@@ -12,9 +12,11 @@ use serde_json::json;
 /// Whether a name may not hold `c`: a control character, or one that reorders, breaks or hides text, which a label
 /// shows as something other than what it holds (U+202E turns the text after it around; U+200B and U+FEFF show nothing).
 /// The bidirectional controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069; the line and paragraph
-/// separators U+2028 and U+2029; the invisible U+00AD, U+115F, U+1160, U+180E, U+200B, U+2060-U+2064, U+3164, U+FEFF,
-/// U+FFA0, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. U+200C and U+200D stay: Persian, the Indic scripts and emoji
-/// need them. The one rule of every name the server is given (a name that comes from a file is not held to it).
+/// separators U+2028 and U+2029; the invisible U+00AD, U+115F, U+1160, U+200B, U+2060-U+2064, U+206A-U+206F (format
+/// controls no longer in use), U+3164, U+FEFF, U+FFA0, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. Three that show
+/// nothing stay, because words are spelt with them: U+200C and U+200D (Persian, the Indic scripts, emoji) and U+180E
+/// (Mongolian). The one rule of every name a tool is given (a name that comes from a file is not held to it, nor is a
+/// call of the engine that does not come through a tool).
 pub fn refused_in_name(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -22,13 +24,12 @@ pub fn refused_in_name(c: char) -> bool {
             0xAD | 0x61C
                 | 0x115F
                 | 0x1160
-                | 0x180E
                 | 0x200B
                 | 0x200E
                 | 0x200F
                 | 0x2028..=0x202E
                 | 0x2060..=0x2064
-                | 0x2066..=0x2069
+                | 0x2066..=0x206F
                 | 0x3164
                 | 0xFEFF
                 | 0xFFA0
@@ -223,12 +224,11 @@ mod name_tests {
             (0xAD, 0xAD),
             (0x61C, 0x61C),
             (0x115F, 0x1160),
-            (0x180E, 0x180E),
             (0x200B, 0x200B),
             (0x200E, 0x200F),
             (0x2028, 0x202E),
             (0x2060, 0x2064),
-            (0x2066, 0x2069),
+            (0x2066, 0x206F),
             (0x3164, 0x3164),
             (0xFEFF, 0xFEFF),
             (0xFFA0, 0xFFA0),
@@ -250,7 +250,7 @@ mod name_tests {
         for c in ['\u{7}', '\n', '\u{85}'] {
             assert!(refused_in_name(c), "{c:?}");
         }
-        for c in ['\u{200C}', '\u{200D}', 'a', 'Ж', '\u{0634}', '\u{0915}', '😀', ' ', '-'] {
+        for c in ['\u{200C}', '\u{200D}', '\u{180E}', 'a', 'Ж', '\u{0634}', '\u{0915}', '😀', ' ', '-'] {
             assert!(!refused_in_name(c), "{c:?}");
         }
     }

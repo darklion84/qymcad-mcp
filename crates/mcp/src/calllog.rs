@@ -41,7 +41,8 @@ struct LogWriter {
 /// The files of one process. Each name is later than the one before, so that they sort in the order written, and has
 /// the form of the first (`file_name`), so that anything that reads a log's name reads these too. A process keeps its
 /// first file (the one announced, with the `start` record) and its newest `KEPT_FILES`; it removes its own files
-/// between, as it goes on, so that it holds at most `1 + KEPT_FILES` files whatever its run.
+/// between, as it goes on, so that it holds `1 + KEPT_FILES` files whatever its run, and never more than
+/// `2 * KEPT_FILES + 1`: a file it cannot remove is tried again each time, and with too many of them the log stops.
 struct Rollover {
     directory: PathBuf,
     pid: u32,
@@ -49,8 +50,17 @@ struct Rollover {
     current: PathBuf,
     /// The time in the current file's name.
     stamp: SystemTime,
-    /// The files after the first, oldest first, the current one last.
-    kept: VecDeque<PathBuf>,
+    /// The files after the first, oldest first, the current one last, each with what it is (a name can come to be
+    /// another server's file).
+    kept: VecDeque<(PathBuf, FileId)>,
+}
+
+/// What a file is, whatever its name: its device and inode.
+type FileId = (u64, u64);
+
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
 }
 
 const KEPT_FILES: usize = 3;
@@ -71,6 +81,31 @@ impl Rollover {
     fn next(&self, now: SystemTime) -> (SystemTime, PathBuf) {
         let stamp = now.max(self.stamp + Duration::from_secs(1));
         (stamp, self.directory.join(file_name(stamp, self.pid)))
+    }
+
+    /// Make room for one more file: remove the oldest of this process's files after the first until fewer than
+    /// `KEPT_FILES` are left. One that cannot be removed (the directory refuses) stays in the list and is tried again
+    /// the next time. False: too many are left, and the log must not go on, or it would grow without bound.
+    fn make_room(&mut self) -> bool {
+        let mut left = Vec::new();
+        while self.kept.len() >= KEPT_FILES {
+            let Some((old, id)) = self.kept.pop_front() else { break };
+            if remove_own(&old, id).is_err() {
+                left.push((old, id));
+            }
+        }
+        left.into_iter().rev().for_each(|old| self.kept.push_front(old));
+        self.kept.len() < 2 * KEPT_FILES
+    }
+}
+
+/// Remove a file this process made, if its name is still that file: retention of another server may have removed it,
+/// and the name may since be another's. No lock is asked for: the file is this process's own and closed.
+fn remove_own(path: &Path, id: FileId) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if file_id(&metadata) == id => fs::remove_file(path),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -244,9 +279,13 @@ impl LogWriter {
     /// Close the full file with a line that names the next one, and write on in that. The new file is opened first
     /// and gets its first line before the old one is closed, so that a failure anywhere leaves the old file as it was
     /// (for `stop_at_limit`) or, when the closing line cannot be written, the log disabled. False: not continued.
-    /// Then the process's own files between its first and its newest `KEPT_FILES` are removed; that cannot fail a call.
+    /// Before that the process's own files between its first and its newest are removed (`Rollover::make_room`).
     fn continue_in_next_file(&mut self) -> bool {
-        let Some(rollover) = self.rollover.as_ref() else { return false };
+        let Some(rollover) = self.rollover.as_mut() else { return false };
+        if !rollover.make_room() {
+            note("qymcad-mcp: call log: its earlier files cannot be removed");
+            return false;
+        }
         let base = SystemTime::now().max(rollover.stamp + Duration::from_secs(1));
         let ((mut next, _), stamp) = match create_named(&rollover.directory, rollover.pid, base, create_file) {
             Ok(created) => created,
@@ -261,7 +300,8 @@ impl LogWriter {
             record_line(json!({"kind": "log_continued", "previous": base_name(&rollover.current), "first": base_name(&rollover.first)}));
         let closing = closing_line(self.limit, &path);
         let Some(file) = self.file.as_mut() else { return false };
-        if next.write_all(&head).is_err() || self.bytes.saturating_add(closing.len() as u64) > self.limit {
+        let id = next.metadata().map(|metadata| file_id(&metadata));
+        if id.is_err() || next.write_all(&head).is_err() || self.bytes.saturating_add(closing.len() as u64) > self.limit {
             let _ = fs::remove_file(&path);
             return false;
         }
@@ -271,24 +311,12 @@ impl LogWriter {
             note(&format!("qymcad-mcp: call log disabled: {error}"));
             return false;
         }
-        note(&format!("qymcad-mcp: call log continues: {}", path.display()));
         self.file = Some(next);
         self.bytes = head.len() as u64;
-        if let Some(rollover) = self.rollover.as_mut() {
+        if let (Some(rollover), Ok(id)) = (self.rollover.as_mut(), id) {
             rollover.current = path.clone();
             rollover.stamp = stamp;
-            rollover.kept.push_back(path);
-            let mut held = Vec::new();
-            while rollover.kept.len() > KEPT_FILES {
-                if let Some(old) = rollover.kept.pop_front() {
-                    // Under its lock, as retention removes: the name could by now be another server's file. One whose
-                    // lock is held this moment (the probe of a starting server) is tried again when the log next goes on.
-                    if matches!(remove_unheld(&old), Ok(false)) {
-                        held.push(old);
-                    }
-                }
-            }
-            held.into_iter().rev().for_each(|old| rollover.kept.push_front(old));
+            rollover.kept.push_back((path, id));
         }
         self.reserve = self.closing_reserve();
         true
@@ -335,10 +363,12 @@ fn create_file(path: &Path) -> io::Result<(File, u64)> {
 
 /// `create_file`, with `between` run after each creation and before the lock: the moment a probe can take the file.
 fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File, u64)> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     for _ in 0..CREATE_TRIES {
         let file =
             OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        // Whatever the umask took away: a log its own user cannot open could not be asked for its lock.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::other(format!("{} is not a regular file", path.display())));
@@ -361,7 +391,8 @@ fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File,
             return Ok((file, metadata.len()));
         }
     }
-    Err(io::Error::other(format!("{} was removed as it was made", path.display())))
+    // The next name may fare better (`create_named`).
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} was removed as it was made", path.display())))
 }
 
 fn start_record(app_note: &str, log_path: &Path, cwd: io::Result<PathBuf>) -> Value {
@@ -501,26 +532,47 @@ fn held(path: &Path) -> bool {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+            match file.try_lock() {
+                // Let go by name, not by closing: a child this process starts at this moment holds a copy of the
+                // handle until it runs its program, and the lock would stay with the copy.
+                Ok(()) => {
+                    let _ = file.unlock();
+                    false
+                }
+                Err(error) => matches!(error, fs::TryLockError::WouldBlock),
+            }
         })
     })
 }
 
 /// Remove a log only while holding its lock, so that a server that locked it after it was looked at keeps it, and one
 /// that creates a log meanwhile finds it removed and makes it again (`create_file`). False: it is held, and stays.
+/// The name is unlinked only while it is still the file that was locked: between the look and the lock another server
+/// may have removed that file and a writer made a new one of the same name. True also when nothing is left to remove.
 /// A log that may not be opened at all cannot be asked for its lock: it goes as every log went before there was one.
 fn remove_unheld(path: &Path) -> io::Result<bool> {
     let file = match probe(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             fs::remove_file(path)?;
             return Ok(true);
         }
         result => result?,
     };
+    remove_looked_at(path, &file)
+}
+
+/// The second half of `remove_unheld`: `file` is the log as it was opened under the name `path`.
+fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
     if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
         return Ok(false);
     }
-    fs::remove_file(path)?; // The handle, and with it the lock, is let go after the file is unlinked.
+    let id = file_id(&file.metadata()?);
+    if fs::symlink_metadata(path).is_ok_and(|named| file_id(&named) == id) {
+        fs::remove_file(path)?; // The handle, and with it the lock, is let go after the file is unlinked.
+    } else {
+        let _ = file.unlock();
+    }
     Ok(true)
 }
 
@@ -1518,33 +1570,55 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_the_window_whose_lock_is_held_is_removed_when_the_log_next_goes_on() {
+    fn retention_does_not_remove_a_new_file_of_the_name_it_looked_at() {
         let temp = TempDir::new();
-        let directory = temp.0.join("logs");
-        let log = small_log(&directory, 2048);
-        let (mut probe_at, mut probes, mut most) = (None, Vec::new(), 0);
-        for call in 0..240 {
-            assert!(log.record(json!({"kind": "call", "n": call, "pad": "p".repeat(300)})));
-            let files = log_files(&directory);
-            // Hold the first file after the first, as the probe of a starting server would for a moment.
-            if files.len() == 3 && probe_at.is_none() {
-                let probe = probe(&files[1]).unwrap();
-                // A process another test starts may hold a copy of the writer's old handle for a moment.
-                assert!((0..1000).any(|_| probe.try_lock().is_ok() || {
-                    std::thread::sleep(Duration::from_millis(1));
-                    false
-                }));
-                probes.push(probe);
-                probe_at = Some(call);
-            }
-            if probe_at.is_some_and(|at| call == at + 80) {
-                assert_eq!(files.len(), 2 + KEPT_FILES, "the held file stays, and only it: {files:?}");
-                probes.clear();
-            }
-            most = most.max(files.len());
+        let path = temp.0.join("qymcad-mcp-twice.jsonl");
+        fs::write(&path, b"old\n").unwrap();
+        let looked = probe(&path).unwrap();
+        // Another starting server removes the log meanwhile, and a writer makes its own of the same name.
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"new\n").unwrap();
+        assert!(remove_looked_at(&path, &looked).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"new\n", "the name is another file by now, and stays");
+        drop(looked);
+        assert!(remove_unheld(&path).unwrap());
+        assert!(!path.exists());
+        assert!(remove_unheld(&path).unwrap(), "a log that is gone already is no failure");
+    }
+
+    #[test]
+    fn a_window_file_that_cannot_be_removed_is_tried_again_and_too_many_stop_the_log() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        let closed = temp.0.join("closed");
+        fs::create_dir(&closed).unwrap();
+        let made = |name: &str| {
+            let path = closed.join(name);
+            fs::write(&path, b"{}\n").unwrap();
+            let id = file_id(&fs::metadata(&path).unwrap());
+            (path, id)
+        };
+        let kept: VecDeque<_> = (0..2 * KEPT_FILES).map(|i| made(&format!("qymcad-mcp-{i}.jsonl"))).collect();
+        let first = temp.0.join("first.jsonl");
+        let mut rollover =
+            Rollover { directory: temp.0.clone(), pid: 1, first: first.clone(), current: first, stamp: UNIX_EPOCH, kept: kept.clone() };
+        // A directory that lets nothing be removed (it does for root, who is not held by this).
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = fs::write(closed.join("none"), b"").is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+        if refused {
+            assert!(!rollover.make_room(), "with all its files left the log does not go on");
+            assert_eq!(rollover.kept, kept, "and each is still in the list, in order, to be tried again");
         }
-        assert_eq!(most, 2 + KEPT_FILES, "a held file adds one to the window while it is held");
-        assert_eq!(log_files(&directory).len(), 1 + KEPT_FILES, "and is removed when the log goes on after it is let go");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_file(closed.join("none"));
+        // One of them is by now another's file of the same name: it is not this process's to remove.
+        fs::remove_file(&kept[0].0).unwrap();
+        fs::write(&kept[0].0, b"another's\n").unwrap();
+        assert!(rollover.make_room());
+        assert_eq!(rollover.kept, kept.iter().skip(2 * KEPT_FILES - (KEPT_FILES - 1)).cloned().collect::<VecDeque<_>>());
+        let left: Vec<_> = kept.iter().filter(|(path, _)| path.exists()).map(|(path, _)| path.clone()).collect();
+        let expected: Vec<_> = [0, 2 * KEPT_FILES - 2, 2 * KEPT_FILES - 1].iter().map(|&i| kept[i].0.clone()).collect();
+        assert_eq!(left, expected, "the newest stay, and so does the name that is another's file");
     }
 
     #[test]

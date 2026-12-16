@@ -199,16 +199,18 @@ match, and every response after initialize is byte-identical with logging on or 
 Read the records in order: `call` saves received arguments before a tool runs, and `result` saves its answer
 and elapsed milliseconds with the same `seq`. The last `call` without a matching `result` identifies the call
 that crashed or hung, provided logging had not stopped because of an I/O failure or the size limit with no next file
-to go on in. Records also
+to go on in, and provided the files are all there: a `call` at the end of one file has its `result` in the next, and
+a long run removes its middle files (below), so read the newest files of the process, not only the first. Records also
 include startup, initialization, JSON-RPC errors, Rust panics and transport shutdown. Image results contain
 MIME type and `base64_bytes` (the original base64 string's UTF-8 byte length), with image data omitted.
 
-Logs contain tool arguments and results, including file paths, parameter values and error texts. They stay on
-local disk; nothing is sent anywhere. Each record is limited to 256 KiB and each file to 64 MiB; a full file ends
+Logs contain tool arguments and results, including file paths, parameter values and error texts. They stay in
+the log directory; nothing is sent anywhere. Each record is limited to 256 KiB and each file to 64 MiB; a full file ends
 with a `log_continues` record whose `next` is the name (the files stand in one directory) of the file the process
 writes on in: same pid, a later time in its name; it begins with `log_continued`, which names `previous` and `first`.
-The path announced at start is the first file's. A process keeps its first file and its newest three (at most 4 files,
-256 MiB), removing its own files between as it goes on, so `previous` of the oldest kept can name a file that is gone;
+The path announced at start is the first file's. A process keeps its first file and its newest three (4 files,
+256 MiB), removing its own files between as it goes on, so `previous` of the oldest kept can name a file that is gone
+(a file it cannot remove is tried again, and the log stops before a process holds more than 7);
 retention of the directory runs when a server starts. Oversized
 strings are cut with a truncation marker; oversized structured fields can become marked JSON-text prefixes.
 Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB;

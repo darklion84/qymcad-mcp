@@ -84,19 +84,27 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   cannot be made or its first line cannot be written (then the next file is removed). When the closing line itself
   cannot be written the next file is removed too and the log is disabled as after any failed write, with no
   `log_limit` record.
-- A process keeps its first file and its newest three, removing its own files between as it goes on: at most 4 files
-  of 64 MiB each. A removed file is not an error; the `log_continued` of the oldest one kept names a file that is
-  gone. Retention of the directory still runs only when a server starts.
+- A process keeps its first file and its newest three: 4 files of 64 MiB each. Before it makes a next file it
+  removes its own oldest after the first, each only while its name is still the file the process made (device and
+  inode: the name can by then be another server's file), and without asking for a lock, since the file is its own and
+  closed. A file already gone is not an error; the `log_continued` of the oldest one kept names a file that is gone.
+  A file that cannot be removed stays listed and is tried again the next time; with six files after the first left
+  the log does not go on and stops with `log_limit`, so a process never holds more than 7 files (448 MiB).
+  Retention of the directory still runs only when a server starts.
 - Each file is locked (`File::try_lock`, advisory, kept while the file is open) when created. The lock is never
   waited for without a bound: it is tried 50 times a millisecond apart, and a file whose lock stays held by another
   process is left to that process and the log takes the next name, so a writer never writes on in a file it does not
   hold. Where the file system has no locks the file is used unlocked. Retention removes a log only while it holds
   the lock on it (it opens the file for appending, or for reading when it may not be written to, never through a link
-  or on a FIFO, takes the lock, unlinks, lets go), and counts a log whose lock is held first against 200 files and
+  at the file's own name and never waiting on a FIFO, takes the lock, unlinks, lets go) and only while the name is
+  still the file it locked: of two servers that start together, the second finds the name gone or a writer's new
+  file under it, and leaves that, and counts a log whose lock is held first against 200 files and
   1 GiB: a live server's log is not removed, and live logs alone can exceed the limits. A lock counts as held when it
   is refused three times a millisecond apart, so that the probe of another starting server is not taken for a live
-  one. A writer that finds its new file unlinked by such a removal before it had the lock makes it again. A process
-  removes the files of its own window the same way, under the lock.
+  one. A probe lets its lock go by unlocking, not only by closing: a child process started at that moment holds a
+  copy of the handle until it runs its program, and the lock would stay with the copy. A writer that finds its new
+  file unlinked by such a removal before it had the lock makes it again. A new file is given mode 0600 whatever the
+  umask, so that its own user can always open it to ask for the lock.
   Only a lock refused as held marks a live log: where a file cannot be locked at all, or may not be opened at all,
   retention removes by age and size alone, as before, so the directory stays bounded.
 - Retention leaves room for a full log of the starting server, 256 MiB (it left one file, 64 MiB). The 1 GiB is what
@@ -106,5 +114,7 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   be opened, such as another user's in a shared directory: it cannot be asked for its lock, and leaving it would let
   the directory grow without bound, so it goes by age and size as every log did. The directory is meant for one user
   (the server makes it with mode 0700).
-- A file of a process's window whose lock is held at the moment of its removal (the probe of a starting server) stays
-  until the log next goes on: for that while a process holds one file more than four.
+- Left as they are: retention is one pass over what a start sees (two servers that start together each count the
+  same logs; a log locked between the look and the removal is not replaced by another); a write that fails part way
+  can leave a partial last line or an empty next file; a name given up because its lock stayed held leaves an empty
+  file for retention; any error of the lock other than "held" is taken as a file system without locks.

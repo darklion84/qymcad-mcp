@@ -8,20 +8,21 @@ All notable changes to this project are documented here. The format follows
 - The call log goes on past its 64 MiB file limit. A full file ends with a `log_continues` record whose `next` is the
   name of the next file (a name, not a path: the files stand in one directory), and the process writes on in that,
   which starts with `log_continued` (`previous`, `first`, also names). The names keep the form
-  `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl` with a later time. The path announced at start is still the first file's.
-  A process keeps its first file and its newest three, so at most 4 files of 64 MiB: it removes its own files between
-  as it goes on, and the `log_continued` of the oldest one kept names a file that is gone. When the next file cannot
+  `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl` with a later time. The path announced at start is still the first file's. A
+  process keeps its first file and its newest three, so 4 files of 64 MiB: it removes its own files between as it goes
+  on, and the `log_continued` of the oldest one kept names a file that is gone. A file it cannot remove is tried again
+  each time, and with too many left the log stops: a process never holds more than 7 files. When the next file cannot
   be made or written the log stops with one `log_limit` record, as before (without it, when the closing line itself
   cannot be written); no tool call fails. Retention at startup now leaves room for such a full log: it removes the
   oldest logs until the rest and 256 MiB fit in 1 GiB (it left 64 MiB).
 - Log retention does not remove the log a live server is writing. Each server keeps an advisory lock on the file it
-  writes (`flock`), and the retention at startup removes a log only while it holds the lock on it, so a log whose lock
-  is held stays, whatever its age, and counts first against the limits of 200 files and 1 GiB; when live logs alone
-  pass a limit, every other log goes. This holds where the lock can be seen: a local file system. It does not cover a
-  network mount where the lock of another process may not be seen (NFS, SMB), a server of an earlier release (it holds
-  no lock), a log of another user that this user may not open (a shared directory), or the earlier files of a live
-  server: only the file it writes now is locked, the rest are ordinary logs. The 1 GiB is what a start leaves: each
-  running server can add up to 256 MiB before the next one.
+  writes (`flock`), and the retention at startup removes a log only while it holds the lock on it and the name is
+  still that file, so a log whose lock is held stays, whatever its age, and counts first against the limits of 200
+  files and 1 GiB; when live logs alone pass a limit, every other log goes. This holds where the lock can be seen: a
+  local file system. It does not cover a network mount where the lock of another process may not be seen (NFS, SMB), a
+  server of an earlier release (it holds no lock), a log of another user that this user may not open (a shared
+  directory), or the earlier files of a live server: only the file it writes now is locked, the rest are ordinary
+  logs. The 1 GiB is what a start leaves: each running server can add up to 256 MiB before the next one.
 - **Incompatible.** `topology` takes a `limit` of at most 10000 (faces, and as many edges); a larger value is
   refused before the body is read, with the bound in the message and in the description of the argument. A reply of
   more rows than that is more than a caller can read, and `faces_total`, `edges_total`, `faces_omitted` and
@@ -47,30 +48,31 @@ All notable changes to this project are documented here. The format follows
 - `refresh_volumes` pauses 2 ms between two rounds of questions to the kernel while it answers "not ready" or "busy",
   instead of asking again at once for up to the 30 s it waits; nothing a call returns changes.
 - **Incompatible.** A name may not hold a character that reorders or hides text: the bidirectional controls U+061C,
-  U+200E, U+200F, U+202A-U+202E and U+2066-U+2069, and the invisible U+00AD, U+200B, U+2060-U+2064, U+FEFF,
-  U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. Until now only control characters were refused, so a label could carry a
-  U+202E that turns the text after it around, or a U+200B that shows nothing. Every place that checks a name uses one
-  function (`rename::refused_in_name`): the `name` of any tool, `piece_names`, `dimension_name`, the new name of
-  `param_set`, `rename`, the names of an import, a sketch and a Part. The refusal says "control characters or
-  characters that reorder or hide text"; U+200C and U+200D stay, since Persian, the Indic scripts and emoji need them.
-  Names already in a file or in a mesh are not checked and open as before, but sending such a name back is refused
-  even when it is the object's own (a `rename` to the same name was a no-op). The flags of England, Scotland and
-  Wales (emoji tag sequences) hold U+E0020-U+E007F and are refused too, and so are the line and paragraph separators
-  U+2028 and U+2029 and the fillers U+115F, U+1160, U+180E, U+3164 and U+FFA0. The schemas say it shortly ("no
-  control/hidden"), within the size budget of `tools/list`.
+  U+200E, U+200F, U+202A-U+202E and U+2066-U+2069, and the invisible U+00AD, U+200B, U+2060-U+2064, U+206A-U+206F,
+  U+FEFF, U+FFF9-U+FFFB, U+E0001 and U+E0020-U+E007F. Until now only control characters were refused, so a label could
+  carry a U+202E that turns the text after it around, or a U+200B that shows nothing. Every place that checks a name
+  uses one function (`rename::refused_in_name`): the `name` of any tool, `piece_names`, `dimension_name`, the new name
+  of `param_set`, `rename`, the names of an import, a sketch and a Part. The refusal says "control characters or
+  characters that reorder or hide text"; U+200C and U+200D stay, since Persian, the Indic scripts and emoji need them,
+  and so does U+180E, with which Mongolian words are spelt. Names already in a file or in a mesh are not checked and
+  open as before, but sending such a name back is refused even when it is the object's own (a `rename` to the same
+  name was a no-op). The flags of England, Scotland and Wales (emoji tag sequences) hold U+E0020-U+E007F and are
+  refused too, and so are the line and paragraph separators U+2028 and U+2029 and the fillers U+115F, U+1160, U+3164
+  and U+FFA0. The schemas say it shortly ("no control/hidden"), within the size budget of `tools/list`; the six names
+  of `primitive` are held to the rule without their schemas saying so.
 - `undo` returns `undone.arguments` as `null` when the call's arguments were more than 256 KiB of JSON text; the tool
   and the label are still returned, and the call is undone as any other. The undo history kept every call's arguments
   whole, and a message may be 8 MiB, so 16 groups could hold 128 MiB only to show them again; now at most 4 MiB. The
   arguments of a call under that size, which is every ordinary call, are returned as before. The description of
   `undo` says so, in fewer bytes than before.
-- A mesh export of many clones takes time with their number, not with its square: `laid` found the source of each
-  clone by a search of the nodes before it and now takes it from an index kept as the nodes are walked (1,000 clones
-  after 1,000 other bodies asked 1,001,000 questions of the nodes, now 1,001). The node found, for every input, is the
-  same. The app's own writer searches the same way and is not changed.
+- In a mesh export of many clones the server's own part takes time nearly with their number, not with its square:
+  `laid` found the source of each clone by a search of the nodes before it and now takes it from an index kept as the
+  nodes are walked (1,000 clones after 1,000 other bodies asked 1,001,000 questions of the nodes, now 1,001). The node
+  found, for every input, is the same. The app's own writer searches the same way and is not changed.
 - Every read that asks the kernel through `ask_body` (`topology`, selections, joints, `recognise`, the checks after an
   edit, the mesh formats of `export`) pauses 2 ms between two rounds while the kernel answers "not ready" or "busy",
-  as `refresh_volumes` does, instead of asking again at once for up to 30 s. The answers and the refusals are the
-  same.
+  as `refresh_volumes` does, instead of asking again at once for up to 30 s. What is answered or refused is the same;
+  a wait that reaches the 30 s can end as the error one pause sooner.
 - Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
   parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
   a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line
