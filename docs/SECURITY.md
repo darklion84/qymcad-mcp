@@ -136,7 +136,7 @@ log file is created with mode 0600 (where the mount gives the mode instead, the 
   parts). A `name` a tool creates or sets holds at most 256 characters and no control characters, checked when the
   arguments are decoded; a `name` that refers to what is there is not held to it (`param_delete`, and `param_set` of
   a parameter that exists, compared trimmed as the engine compares), and `param_set` checks a new name in its
-  handler, before it changes anything. Each limit is in the argument's description or in the `select` grammar that selections follow (a selection argument with a description of its own, such as `sweep.path.edges`, `remove_face.faces` or `measure.face`, does not point to it), but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
+  handler, before it changes anything. Each limit is in the argument's description or in the `select` grammar that selections follow (some selection arguments do not point to it: `sweep.path.edges`, `remove_face.faces`, `measure.face` among them), but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
 - **Kernel output on the protocol channel.** OpenCASCADE prints to stdout (F-019); the server moves fd 1 to
   stderr so nothing but JSON-RPC reaches the client (ADR 0005).
 

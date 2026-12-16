@@ -602,18 +602,22 @@ fn remove_probed(path: &Path, probed: io::Result<File>) -> io::Result<bool> {
 
 /// The second half of `remove_unheld`: `file` is the log as it was opened under the name `path`.
 fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
-    remove_after_lock(path, file, file.try_lock(), || drop(file.unlock()))
+    remove_after_lock(file.try_lock(), || remove_locked(path, file), || drop(file.unlock()))
 }
 
-/// `remove_looked_at`, given what asking for the lock of `file` came to and the way to let that lock go.
-fn remove_after_lock(path: &Path, file: &File, lock: Result<(), fs::TryLockError>, unlock: impl FnOnce()) -> io::Result<bool> {
+/// `remove_looked_at`, given what asking for the lock came to, the removal to do under it and the way to let it go.
+fn remove_after_lock(
+    lock: Result<(), fs::TryLockError>,
+    remove: impl FnOnce() -> io::Result<()>,
+    unlock: impl FnOnce(),
+) -> io::Result<bool> {
     let locked = match lock {
         Err(fs::TryLockError::WouldBlock) => return Ok(false),
         // Any other refusal: no lock is to be had (a file system without locks, or none left to give), and the log
         // goes by age and size as it always did.
         result => result.is_ok(),
     };
-    let removed = remove_locked(path, file);
+    let removed = remove();
     if locked {
         // Let go by name after the unlink, whatever came of it, and not only by closing (see `held`). A lock that
         // was not taken is not let go: on a network mount that call can wait for the server.
@@ -836,6 +840,38 @@ mod tests {
         for entry in fs::read_dir(&temp.0).unwrap() {
             assert!(fs::read(entry.unwrap().path()).unwrap().is_empty());
         }
+    }
+
+    /// What a start says goes to stderr, each as one line: the path of the log, and that others may read it.
+    #[test]
+    fn a_start_says_the_path_and_the_mode_on_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD_DIR: &str = "QYMCAD_TEST_SAID_DIR";
+        if let Some(directory) = std::env::var_os(CHILD_DIR) {
+            let log = CallLog::start_with(Ok(Some(PathBuf::from(directory))), false, "app note", |path, limit| {
+                let log = CallLog::open(path.clone(), limit)?;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+                Ok(log)
+            });
+            assert!(log.is_some());
+            return;
+        }
+        let temp = TempDir::new();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "calllog::tests::a_start_says_the_path_and_the_mode_on_stderr", "--nocapture"])
+            .env(CHILD_DIR, &temp.0)
+            .env("QYMCAD_MCP_LOG", "off")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        let logs: Vec<_> = fs::read_dir(&temp.0).unwrap().map(|entry| entry.unwrap().path().display().to_string()).collect();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        let notes: Vec<_> = stderr.lines().collect();
+        assert_eq!(notes.len(), 2, "exactly two stderr lines: {stderr}");
+        assert_eq!(notes[0], format!("qymcad-mcp: call log: {}", logs[0]), "{stderr}");
+        assert!(notes[1].starts_with(&format!("qymcad-mcp: call log: {} has mode 644", logs[0])), "{stderr}");
+        assert!(notes[1].ends_with("it lets other users read it"), "{stderr}");
     }
 
     #[test]
@@ -1765,37 +1801,45 @@ mod tests {
             assert!(matches!(removed, Ok(true)) && !path.exists(), "gone {gone}: {removed:?}");
             assert!(again.try_lock().is_ok(), "the lock is still held, gone: {gone}");
         }
-        // The unlink refused, to root as well: the name is a directory, which `remove_file` does not remove.
-        let directory = temp.0.join("a-directory");
-        fs::create_dir(&directory).unwrap();
-        let looked_at = File::open(&directory).unwrap();
-        let _copy = looked_at.try_clone().unwrap();
-        let again = File::open(&directory).unwrap();
-        let refused = remove_looked_at(&directory, &looked_at).unwrap_err();
-        assert_ne!(refused.kind(), io::ErrorKind::NotFound, "{refused}");
-        assert!(directory.is_dir());
-        assert!(again.try_lock().is_ok(), "the lock is still held after a refused unlink");
     }
 
-    /// What asking for the lock came to decides: held by another, nothing is removed or let go; taken, the log is
-    /// removed and the lock let go; not to be had, the log is removed all the same and no lock is let go.
+    /// What asking for the lock came to decides: held by another, nothing is removed or let go; taken, the removal is
+    /// done and the lock let go after it, also when the removal is refused; not to be had, the removal is done all the
+    /// same and no lock is let go.
     #[test]
-    fn a_lock_that_was_not_taken_is_not_let_go_and_the_log_still_goes() {
-        let temp = TempDir::new();
-        let path = temp.0.join("log.jsonl");
-        let cases: [(Result<(), fs::TryLockError>, Option<bool>, usize); 3] = [
-            (Err(fs::TryLockError::WouldBlock), Some(false), 0),
-            (Ok(()), Some(true), 1),
-            (Err(fs::TryLockError::Error(io::Error::other("no locks here"))), Some(true), 0),
+    fn a_lock_is_let_go_after_the_removal_and_one_that_was_not_taken_is_not() {
+        type Lock = fn() -> Result<(), fs::TryLockError>;
+        let held: Lock = || Err(fs::TryLockError::WouldBlock);
+        let taken: Lock = || Ok(());
+        let none: Lock = || Err(fs::TryLockError::Error(io::Error::other("no locks here")));
+        // The lock, whether the removal succeeds, what is returned (none: the removal's error), what is done in turn.
+        type Case = (&'static str, Lock, bool, Option<bool>, &'static [&'static str]);
+        let cases: [Case; 5] = [
+            ("held", held, true, Some(false), &[]),
+            ("taken", taken, true, Some(true), &["remove", "unlock"]),
+            ("taken, the removal refused", taken, false, None, &["remove", "unlock"]),
+            ("none", none, true, Some(true), &["remove"]),
+            ("none, the removal refused", none, false, None, &["remove"]),
         ];
-        for (lock, removed, unlocked) in cases {
-            fs::write(&path, "x").unwrap();
-            let file = probe(&path).unwrap();
-            let mut let_go = 0;
-            let said = format!("{lock:?}");
-            let result = remove_after_lock(&path, &file, lock, || let_go += 1).ok();
-            assert_eq!((result, path.exists(), let_go), (removed, removed == Some(false), unlocked), "{said}");
-            let _ = fs::remove_file(&path);
+        for (case, lock, removes, expected, order) in cases {
+            let done = std::cell::RefCell::new(Vec::new());
+            let result = remove_after_lock(
+                lock(),
+                || {
+                    done.borrow_mut().push("remove");
+                    if removes {
+                        Ok(())
+                    } else {
+                        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                    }
+                },
+                || done.borrow_mut().push("unlock"),
+            );
+            match expected {
+                Some(removed) => assert!(matches!(result, Ok(r) if r == removed), "{case}: {result:?}"),
+                None => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{case}"),
+            }
+            assert_eq!(done.into_inner(), order, "{case}");
         }
     }
 
