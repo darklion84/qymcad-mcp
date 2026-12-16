@@ -11,16 +11,16 @@ the original base64 string's UTF-8 bytes. Nothing is uploaded or sent anywhere b
 contents when sharing it. Set `QYMCAD_MCP_LOG=off` to disable logging, or choose another directory with that
 variable. CAD-path confinement through `QYMCAD_MCP_ROOT` does not select or confine the log directory.
 
-Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process, which keeps its first file and its newest three: 256 MiB, and never more than 7 files it wrote in when it cannot remove its own); truncation is marked. Oversized structured fields can be
+Records are bounded to 256 KiB and files to 64 MiB (a full file is followed by another of the same process, which keeps its first file and its newest three: 256 MiB, and never more than 7 files it wrote in, of those left where it made them, when it cannot remove its own); truncation is marked. Oversized structured fields can be
 replaced by marked JSON-text prefixes when cutting string values cannot meet the record limit.
 Retention runs on startup and removes only matching regular `qymcad-mcp-*.jsonl` files older than 30 days,
 then the oldest files above 200 previous logs, then the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB; servers already running can each add up to 256 MiB before the next start (448 MiB one that cannot remove its own files). A log whose advisory lock is held by a live process is
 not removed and is counted first against those limits; this needs a file system where the lock can be seen (a network mount such as NFS or
 SMB may not show it), a server that takes one (not an earlier release) and a log this user may open (not another user's in a shared directory), and covers only the file written now, not a server's earlier files. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
 
-The log directory is created readable by the user only (mode 0700, missing parents too); the default directory is
+The log directory is asked for readable by the user only (mode 0700, missing parents too; a file system that keeps no modes, such as FAT, gives its own to it and to the files); the default directory is
 made so again on every start (not when its path is a symbolic link to a directory: that is followed and left as it is), while a directory named by `QYMCAD_MCP_LOG` that already exists is left as it is. Each
-log file is created with mode 0600 (on a file system that keeps no modes, such as FAT, it has the modes of the mount, and the server says on stderr at start when those let other users read it), never through a symbolic link at its path, and only as a regular file.
+log file is created with mode 0600 (where the mount gives the mode instead, the server says on stderr at start when it lets other users read the file), never through a symbolic link at its path, and only as a regular file.
 
 ## Threats we guard against
 - **Oversized or malformed protocol input.** One message on stdin is at most 8 MiB (line ending excluded): a longer
@@ -136,7 +136,7 @@ log file is created with mode 0600 (on a file system that keeps no modes, such a
   parts). A `name` a tool creates or sets holds at most 256 characters and no control characters, checked when the
   arguments are decoded; a `name` that refers to what is there is not held to it (`param_delete`, and `param_set` of
   a parameter that exists, compared trimmed as the engine compares), and `param_set` checks a new name in its
-  handler, before it changes anything. Each limit is in the argument's description, but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
+  handler, before it changes anything. Each limit is in the argument's description or in the grammar it points to (`select`), but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
 - **Kernel output on the protocol channel.** OpenCASCADE prints to stdout (F-019); the server moves fd 1 to
   stderr so nothing but JSON-RPC reaches the client (ADR 0005).
 

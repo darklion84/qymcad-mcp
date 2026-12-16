@@ -108,7 +108,7 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   file unlinked by such a removal before it had the lock makes it again. A new file is given mode 0600 whatever the
   umask, so that its own user can always open it to ask for the lock; where the file system keeps no modes (FAT: the
   mount gives them) the file has the modes of the mount, as a log there always had, and the note at start says when
-  they let other users read it.
+  the file's mode lets other users read it (asked of the open file, not of its name).
   Only a lock refused as held marks a live log: where a file cannot be locked at all, or may not be opened at all,
   retention removes by age and size alone, as before, so the directory stays bounded.
 - Retention leaves room for a full log of the starting server, 256 MiB (it left one file, 64 MiB). The 1 GiB is what

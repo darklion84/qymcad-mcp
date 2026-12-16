@@ -150,7 +150,9 @@ impl CallLog {
                 return Ok(None); // The writer already reported the failure once.
             }
             note(&format!("qymcad-mcp: call log: {}", log.path.display()));
-            if let Some(warning) = fs::metadata(&log.path).ok().and_then(|metadata| open_to_others(&log.path, &metadata)) {
+            // Asked of the open file, not of its name: the name may be another file by now.
+            let metadata = log.writer.lock().ok().and_then(|writer| writer.file.as_ref().and_then(|file| file.metadata().ok()));
+            if let Some(warning) = metadata.and_then(|metadata| open_to_others(&log.path, &metadata)) {
                 note(&warning);
             }
             Ok(Some(log))
@@ -425,13 +427,14 @@ fn private_directory(directory: &Path, own: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// What to say of a log that others than its user may read: the file was asked for with mode 0600, and a file system
-/// that keeps no modes (FAT: the mount gives them) shows its own. The log is written all the same, as it always was.
+/// What to say of a log whose mode lets others than its user read it (the group's or the others' read bit): the file
+/// was asked for with mode 0600, and a file system that keeps no modes (FAT: the mount gives them) shows its own. The
+/// log is written all the same, as it always was. The directory may still keep them out; the note is of the file.
 fn open_to_others(path: &Path, metadata: &fs::Metadata) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     let mode = metadata.permissions().mode() & 0o777;
-    (mode & 0o077 != 0)
-        .then(|| format!("qymcad-mcp: call log: {} has mode {mode:03o} on this file system: other users may read it", path.display()))
+    (mode & 0o044 != 0)
+        .then(|| format!("qymcad-mcp: call log: {} has mode {mode:03o} on this file system: it lets other users read it", path.display()))
 }
 
 fn note(message: &str) {
@@ -570,7 +573,12 @@ fn held(path: &Path) -> bool {
 /// may have removed that file and a writer made a new one of the same name. True also when nothing is left to remove.
 /// A log that may not be opened at all cannot be asked for its lock: it goes as every log went before there was one.
 fn remove_unheld(path: &Path) -> io::Result<bool> {
-    let file = match probe(path) {
+    remove_probed(path, probe(path))
+}
+
+/// `remove_unheld`, given what `probe` said of `path`.
+fn remove_probed(path: &Path, probed: io::Result<File>) -> io::Result<bool> {
+    let file = match probed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             gone_is_removed(fs::remove_file(path))?;
@@ -586,17 +594,20 @@ fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
     if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
         return Ok(false);
     }
+    let removed = remove_locked(path, file);
+    // Let go by name after the unlink, whatever came of it, and not only by closing (see `held`).
+    let _ = file.unlock();
+    removed.map(|()| true)
+}
+
+/// Unlink `path` if it still names `file`, whose lock the caller holds.
+fn remove_locked(path: &Path, file: &File) -> io::Result<()> {
     let id = file_id(&file.metadata()?);
     match fs::symlink_metadata(path) {
-        // The handle, and with it the lock, is let go after the unlink.
-        Ok(named) if file_id(&named) == id => gone_is_removed(fs::remove_file(path))?,
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            let _ = file.unlock();
-            return Err(error);
-        }
-        _ => drop(file.unlock()),
+        Ok(named) if file_id(&named) == id => gone_is_removed(fs::remove_file(path)),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
-    Ok(true)
 }
 
 fn prune(directory: &Path, now: SystemTime) {
@@ -1702,11 +1713,41 @@ mod tests {
         let gone = temp.0.join("gone.jsonl");
         assert!(gone_is_removed(fs::remove_file(&gone)).is_ok());
         assert!(matches!(remove_unheld(&gone), Ok(true)));
+        // A log that may not be opened and is gone by the time it is unlinked: removed, not a failure.
+        assert!(matches!(remove_probed(&gone, Err(io::Error::from(io::ErrorKind::PermissionDenied))), Ok(true)));
+        // One that may not be opened and is there goes without its lock being asked.
+        fs::write(&gone, "").unwrap();
+        assert!(matches!(remove_probed(&gone, Err(io::Error::from(io::ErrorKind::PermissionDenied))), Ok(true)));
+        assert!(!gone.exists());
         let refused = gone_is_removed(Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     }
 
-    /// A log that the file system leaves open to others is said so; one of mode 0600 is not.
+    /// A probe lets its lock go by name when it has done, whether it unlinked or not: the handle may live on (the
+    /// caller's, or a copy in a child started at that moment), and the lock would stay with it.
+    #[test]
+    fn a_probe_lets_its_lock_go_while_its_handle_lives() {
+        let temp = TempDir::new();
+        let (path, other) = (temp.0.join("log.jsonl"), temp.0.join("other-name"));
+        for unlinked in [true, false] {
+            fs::write(&path, "x").unwrap();
+            fs::hard_link(&path, &other).unwrap();
+            let looked_at = probe(&path).unwrap();
+            let _copy = looked_at.try_clone().unwrap();
+            if !unlinked {
+                // The name is gone by the time the probe has the lock: nothing is unlinked.
+                fs::remove_file(&path).unwrap();
+            }
+            assert!(matches!(remove_looked_at(&path, &looked_at), Ok(true)));
+            assert!(!path.exists());
+            let again = File::open(&other).unwrap();
+            assert!(again.try_lock().is_ok(), "the lock is still held, unlinked: {unlinked}");
+            drop(again);
+            fs::remove_file(&other).unwrap();
+        }
+    }
+
+    /// A log whose mode lets others read is said so; one of mode 0600, or with no read bit for them, is not.
     #[test]
     fn a_log_that_others_may_read_is_said_so() {
         use std::os::unix::fs::PermissionsExt;
@@ -1715,10 +1756,14 @@ mod tests {
         fs::write(&path, "").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(open_to_others(&path, &fs::metadata(&path).unwrap()), None);
+        for mode in [0o620, 0o601, 0o633] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(open_to_others(&path, &fs::metadata(&path).unwrap()), None, "{mode:o}");
+        }
         for (mode, shown) in [(0o644, "644"), (0o604, "604"), (0o660, "660")] {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
             let said = open_to_others(&path, &fs::metadata(&path).unwrap()).unwrap();
-            assert!(said.contains(&format!("has mode {shown}")) && said.contains("other users may read it"), "{said}");
+            assert!(said.contains(&format!("has mode {shown}")) && said.contains("lets other users read it"), "{said}");
         }
     }
 

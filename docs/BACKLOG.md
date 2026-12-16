@@ -16,7 +16,7 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
   huge `limit` adds is the size of the reply. A bound would refuse or cut short what the release answers: a decision,
   not a fix.
 - Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
-  is at most 8 MiB, so 128 MiB at most). Not keeping large ones would change what `undo` returns (`undone.arguments`):
+  is at most 8 MiB of text, so 128 MiB of text; parsed, it takes more). Not keeping large ones would change what `undo` returns (`undone.arguments`):
   a decision, not a fix.
 - A name may hold format characters (U+202E turns the text after it around, U+200B shows nothing): `char::is_control`
   does not count them, and the app takes them. Refusing them is incompatible (a name a release took, and the emoji

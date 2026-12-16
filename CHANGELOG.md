@@ -11,12 +11,13 @@ All notable changes to this project are documented here. The format follows
   `qymcad-mcp-YYYYMMDDTHHMMSSZ-pid.jsonl` with a later time. The path announced at start is still the first file's. A
   process keeps its first file and its newest three, so 4 files of 64 MiB: it removes its own files between as it goes
   on, and the `log_continued` of the oldest one kept can name a file that is gone. A file it cannot remove is tried
-  again each time, and with too many left the log stops: a process never holds more than 7 files it wrote in. When the
-  next file cannot be made or written the log stops with one `log_limit` record, as before (without it, when the
-  closing line itself cannot be written); no tool call fails. Retention at startup now leaves room for such a full
+  again each time, and with too many left the log stops: a process never holds more than 7 files it wrote in
+  (of those that stay where it made them). When the next file cannot be made or begun the log stops with one
+  `log_limit` record, as before (without it, when the closing line itself cannot be written, and when a later write
+  fails, as any failed write always stopped it); no tool call fails. Retention at startup now leaves room for such a full
   log: it removes the oldest logs until the rest and 256 MiB fit in 1 GiB (it left 64 MiB). A log on a file system
-  that keeps no modes (FAT) is written as before, with the modes of the mount; when those let other users read it, the
-  server says so on stderr at start.
+  that keeps no modes (FAT) is written as before, with the modes of the mount; when the file's mode lets other users
+  read it, the server says so on stderr at start.
 - Log retention does not remove the log a live server is writing. Each server keeps an advisory lock on the file it
   writes (`flock`), and the retention at startup removes a log only while it holds the lock on it and the name is
   still that file, so a log whose lock is held stays, whatever its age, and counts first against the limits of 200
@@ -52,7 +53,7 @@ All notable changes to this project are documented here. The format follows
 - Every read that asks the kernel through `ask_body` (`topology`, selections, joints, `recognise`, the checks after an
   edit, the mesh formats of `export`) pauses 2 ms between two rounds while the kernel answers "not ready" or "busy",
   as `refresh_volumes` does, instead of asking again at once for up to 30 s. A question the kernel answers within the
-  30 s is answered or refused as before; at the end of the 30 s the last question falls about one pause later.
+  30 s is answered or refused as before; at the end of the 30 s the last question falls later than it did, by a pause at the least.
 - Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
   parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
   a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line
