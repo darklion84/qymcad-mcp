@@ -14,11 +14,6 @@ use std::ops::Range;
 /// Retain at most this many successful modelling tool calls per open document.
 pub const UNDO_LIMIT: usize = 16;
 
-/// The most bytes (as JSON text) of a call's arguments kept in its undo group. A message is at most 8 MiB and 16 groups
-/// are kept, so without it the groups could hold 128 MiB of arguments, kept only to be shown by `undo`. A call past it
-/// is undone as any other; `undo` shows its arguments as `null`.
-const KEPT_ARGUMENT_BYTES: usize = 256 * 1024;
-
 // Leave one group-sized reserve for follow-up commits during native run/tick.
 const NATIVE_STEP_RESERVE: usize = 512;
 
@@ -77,22 +72,6 @@ pub struct ToolCall {
     /// Localized created feature name, or a human action label when no feature was created.
     pub label: String,
     pub arguments: serde_json::Value,
-}
-
-/// Whether `arguments` written as JSON text fit [`KEPT_ARGUMENT_BYTES`]. The writing stops at the limit, so a large
-/// message is not written out whole to be weighed.
-fn fits_kept_arguments(arguments: &serde_json::Value) -> bool {
-    struct Room(usize);
-    impl std::io::Write for Room {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| std::io::Error::other("past the limit"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(Room(KEPT_ARGUMENT_BYTES), arguments).is_ok()
 }
 
 /// Current geometry and diagnostics after a native history move.
@@ -425,11 +404,6 @@ impl Session {
                 call.label = name;
             }
         }
-        if let Some(call) = &mut call {
-            if !fits_kept_arguments(&call.arguments) {
-                call.arguments = serde_json::Value::Null;
-            }
-        }
         self.history.redo.clear();
         let contexts = [snapshot.context, self.native.read().context().clone()];
         let memos = [snapshot.memo, self.rebuild_memo.clone()];
@@ -665,32 +639,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The call `undo` reports for one `param_set` recorded with `arguments`.
-    fn undone_arguments(arguments: serde_json::Value) -> ToolCall {
-        let mut s = Session::new_part().unwrap();
-        let mut snapshot = s.begin_tool_edit().unwrap();
-        snapshot.record_call("param_set", arguments);
-        s.param_set("w", &10.0.into()).unwrap();
-        s.finish_tool_edit(snapshot, true).unwrap();
-        s.undo().unwrap().call.unwrap()
-    }
-
-    /// The undo groups keep the arguments of a call only up to [`KEPT_ARGUMENT_BYTES`] of JSON text: the arguments of
-    /// a call of that size are shown by `undo` as sent, a byte more and they are `null`; the tool and the label stay.
-    /// Without the limit 16 groups held up to 128 MiB of arguments.
-    #[test]
-    fn undo_keeps_the_arguments_of_a_call_only_up_to_a_size() {
-        let padded = |pad: usize| serde_json::json!({"name": "w", "pad": "x".repeat(pad)});
-        let fixed = serde_json::to_vec(&padded(0)).unwrap().len();
-        let fits = padded(KEPT_ARGUMENT_BYTES - fixed);
-        assert_eq!(serde_json::to_vec(&fits).unwrap().len(), KEPT_ARGUMENT_BYTES);
-        assert!(undone_arguments(fits.clone()).arguments == fits, "arguments of the limit's size are kept");
-        let call = undone_arguments(padded(KEPT_ARGUMENT_BYTES - fixed + 1));
-        assert_eq!((call.tool.as_str(), call.label.as_str(), call.arguments.is_null()), ("param_set", "Set parameter", true));
-        let small = serde_json::json!({"name": "w", "value": 10});
-        assert_eq!(undone_arguments(small.clone()).arguments, small);
-    }
 
     /// D3-6 (R6-1): one step of an edit under a body that `n` sketches project makes 1 + n native steps in one call
     /// (QymCAD lays each sketch's projections again as a step of its own, `qymcad-session/src/lay.rs`): the reserve the

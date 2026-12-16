@@ -382,8 +382,8 @@ impl Session {
 /// A Part name as the rename tool takes it.
 pub(crate) fn part_name(raw: &str) -> Result<&str> {
     let name = raw.trim();
-    if name.is_empty() || raw.chars().any(crate::rename::refused_in_name) {
-        return Err(Error::Invalid("part name must be nonempty without control characters or characters that reorder or hide text".into()));
+    if name.is_empty() || raw.chars().any(char::is_control) {
+        return Err(Error::Invalid("part name must be nonempty without control characters".into()));
     }
     if name.parse::<Id>().is_ok() {
         return Err(Error::Invalid(format!("part name `{name}` is interpreted as an id; choose a nonnumeric name")));

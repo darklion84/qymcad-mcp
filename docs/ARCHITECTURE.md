@@ -25,15 +25,14 @@ process (`session.rs`: one OCCT factory and pool, shared by every document the p
 
 The session is isolated from the installed app: its home folder is private (under the session's scratch directory,
 `<tmp>/.qymcad-mcp-<pid>-<n>`, mode 0700), autosave is off, and the language catalogue is the English one built into
-the binary, so every refusal text the agent reads is QymCAD's own English wording. A scratch directory left by a dead
+the binary, so every refusal text of QymCAD that the agent reads is in its English wording (the server has refusals of its own beside them). A scratch directory left by a dead
 process is swept at the next start.
 
 ## The life of a tool call
 1. `transport.rs` reads a line of at most 8 MiB (`MAX_MESSAGE_BYTES`: a longer one is dropped as it is read and
    answered with an error, a line not in UTF-8 with a parse error), parses it and calls `Registry::call`
    (`crates/mcp/src/tools/mod.rs`). Decoding the arguments holds a `name` a tool creates or sets to one rule
-   (`common::name_argument`: at most 256 characters, no control characters and none that reorder or hide text
-   (`rename::refused_in_name`); not for `param_delete` and `param_set`,
+   (`common::name_argument`: at most 256 characters, no control characters; not for `param_delete` and `param_set`,
    whose `name` may refer to what is there: `param_set` checks a new name itself); list arguments are held to 1000 items
    (`common::listed`), sketch text to 4096 characters, a selection to 10 000 ids and parts. The elements of
    `piece_names` and `dimension_name` follow the same name rule in their tool handlers.
@@ -70,8 +69,7 @@ not one native step, and a green answer is not proof. The boundary works like th
   `take_back` until the document key is the one recorded, checking that each call removed exactly one step. If it
   cannot restore the key the history is marked broken: editing stops and `doc_save` accepts only a new path.
 - **Commit**: a call that made native steps becomes a `Group` (key before and after, the range of native steps, the
-  call's tool name and arguments, the Part worked in, the split memory; arguments past 256 KiB of JSON text are not
-  kept, `undo` shows them as `null`). The server keeps the last 16 groups
+  call's tool name and arguments, the Part worked in, the split memory). The server keeps the last 16 groups
   (`UNDO_LIMIT`); the native undo cap is set above that (`NATIVE_UNDO_CAP`, 17 × 512 steps) and trimmed as groups
   fall off the front. An edit stops before the native history could evict its own boundary
   (`check_native_step_budget`), keeping room for the follow-up projection steps.

@@ -83,7 +83,7 @@ struct BodyBooleanArgs {
     /// Timeline feature name; numeric-looking names are refused.
     #[serde(default)]
     name: Option<String>,
-    /// Optional body names for every output piece, primary first, at most 1000, each at most 256 characters, no control/hidden. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.
+    /// Optional body names for every output piece, primary first, at most 1000, each at most 256 characters without control characters. Names are returned and can be used by later tools. Later count/solid changes or ambiguous piece identities are refused atomically.
     #[serde(default)]
     piece_names: Option<Vec<String>>,
 }
@@ -164,7 +164,7 @@ struct SplitArgs {
     /// Split feature name, also used as the prefix for default native piece names. Names interpreted as numeric ids are refused.
     #[serde(default)]
     name: Option<String>,
-    /// Distinct native names of every resulting piece, in result order, at most 1000, each at most 256 characters, no control/hidden. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.
+    /// Distinct native names of every resulting piece, in result order, at most 1000, each at most 256 characters without control characters. Names interpreted as numeric ids (including +1 or leading zeroes) are refused. Default: <feature name> plus the next unused positive numbers in the document (1, 2, etc.), so successive unnamed splits stay addressable.
     #[serde(default)]
     piece_names: Option<Vec<String>>,
 }

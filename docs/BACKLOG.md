@@ -5,15 +5,25 @@ Known follow-ups that were consciously deferred. None is reachable as a defect t
 - `batch` closes its undo group through `state.doc()?` (`crates/mcp/src/tools/batch.rs`). No step allowed in a batch
   replaces the session, so the snapshot is always restored or finished. If one ever could, hold the session across
   execute and finish, or use a guard that finishes on drop.
-- `tools/list` is within 200 bytes of its budget of 220,000 (`crates/mcp/tests/it/tools_list_budget.rs`): the next
+- `tools/list` is within 100 bytes of its budget of 220,000 (`crates/mcp/tests/it/tools_list_budget.rs`): the next
   longer description needs a shorter one elsewhere, or a decision to raise the budget.
 - The server refuses a new parameter or named dimension that differs from an existing one only by letter case (ADR
   0021), comparing by Unicode lowercase: `ss` and `ß`, or `σ` and `ς`, are not twins. QymCAD itself holds names of
   another case apart (`params::tests`), so the guard is the server's own and full case folding would not mirror the
   app. Dropping the guard to mirror the app is a decision, not a fix.
+- `topology`'s `limit` has no upper bound (`tools/topology.rs`): a caller that asks for every row of a body of 10^5
+  faces gets a reply of tens of MiB in one message. The body is read whole, in one pass, whatever the `limit`; what a
+  huge `limit` adds is the size of the reply. A bound would refuse or cut short what the release answers: a decision,
+  not a fix.
+- Undo history keeps each call's arguments whole (`history.rs`): 16 groups bound the count, not their size (a message
+  is at most 8 MiB, so 128 MiB at most). Not keeping large ones would change what `undo` returns (`undone.arguments`):
+  a decision, not a fix.
+- A name may hold format characters (U+202E turns the text after it around, U+200B shows nothing): `char::is_control`
+  does not count them, and the app takes them. Refusing them is incompatible (a name a release took, and the emoji
+  flags that are spelt with tag characters, would be refused): a decision, not a fix.
 - The call log's directory is trimmed only when a server starts (ADR 0018): until the next start every running
-  server can add up to 256 MiB, so 1 GiB is what a start leaves, not a ceiling. Trimming when a log goes on into a
-  next file would hold it at all times.
+  server can add up to 256 MiB (448 MiB one that cannot remove its own files), so 1 GiB is what a start leaves, not a
+  ceiling. Trimming when a log goes on into a next file would hold it closer; live logs alone can still pass it.
 - A live server's log is known by its advisory lock. Where the lock of another process may not be seen (some network
   mounts) or the log may not be opened (another user's, in a shared directory), retention goes by age and size alone
   and can remove a live log. The directory is meant to be one user's, on a local disk.

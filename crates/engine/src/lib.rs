@@ -93,7 +93,7 @@ pub use move_body::{Move, MoveResult, Rotation};
 pub use params::ParamInfo;
 pub use patterns::{ArrayDir, AxisRef};
 pub use primitive::{Joined, Placement, PrimitiveInfo, PrimitiveSpec};
-pub use rename::{refused_in_name, RenameResult, RenameTarget, RenamedTarget};
+pub use rename::{RenameResult, RenameTarget, RenamedTarget};
 pub use render::{render_background, Rendered, View, RENDER_MAX_SIDE, RENDER_MIN_SIDE};
 pub use reorder::{RehostedSketch, ReorderResult, RewiredFeature};
 pub use revolve::Revolve;

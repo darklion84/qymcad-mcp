@@ -106,7 +106,9 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   one. A probe lets its lock go by unlocking, not only by closing: a child process started at that moment holds a
   copy of the handle until it runs its program, and the lock would stay with the copy. A writer that finds its new
   file unlinked by such a removal before it had the lock makes it again. A new file is given mode 0600 whatever the
-  umask, so that its own user can always open it to ask for the lock.
+  umask, so that its own user can always open it to ask for the lock; where the file system keeps no modes (FAT: the
+  mount gives them) the file has the modes of the mount, as a log there always had, and the note at start says when
+  they let other users read it.
   Only a lock refused as held marks a live log: where a file cannot be locked at all, or may not be opened at all,
   retention removes by age and size alone, as before, so the directory stays bounded.
 - Retention leaves room for a full log of the starting server, 256 MiB (it left one file, 64 MiB). The 1 GiB is what
@@ -120,4 +122,7 @@ behavior or adding dependencies to the synchronous transport (ADR 0002).
   same logs; a log locked between the look and the removal is not replaced by another); a write that fails part way
   can leave a partial last line or an empty next file; a name given up because its lock stayed held leaves an empty
   file for retention; any error of the lock other than "held" is taken as a file system without locks; retention
-  leaves room for 4 files of the starting server, not for the 7 of one that cannot remove its own.
+  leaves room for 4 files of the starting server, not for the 7 of one that cannot remove its own; on a file system
+  that takes the mode at creation but refuses to change it, a umask that takes the owner's own bits away leaves a log
+  its user cannot open, which retention removes by age and size as any log it cannot ask; a file of the window that
+  is not found when it is to be removed is taken as gone, also when its directory was only moved away for a moment.

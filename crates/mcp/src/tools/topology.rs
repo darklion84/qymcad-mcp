@@ -510,14 +510,10 @@ pub struct TopologyArgs {
     /// Also list each face's edge ids and each edge's two face ids (default false).
     #[serde(default)]
     pub adjacency: bool,
-    /// At most this many faces and this many edges (default 60, at most 10000).
+    /// At most this many faces and this many edges (default 60).
     #[serde(default)]
     pub limit: Option<usize>,
 }
-
-/// The largest `limit` of `topology`. The reply holds that many faces and that many edges in one message, so a limit
-/// past this is no request a caller can read; the body's own totals say how much is omitted.
-const MAX_TOPOLOGY_LIMIT: usize = 10_000;
 
 /// The rows `ids` name, in the order of `ids`: the first row of an id when several share it, an id no row has dropped.
 /// One pass over the rows, not one search of them per id.
@@ -606,9 +602,6 @@ pub fn tools() -> Vec<Tool> {
             |st, a: TopologyArgs| {
                 listed("face_kind", a.face_kind.as_ref().map_or(0, Vec::len))?;
                 listed("edge_kind", a.edge_kind.as_ref().map_or(0, Vec::len))?;
-                if let Some(limit) = a.limit.filter(|limit| *limit > MAX_TOPOLOGY_LIMIT) {
-                    return Err(format!("`limit` is {limit}, at most {MAX_TOPOLOGY_LIMIT} faces and as many edges; filter with face_kind, edge_kind, facing or along"));
-                }
                 let s = st.doc()?;
                 let body = body_of(s, &a.body)?;
                 let t = s.topology(body, a.adjacency).map_err(err)?;

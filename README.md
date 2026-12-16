@@ -210,11 +210,11 @@ with a `log_continues` record whose `next` is the name (the files stand in one d
 writes on in: same pid, a later time in its name; it begins with `log_continued`, which names `previous` and `first`.
 The path announced at start is the first file's. A process keeps its first file and its newest three (4 files,
 256 MiB), removing its own files between as it goes on, so `previous` of the oldest kept can name a file that is gone
-(a file it cannot remove is tried again, and the log stops before a process holds more than 7);
+(a file it cannot remove is tried again, and the log stops before a process holds more than 7 it wrote in);
 retention of the directory runs when a server starts. Oversized
 strings are cut with a truncation marker; oversized structured fields can become marked JSON-text prefixes.
 Startup removes matching logs older than 30 days, then keeps at most 200 previous logs, then removes the oldest until all logs, a full new one (256 MiB) included, fit in 1 GiB;
-servers already running can each add up to 256 MiB before the next start.
+servers already running can each add up to 256 MiB before the next start (448 MiB one that cannot remove its own files).
 A log whose lock is held by a live server is not removed: it counts first against those limits, and if live logs alone
 pass them every other log goes and the live ones stay. This holds where the lock can be seen, a local file system; not
 on a network mount where it may not be (NFS, SMB), not for a server of an earlier release (no lock), not for another user's log that may not be opened, and only the file a server writes now

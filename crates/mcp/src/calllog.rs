@@ -150,6 +150,9 @@ impl CallLog {
                 return Ok(None); // The writer already reported the failure once.
             }
             note(&format!("qymcad-mcp: call log: {}", log.path.display()));
+            if let Some(warning) = fs::metadata(&log.path).ok().and_then(|metadata| open_to_others(&log.path, &metadata)) {
+                note(&warning);
+            }
             Ok(Some(log))
         });
         match result {
@@ -373,7 +376,8 @@ fn create_file_with(path: &Path, mut between: impl FnMut()) -> io::Result<(File,
         let file =
             OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
         // Whatever the umask took away: a log its own user cannot open could not be asked for its lock. Where the file
-        // system has no modes to set, the log is written all the same.
+        // system has no modes to set (FAT: the mount gives them), the log is written all the same, as it was before
+        // this call was made, with the modes of the mount; `start_with` says so when they let others read.
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         let metadata = file.metadata()?;
         if !metadata.is_file() {
@@ -419,6 +423,15 @@ fn private_directory(directory: &Path, own: bool) -> io::Result<()> {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// What to say of a log that others than its user may read: the file was asked for with mode 0600, and a file system
+/// that keeps no modes (FAT: the mount gives them) shows its own. The log is written all the same, as it always was.
+fn open_to_others(path: &Path, metadata: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = metadata.permissions().mode() & 0o777;
+    (mode & 0o077 != 0)
+        .then(|| format!("qymcad-mcp: call log: {} has mode {mode:03o} on this file system: other users may read it", path.display()))
 }
 
 fn note(message: &str) {
@@ -560,7 +573,7 @@ fn remove_unheld(path: &Path) -> io::Result<bool> {
     let file = match probe(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            fs::remove_file(path)?;
+            gone_is_removed(fs::remove_file(path))?;
             return Ok(true);
         }
         result => result?,
@@ -577,7 +590,10 @@ fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         // The handle, and with it the lock, is let go after the unlink.
         Ok(named) if file_id(&named) == id => gone_is_removed(fs::remove_file(path))?,
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            let _ = file.unlock();
+            return Err(error);
+        }
         _ => drop(file.unlock()),
     }
     Ok(true)
@@ -1677,6 +1693,33 @@ mod tests {
         assert_eq!(fs::read_to_string(at(2)).unwrap(), "taken");
         assert_eq!(read_records(&at(0)).last().unwrap()["next"], base_name(&at(3)));
         assert_eq!(read_records(&at(3))[0]["kind"], "log_continued");
+    }
+
+    /// A file that is gone when it is to be removed counts as removed; any other refusal stays an error.
+    #[test]
+    fn a_file_gone_first_is_removed_and_another_error_is_kept() {
+        let temp = TempDir::new();
+        let gone = temp.0.join("gone.jsonl");
+        assert!(gone_is_removed(fs::remove_file(&gone)).is_ok());
+        assert!(matches!(remove_unheld(&gone), Ok(true)));
+        let refused = gone_is_removed(Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// A log that the file system leaves open to others is said so; one of mode 0600 is not.
+    #[test]
+    fn a_log_that_others_may_read_is_said_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        let path = temp.0.join("log.jsonl");
+        fs::write(&path, "").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(open_to_others(&path, &fs::metadata(&path).unwrap()), None);
+        for (mode, shown) in [(0o644, "644"), (0o604, "604"), (0o660, "660")] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let said = open_to_others(&path, &fs::metadata(&path).unwrap()).unwrap();
+            assert!(said.contains(&format!("has mode {shown}")) && said.contains("other users may read it"), "{said}");
+        }
     }
 
     #[test]

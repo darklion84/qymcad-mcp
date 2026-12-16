@@ -1,4 +1,4 @@
-//! Round B: the upper bound of `topology`'s `limit`.
+//! Round B: `topology`'s `limit`, and the rows `select` returns.
 
 use qymcad_mcp::tools::Registry;
 use serde_json::{json, Value};
@@ -17,25 +17,22 @@ fn block() -> Registry {
     r
 }
 
-/// Before this round `limit` took any number, and a call with a huge one walked the whole body for it. A limit up to the
-/// bound is answered as before, one past it is refused with the bound in the message, and the description says it.
+/// `limit` takes any number, as in the release before: one past the body's rows returns every row and omits none, a
+/// small one says how many it left out, and the description names the default alone.
 #[test]
-fn topology_limit_has_an_upper_bound_that_the_refusal_and_the_description_name() {
+fn topology_limit_takes_any_number_as_before() {
     let mut r = block();
-    let at_bound = call(&mut r, "topology", json!({"limit": 10000, "adjacency": true}));
-    assert_eq!((at_bound["faces"].as_array().unwrap().len(), at_bound["edges"].as_array().unwrap().len()), (6, 12));
-    assert!(at_bound.get("faces_omitted").is_none());
-    for limit in [10001, 1_000_000_000_000_u64] {
-        let error = r.call("topology", json!({"limit": limit})).unwrap().unwrap_err();
-        assert!(error.contains(&format!("`limit` is {limit}, at most 10000")), "{error}");
+    for limit in [10000, 10001, 1_000_000_000_000_u64] {
+        let all = call(&mut r, "topology", json!({"limit": limit, "adjacency": true}));
+        assert_eq!((all["faces"].as_array().unwrap().len(), all["edges"].as_array().unwrap().len()), (6, 12), "{limit}");
+        assert!(all.get("faces_omitted").is_none() && all.get("edges_omitted").is_none(), "{limit}");
     }
-    // A refusal changes nothing and costs nothing: the next call is answered.
     let small = call(&mut r, "topology", json!({"limit": 2}));
     assert_eq!((small["faces"].as_array().unwrap().len(), small["faces_omitted"].clone()), (2, json!(4)));
 
     let docs = Registry::new().markdown();
     let topology = docs.split_once("\n## topology\n").unwrap().1.split("\n## ").next().unwrap();
-    assert!(topology.contains("default 60, at most 10000"), "{topology}");
+    assert!(topology.contains("(default 60)"), "{topology}");
 }
 
 /// `select` returns the rows of the ids it found, each once and in the order of the ids, as `topology` lists them.
