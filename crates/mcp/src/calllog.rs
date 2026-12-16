@@ -865,6 +865,9 @@ mod tests {
             .unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{stderr}");
+        // Nothing of it on stdout, which is the protocol's.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("call log"), "{stdout}");
         let logs: Vec<_> = fs::read_dir(&temp.0).unwrap().map(|entry| entry.unwrap().path().display().to_string()).collect();
         assert_eq!(logs.len(), 1, "{logs:?}");
         let notes: Vec<_> = stderr.lines().collect();
@@ -1801,6 +1804,13 @@ mod tests {
             assert!(matches!(removed, Ok(true)) && !path.exists(), "gone {gone}: {removed:?}");
             assert!(again.try_lock().is_ok(), "the lock is still held, gone: {gone}");
         }
+        // A removal that is refused is an error, not a log removed: the name is a directory, which `remove_file`
+        // does not remove for root either.
+        let directory = temp.0.join("a-directory");
+        fs::create_dir(&directory).unwrap();
+        let refused = remove_looked_at(&directory, &File::open(&directory).unwrap()).unwrap_err();
+        assert_ne!(refused.kind(), io::ErrorKind::NotFound, "{refused}");
+        assert!(directory.is_dir());
     }
 
     /// What asking for the lock came to decides: held by another, nothing is removed or let go; taken, the removal is
