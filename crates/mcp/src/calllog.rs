@@ -593,7 +593,8 @@ fn remove_probed(path: &Path, probed: io::Result<File>) -> io::Result<bool> {
 fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
     let locked = match file.try_lock() {
         Err(fs::TryLockError::WouldBlock) => return Ok(false),
-        // Any other refusal: a file system without locks, where a log goes by age and size as it always did.
+        // Any other refusal: no lock is to be had (a file system without locks, or none left to give), and the log
+        // goes by age and size as it always did.
         result => result.is_ok(),
     };
     let removed = remove_locked(path, file);

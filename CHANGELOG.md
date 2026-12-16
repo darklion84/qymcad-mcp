@@ -53,7 +53,8 @@ All notable changes to this project are documented here. The format follows
 - Every read that asks the kernel through `ask_body` (`topology`, selections, joints, `recognise`, the checks after an
   edit, the mesh formats of `export`) pauses 2 ms between two rounds while the kernel answers "not ready" or "busy",
   as `refresh_volumes` does, instead of asking again at once for up to 30 s. A question the kernel answers within the
-  30 s is answered or refused as before; at the end of the 30 s the last question can fall later than it did, by about a pause.
+  30 s is answered or refused as before; the 30 s is the time after which no further question is planned, so the last one can fall later than it did, by the
+  pause and what the scheduler adds to it.
 - Names that differ only by letter case: no change. The app compares names by their bytes (`h` and `H` are two
   parameters there), the server's refusal of a new case twin is its own guard against a mistyped name (ADR 0021), and
   a pair without a common lowercase (`ss` and `ß`) is held apart by the app as the twins would be; the backlog line
