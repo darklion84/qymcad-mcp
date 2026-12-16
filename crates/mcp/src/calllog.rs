@@ -134,11 +134,22 @@ impl CallLog {
         directory: io::Result<Option<PathBuf>>,
         own: bool,
         app_note: &str,
+        open: impl FnMut(PathBuf, u64) -> io::Result<Self>,
+    ) -> Option<Self> {
+        Self::start_saying(directory, own, app_note, open, &mut note)
+    }
+
+    /// `start_with`, with what it says of the log (on stderr) given to `say`.
+    fn start_saying(
+        directory: io::Result<Option<PathBuf>>,
+        own: bool,
+        app_note: &str,
         mut open: impl FnMut(PathBuf, u64) -> io::Result<Self>,
+        say: &mut dyn FnMut(&str),
     ) -> Option<Self> {
         let result = directory.and_then(|directory| {
             let Some(directory) = directory else {
-                note("qymcad-mcp: call log: off");
+                say("qymcad-mcp: call log: off");
                 return Ok(None);
             };
             private_directory(&directory, own)?;
@@ -149,18 +160,18 @@ impl CallLog {
             if !log.record(start_record(app_note, log.path(), std::env::current_dir())) {
                 return Ok(None); // The writer already reported the failure once.
             }
-            note(&format!("qymcad-mcp: call log: {}", log.path.display()));
+            say(&format!("qymcad-mcp: call log: {}", log.path.display()));
             // Asked of the open file, not of its name: the name may be another file by now.
             let metadata = log.writer.lock().ok().and_then(|writer| writer.file.as_ref().and_then(|file| file.metadata().ok()));
             if let Some(warning) = metadata.and_then(|metadata| open_to_others(&log.path, &metadata)) {
-                note(&warning);
+                say(&warning);
             }
             Ok(Some(log))
         });
         match result {
             Ok(log) => log,
             Err(error) => {
-                note(&format!("qymcad-mcp: call log disabled: {error}"));
+                say(&format!("qymcad-mcp: call log disabled: {error}"));
                 None
             }
         }
@@ -591,7 +602,12 @@ fn remove_probed(path: &Path, probed: io::Result<File>) -> io::Result<bool> {
 
 /// The second half of `remove_unheld`: `file` is the log as it was opened under the name `path`.
 fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
-    let locked = match file.try_lock() {
+    remove_after_lock(path, file, file.try_lock(), || drop(file.unlock()))
+}
+
+/// `remove_looked_at`, given what asking for the lock of `file` came to and the way to let that lock go.
+fn remove_after_lock(path: &Path, file: &File, lock: Result<(), fs::TryLockError>, unlock: impl FnOnce()) -> io::Result<bool> {
+    let locked = match lock {
         Err(fs::TryLockError::WouldBlock) => return Ok(false),
         // Any other refusal: no lock is to be had (a file system without locks, or none left to give), and the log
         // goes by age and size as it always did.
@@ -601,7 +617,7 @@ fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
     if locked {
         // Let go by name after the unlink, whatever came of it, and not only by closing (see `held`). A lock that
         // was not taken is not let go: on a network mount that call can wait for the server.
-        let _ = file.unlock();
+        unlock();
     }
     removed.map(|()| true)
 }
@@ -1733,31 +1749,120 @@ mod tests {
     /// caller's, or a copy in a child started at that moment), and the lock would stay with it.
     #[test]
     fn a_probe_lets_its_lock_go_while_its_handle_lives() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = TempDir::new();
         let path = temp.0.join("log.jsonl");
-        // Unlinked; the name gone before the probe has the lock; the unlink refused (to anyone but root).
-        for case in ["unlinked", "gone", "refused"] {
+        // Unlinked; the name gone before the probe has the lock.
+        for gone in [false, true] {
             fs::write(&path, "x").unwrap();
             let looked_at = probe(&path).unwrap();
             let _copy = looked_at.try_clone().unwrap();
             // Another opening of the same file, to ask for the lock once the probe has done.
             let again = OpenOptions::new().append(true).open(&path).unwrap();
-            match case {
-                "gone" => fs::remove_file(&path).unwrap(),
-                "refused" => fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o500)).unwrap(),
-                _ => {}
+            if gone {
+                fs::remove_file(&path).unwrap();
             }
             let removed = remove_looked_at(&path, &looked_at);
-            fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
-            match (case, path.exists()) {
-                ("refused", true) => assert!(removed.is_err(), "{removed:?}"),
-                _ => assert!(matches!(removed, Ok(true)) && !path.exists(), "{case}: {removed:?}"),
-            }
-            assert!(again.try_lock().is_ok(), "the lock is still held: {case}");
-            drop(again);
+            assert!(matches!(removed, Ok(true)) && !path.exists(), "gone {gone}: {removed:?}");
+            assert!(again.try_lock().is_ok(), "the lock is still held, gone: {gone}");
+        }
+        // The unlink refused, to root as well: the name is a directory, which `remove_file` does not remove.
+        let directory = temp.0.join("a-directory");
+        fs::create_dir(&directory).unwrap();
+        let looked_at = File::open(&directory).unwrap();
+        let _copy = looked_at.try_clone().unwrap();
+        let again = File::open(&directory).unwrap();
+        let refused = remove_looked_at(&directory, &looked_at).unwrap_err();
+        assert_ne!(refused.kind(), io::ErrorKind::NotFound, "{refused}");
+        assert!(directory.is_dir());
+        assert!(again.try_lock().is_ok(), "the lock is still held after a refused unlink");
+    }
+
+    /// What asking for the lock came to decides: held by another, nothing is removed or let go; taken, the log is
+    /// removed and the lock let go; not to be had, the log is removed all the same and no lock is let go.
+    #[test]
+    fn a_lock_that_was_not_taken_is_not_let_go_and_the_log_still_goes() {
+        let temp = TempDir::new();
+        let path = temp.0.join("log.jsonl");
+        let cases: [(Result<(), fs::TryLockError>, Option<bool>, usize); 3] = [
+            (Err(fs::TryLockError::WouldBlock), Some(false), 0),
+            (Ok(()), Some(true), 1),
+            (Err(fs::TryLockError::Error(io::Error::other("no locks here"))), Some(true), 0),
+        ];
+        for (lock, removed, unlocked) in cases {
+            fs::write(&path, "x").unwrap();
+            let file = probe(&path).unwrap();
+            let mut let_go = 0;
+            let said = format!("{lock:?}");
+            let result = remove_after_lock(&path, &file, lock, || let_go += 1).ok();
+            assert_eq!((result, path.exists(), let_go), (removed, removed == Some(false), unlocked), "{said}");
             let _ = fs::remove_file(&path);
         }
+    }
+
+    /// What a start says: the path of the log, and after it that others may read the log when its mode lets them. The
+    /// mode is that of the file the log writes, whatever the name is by then.
+    #[test]
+    fn a_start_says_that_others_may_read_the_log_it_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        // What is done to the log between its opening and the note: nothing; its mode opened to others; the same and
+        // the name then given to a private file; the name given to a file open to others.
+        type Change = fn(&Path);
+        let cases: [(&str, Change, bool); 4] = [
+            ("private", |_| {}, false),
+            ("open to others", |path| fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap(), true),
+            (
+                "open to others, the name now a private file",
+                |path| {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+                    fs::remove_file(path).unwrap();
+                    fs::write(path, "").unwrap();
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+                },
+                true,
+            ),
+            (
+                "private, the name now a file open to others",
+                |path| {
+                    fs::remove_file(path).unwrap();
+                    fs::write(path, "").unwrap();
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+                },
+                false,
+            ),
+        ];
+        for (case, change, warned) in cases {
+            let temp = TempDir::new();
+            let mut said = Vec::new();
+            let log = CallLog::start_saying(
+                Ok(Some(temp.0.clone())),
+                false,
+                "app note",
+                |path, limit| {
+                    let log = CallLog::open(path.clone(), limit)?;
+                    change(&path);
+                    Ok(log)
+                },
+                &mut |message| said.push(message.to_owned()),
+            )
+            .unwrap();
+            let path = log.path().display().to_string();
+            assert_eq!(said[0], format!("qymcad-mcp: call log: {path}"), "{case}");
+            if warned {
+                assert_eq!(said.len(), 2, "{case}: {said:?}");
+                assert!(
+                    said[1].contains(&path) && said[1].contains("has mode 644") && said[1].contains("lets other users read it"),
+                    "{case}: {said:?}"
+                );
+            } else {
+                assert_eq!(said.len(), 1, "{case}: {said:?}");
+            }
+        }
+        // A log that is off or cannot be started says so through the same way.
+        let mut said = Vec::new();
+        let mut keep = |message: &str| said.push(message.to_owned());
+        assert!(CallLog::start_saying(Ok(None), false, "app note", CallLog::open, &mut keep).is_none());
+        assert!(CallLog::start_saying(Err(io::Error::other("no home")), false, "app note", CallLog::open, &mut keep).is_none());
+        assert_eq!(said, ["qymcad-mcp: call log: off", "qymcad-mcp: call log disabled: no home"]);
     }
 
     /// A log whose mode lets others read is said so; one of mode 0600, or with no read bit for them, is not.
