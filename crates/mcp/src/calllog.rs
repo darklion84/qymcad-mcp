@@ -591,12 +591,17 @@ fn remove_probed(path: &Path, probed: io::Result<File>) -> io::Result<bool> {
 
 /// The second half of `remove_unheld`: `file` is the log as it was opened under the name `path`.
 fn remove_looked_at(path: &Path, file: &File) -> io::Result<bool> {
-    if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-        return Ok(false);
-    }
+    let locked = match file.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        // Any other refusal: a file system without locks, where a log goes by age and size as it always did.
+        result => result.is_ok(),
+    };
     let removed = remove_locked(path, file);
-    // Let go by name after the unlink, whatever came of it, and not only by closing (see `held`).
-    let _ = file.unlock();
+    if locked {
+        // Let go by name after the unlink, whatever came of it, and not only by closing (see `held`). A lock that
+        // was not taken is not let go: on a network mount that call can wait for the server.
+        let _ = file.unlock();
+    }
     removed.map(|()| true)
 }
 
@@ -1727,23 +1732,30 @@ mod tests {
     /// caller's, or a copy in a child started at that moment), and the lock would stay with it.
     #[test]
     fn a_probe_lets_its_lock_go_while_its_handle_lives() {
+        use std::os::unix::fs::PermissionsExt;
         let temp = TempDir::new();
-        let (path, other) = (temp.0.join("log.jsonl"), temp.0.join("other-name"));
-        for unlinked in [true, false] {
+        let path = temp.0.join("log.jsonl");
+        // Unlinked; the name gone before the probe has the lock; the unlink refused (to anyone but root).
+        for case in ["unlinked", "gone", "refused"] {
             fs::write(&path, "x").unwrap();
-            fs::hard_link(&path, &other).unwrap();
             let looked_at = probe(&path).unwrap();
             let _copy = looked_at.try_clone().unwrap();
-            if !unlinked {
-                // The name is gone by the time the probe has the lock: nothing is unlinked.
-                fs::remove_file(&path).unwrap();
+            // Another opening of the same file, to ask for the lock once the probe has done.
+            let again = OpenOptions::new().append(true).open(&path).unwrap();
+            match case {
+                "gone" => fs::remove_file(&path).unwrap(),
+                "refused" => fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o500)).unwrap(),
+                _ => {}
             }
-            assert!(matches!(remove_looked_at(&path, &looked_at), Ok(true)));
-            assert!(!path.exists());
-            let again = File::open(&other).unwrap();
-            assert!(again.try_lock().is_ok(), "the lock is still held, unlinked: {unlinked}");
+            let removed = remove_looked_at(&path, &looked_at);
+            fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+            match (case, path.exists()) {
+                ("refused", true) => assert!(removed.is_err(), "{removed:?}"),
+                _ => assert!(matches!(removed, Ok(true)) && !path.exists(), "{case}: {removed:?}"),
+            }
+            assert!(again.try_lock().is_ok(), "the lock is still held: {case}");
             drop(again);
-            fs::remove_file(&other).unwrap();
+            let _ = fs::remove_file(&path);
         }
     }
 

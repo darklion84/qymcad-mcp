@@ -18,7 +18,7 @@ then the oldest files above 200 previous logs, then the oldest until all logs, a
 not removed and is counted first against those limits; this needs a file system where the lock can be seen (a network mount such as NFS or
 SMB may not show it), a server that takes one (not an earlier release) and a log this user may open (not another user's in a shared directory), and covers only the file written now, not a server's earlier files. Logging failures disable logging while serving continues. See [ADR 0018](adr/0018-call-log.md).
 
-The log directory is asked for readable by the user only (mode 0700, missing parents too; a file system that keeps no modes, such as FAT, gives its own to it and to the files); the default directory is
+The log directory is asked for readable by the user only (mode 0700, missing parents too; on a file system that keeps no modes, such as FAT, a directory named by `QYMCAD_MCP_LOG` and the files have the modes of the mount, and a default directory whose mode cannot be set leaves the log off); the default directory is
 made so again on every start (not when its path is a symbolic link to a directory: that is followed and left as it is), while a directory named by `QYMCAD_MCP_LOG` that already exists is left as it is. Each
 log file is created with mode 0600 (where the mount gives the mode instead, the server says on stderr at start when it lets other users read the file), never through a symbolic link at its path, and only as a regular file.
 
@@ -136,7 +136,7 @@ log file is created with mode 0600 (where the mount gives the mode instead, the 
   parts). A `name` a tool creates or sets holds at most 256 characters and no control characters, checked when the
   arguments are decoded; a `name` that refers to what is there is not held to it (`param_delete`, and `param_set` of
   a parameter that exists, compared trimmed as the engine compares), and `param_set` checks a new name in its
-  handler, before it changes anything. Each limit is in the argument's description or in the grammar it points to (`select`), but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
+  handler, before it changes anything. Each limit is in the argument's description or in the `select` grammar that selections follow (not every selection argument points to it: `sweep.path.edges`), but for the six names of `primitive`, which are held to the name rule without their schemas saying so.
 - **Kernel output on the protocol channel.** OpenCASCADE prints to stdout (F-019); the server moves fd 1 to
   stderr so nothing but JSON-RPC reaches the client (ADR 0005).
 
